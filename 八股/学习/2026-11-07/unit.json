@@ -1,0 +1,87 @@
+{
+  "date": "2026-11-07",
+  "id": "D19",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "fd、打开文件描述、磁盘文件分别是什么？",
+      "answer": "fd是进程表中的整数索引；表项引用打开文件描述，其中含偏移和状态；后者再关联底层文件。dup共享打开描述，独立open通常独立偏移，不能把同路径或同编号当同一个状态。"
+    },
+    {
+      "kind": "巩固",
+      "question": "本例通过3读AB后，经4为什么读CD？关闭3后4能否继续？",
+      "answer": "3与4指向同一OpenFile，第一次推进共享offset到2，第二次从2继续。删除3只减少一个引用，4仍持有状态，因此可再读E；独立5从自己的offset0读AB。"
+    },
+    {
+      "kind": "新学",
+      "question": "read返回2而请求16是否失败？0总是EOF吗？",
+      "answer": "正数2是成功短读，应处理这2字节；不能直接当错误。正长度读取普通文件/字节流时0可表示EOF，但count=0也可返回0，特殊设备还要遵守各自合同。"
+    },
+    {
+      "kind": "新学",
+      "question": "写ABCDE先成功2字节，下一次应传什么？",
+      "answer": "应传source+2及剩余3字节，随后按实际正返回继续累计。-1且EINTR才重试当前剩余段；其他错误需分类，非零请求返回0应防止无进展死循环。"
+    },
+    {
+      "kind": "复习",
+      "question": "复制一个fd整数是否像复制shared_ptr那样增加内核引用？",
+      "answer": "不是，普通整数复制不会调用dup，不创建新表项；关闭原fd后整数副本仍只是可能已复用的旧编号。模型用shared_ptr赋值模拟的是dup的引用关系，不是直接赋值fd的真实效果。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么不能把close与read的EINTR处理统一成无限重试？",
+      "answer": "Linux上close可能已经释放描述符编号，重试可能误关后来复用该编号的资源；应按close的专门合同处理并报告错误。write/close成功也不自动等于数据持久化。"
+    }
+  ],
+  "exercise": {
+    "question": "把模型源文本改成ABCDEFGHI，单次读取上限改3，交替经3、4读取直至正长度请求得到空，拼接必须恰好原文；把写脚本改为中断、1、3、2、3，验证无重复无遗漏，增加无进展0返回能结束失败。",
+    "answer": "共享offset依次为0、3、6、9，拼接ABC+DEF+GHI。写循环只在正数时推进done，中断不改done；0返回false并保留已写前缀，不能永久循环。模型测试不证明真实系统调用已发生，Linux复制另用cmp和strace验收。"
+  },
+  "sources": [
+    {
+      "title": "Linux man-pages：open(2)",
+      "url": "https://man7.org/linux/man-pages/man2/open.2.html",
+      "use": "描述符与打开文件描述的分层",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：dup(2)",
+      "url": "https://man7.org/linux/man-pages/man2/dup.2.html",
+      "use": "共享偏移与dup2指定编号",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：read(2)",
+      "url": "https://man7.org/linux/man-pages/man2/read.2.html",
+      "use": "返回值、短读、EOF和EINTR",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：write(2)",
+      "url": "https://man7.org/linux/man-pages/man2/write.2.html",
+      "use": "短写及累计进度",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：close(2)",
+      "url": "https://man7.org/linux/man-pages/man2/close.2.html",
+      "use": "编号复用、关闭错误与重试边界",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D19",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "date": "2026-11-06",
+  "id": "D18",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "./demo与demo的查找方式为何可能不同？",
+      "answer": "含斜杠的./demo按当前工作目录解析；不含斜杠的demo通常按PATH搜索。应同时记录cwd、路径与参数，引号影响shell参数分组，不自动成为程序参数内容。"
+    },
+    {
+      "kind": "新学",
+      "question": "主demo是否验证了真实Linux管道？",
+      "answer": "没有，它在同一个进程内用字符串流先生产后过滤。真实管道是有限容量字节流，可连接并发进程，有阻塞和端点关闭语义；模型只说明数据与诊断分流。"
+    },
+    {
+      "kind": "巩固",
+      "question": "三行样本过滤ERR后为什么输出两行，诊断在哪里？",
+      "answer": "filter逐行读取并只转发ERR空格前缀，所以disk和timeout入选。producer诊断存放独立流；最终为展示打印不表示真实stderr自动进了管道，shell默认只接stdout。"
+    },
+    {
+      "kind": "新学",
+      "question": "fork、exec、waitpid分别改变什么？",
+      "answer": "fork创建子进程并在父子给出不同返回值；exec成功替换当前进程映像，不新建PID且不返回旧代码；waitpid等待并回收子状态。每一步均有失败路径，状态需用宏解码。"
+    },
+    {
+      "kind": "复习",
+      "question": "管道末尾退出0是否足以证明全部阶段成功？",
+      "answer": "在Bash默认规则下不够，通常只取末尾状态。可按需求启用pipefail并检查工具退出码；grep无匹配的1是工具合同的一部分，不应一律当程序崩溃。"
+    },
+    {
+      "kind": "新学",
+      "question": "下游为什么可能一直读不到EOF，或写端遇SIGPIPE？",
+      "answer": "管道读者只有在所有写端引用关闭并读空后才见EOF；遗留写端会让它继续等。所有读端关闭后再写会触发SIGPIPE或在相应信号处理下得到EPIPE，需关闭无用端点。"
+    }
+  ],
+  "exercise": {
+    "question": "将流模型改成把INFO和ERR分别写到两个输出流，返回ERR数量。给空输入、最后一行无换行、含空行三种样本检查，并画出真实管道中谁应关闭读端和写端；不得把模型结果标为POSIX实测。",
+    "answer": "过滤函数增加普通输出参数；ERR写错误流，INFO写普通流，空行按约定忽略。getline可读到末尾无换行的最后一行；空输入计数0。真实生产者关闭不用的读端，消费者关闭不用的写端，父进程关闭多余副本；Linux命令另行验证记录。"
+  },
+  "sources": [
+    {
+      "title": "Linux man-pages：pipe(7)",
+      "url": "https://man7.org/linux/man-pages/man7/pipe.7.html",
+      "use": "字节流、有限容量、EOF和SIGPIPE",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：fork(2)",
+      "url": "https://man7.org/linux/man-pages/man2/fork.2.html",
+      "use": "父子返回值与继承资源",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：execve(2)",
+      "url": "https://man7.org/linux/man-pages/man2/execve.2.html",
+      "use": "成功替换映像而不返回",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：wait(2)",
+      "url": "https://man7.org/linux/man-pages/man2/waitpid.2.html",
+      "use": "等待、回收和状态解码",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D18",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

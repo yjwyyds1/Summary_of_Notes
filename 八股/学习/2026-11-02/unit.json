@@ -1,0 +1,66 @@
+{
+  "date": "2026-11-02",
+  "id": "D14",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "只有函数声明没有定义，为什么编译可能成功但链接失败？",
+      "answer": "声明足够让调用翻译单元检查签名并生成待解析引用；链接需要找到对应外部定义。遗漏实现目标文件、库或签名不一致都可能导致未定义引用。"
+    },
+    {
+      "kind": "新学",
+      "question": "头文件卫哨能防止两个cpp造成普通函数重复定义吗？",
+      "answer": "不能。卫哨只作用于每个翻译单元的预处理，两个cpp各有宏状态。普通外部函数通常在头文件声明、在单个cpp定义；模板和inline另有跨单元规则。"
+    },
+    {
+      "kind": "巩固",
+      "question": "本例3件各100分得到多少？零数量和负数量怎样处理？",
+      "answer": "3件原总价300分，九折270分；零数量合法得到有值的0，负数量不合法返回空。不能用返回0同时表示错误，否则混淆合法零价。"
+    },
+    {
+      "kind": "新学",
+      "question": "-E、-S、-c分别在哪停止？",
+      "answer": "-E在预处理后输出展开文本，-S在生成汇编文本后停止，-c生成目标文件不链接。直接g++ main.o price.o再执行链接，由驱动补C++库；目标文件不是可直接运行程序。"
+    },
+    {
+      "kind": "复习",
+      "question": "模板实现藏在cpp里，为什么与普通函数不同？",
+      "answer": "普通函数调用只需声明，定义可由链接器解析；模板使用处通常需要看到定义以生成具体实例。可用显式实例化另行组织，但不能只声明一个任意T模板就期望链接器生成所有类型。"
+    },
+    {
+      "kind": "新学",
+      "question": "改实现与改公共头文件，重建范围有何区别？",
+      "answer": "只改price.cpp通常重编其目标文件并重链；改公共头文件可能影响所有包含者，需重编相关翻译单元。静态库归档变化也会触发链接，不能仅看main.cpp有没有修改。"
+    }
+  ],
+  "exercise": {
+    "question": "在独立工程中增加 delivery_fee(int count) 声明和单个定义：数量1至2收20分，3至10000免费，0或非法数量返回nullopt。main调用并验收2件220分、3件270分；先分别编译，再链接。",
+    "answer": "头文件加optional<int>声明，实现放price.cpp且先检查范围；main先检查两个optional再相加，避免空值解引用。验证0、-1、10001均无运费结果。编译两个.o后一起链接；漏链price.o应只作为可解释的链接失败，不修改共享工程。"
+  },
+  "sources": [
+    {
+      "title": "GCC：Overall Options",
+      "url": "https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html",
+      "use": "四个处理阶段与-E/-S/-c含义",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 N4659：单一定义规则",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/basic.def.odr",
+      "use": "翻译单元内及跨翻译单元的定义约束",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D14",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

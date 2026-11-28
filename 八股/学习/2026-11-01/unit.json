@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-01",
+  "id": "D13",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "template<class T,class Predicate> 是何时选择类型的？",
+      "answer": "调用时编译器推导并实例化具体类型，不是运行时字符串分派。实例化后的运算必须合法；本例要求谓词可调用且结果可判断真假、T可复制构造返回值。"
+    },
+    {
+      "kind": "新学",
+      "question": "外部threshold从5变10后，值捕获与引用捕获分别找到什么？",
+      "answer": "值捕获闭包保留5，首个匹配为6；引用捕获读取活着的外部10，首个匹配为10。引用捕获不延长变量寿命，不能带出局部作用域后继续调用。"
+    },
+    {
+      "kind": "新学",
+      "question": "optional<int>{0} 与 nullopt 有何区别？",
+      "answer": "前者包含合法值0，has_value和条件判断为真；后者没有值。只有有值时才可*解引用；value在空时抛异常，value_or返回默认值但可能丢失状态信息。"
+    },
+    {
+      "kind": "巩固",
+      "question": "first_match 返回之后，销毁输入vector会使返回值悬垂吗？",
+      "answer": "不会，本接口复制匹配元素到optional<T>，返回结果独立拥有该T。若T本身含借用指针仍须分析目标寿命；按值返回不等于深复制所有间接资源。"
+    },
+    {
+      "kind": "复习",
+      "question": "[pointer] 捕获原始指针能否替代shared_ptr来延长资源寿命？",
+      "answer": "不能。值捕获只复制指针地址，不取得或共享目标所有权；目标先销毁仍悬垂。复制shared_ptr才复制共享所有权，但也要避免循环。"
+    },
+    {
+      "kind": "新学",
+      "question": "查找无匹配与读取文件无权限，是否都适合只返回nullopt？",
+      "answer": "无匹配可作为正常缺席；无权限有重要失败原因，全压成空会失去诊断能力。应根据接口需要用明确错误对象或异常区分，optional本身不携带错误类别。"
+    }
+  ],
+  "exercise": {
+    "question": "用 first_match 查询 vector<string>{\"dev\",\"production\",\"test\"} 中第一个长度至少 limit 的字符串，limit=5应返回production。用值捕获保存5，再把外部limit改20，结果仍应相同；验证空容器无结果、长度0能找到空字符串。",
+    "answer": "包含string，lambda参数写const std::string&，按值捕获size_t limit；模板推导T为string，返回optional<string>。先判断再读取；比较结果内容。空vector循环不执行，返回nullopt；空字符串匹配长度至少0，不能误判为没有值。"
+  },
+  "sources": [
+    {
+      "title": "C++17 N4659：模板实例化",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/temp.inst",
+      "use": "模板实例化发生于编译期相关上下文",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 N4659：lambda捕获",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.prim.lambda.capture",
+      "use": "值捕获和引用捕获语义",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 N4659：optional",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/optional",
+      "use": "有值状态、内部存储和访问接口",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D13",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
