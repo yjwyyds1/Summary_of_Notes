@@ -1,0 +1,73 @@
+{
+  "date": "2026-10-30",
+  "id": "D11",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "为什么 end 可以传给 find，却不能解引用？",
+      "answer": "算法使用半开范围，end 标识停止位置而非元素。find 失败返回该位置，因此先比较再解引用；空范围 begin==end，不能读取 begin。"
+    },
+    {
+      "kind": "新学",
+      "question": "remove_if 后 size 为4、有效长度为3，是否删除失败？",
+      "answer": "没有失败。算法只将保留元素稳定压到前缀并返回逻辑尾，尾部对象仍存在但值不能代表有效记录；还要 erase(new_end,end()) 才改变 size。"
+    },
+    {
+      "kind": "新学",
+      "question": "按分数排序写 a.score<=b.score 有什么问题？",
+      "answer": "相等时返回真，包括自身比较，违反严格弱序的非自反性。sort 的前置条件不满足，不能拿一次看似正常输出证明安全，应使用 < 并按需要补同分规则。"
+    },
+    {
+      "kind": "巩固",
+      "question": "输出本例过滤和排序后的编号，并解释同分规则。",
+      "answer": "14、11、13。14的分数2最小；11与13同为5，比较器再比较编号。此结果由显式编号规则给出，不依赖 sort 的稳定性。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么不能在 erase 后继续通过原 found 代表编号13？",
+      "answer": "remove_if 可能已经把其他业务记录赋到该位置；erase 又使擦除点及其后的位置失效。位置有效性和业务身份不同，应保存稳定编号并重新查找。"
+    },
+    {
+      "kind": "新学",
+      "question": "list 能用 find 却不能直接用 std::sort，如何选择？",
+      "answer": "find 只需逐步读取，list 迭代器可满足；std::sort 要求随机访问，list 不具备，应调用 list::sort。不能把算法的比较次数复杂度当成任何容器上的访问成本。"
+    }
+  ],
+  "exercise": {
+    "question": "新增编号15分数2与编号16分数-3。先清除负分，再按分数降序、同分编号升序排列。输出过滤前后size并验证编号顺序11、13、14、15；空vector也应安全结束。",
+    "answer": "保留 is_invalid；把比较器第一处分数比较改成 >，编号比较仍为 <。输入六条，逻辑长度和擦除后size均为4，擦除前size为6。循环输出四个编号并比较预期；空输入不调用 front，不读取 end。"
+  },
+  "sources": [
+    {
+      "title": "C++17 草案 N4659：算法要求",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/algorithms.requirements",
+      "use": "迭代器能力决定算法可用范围",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 草案 N4659：remove",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/alg.remove",
+      "use": "稳定压紧、逻辑尾与尾部状态",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 草案 N4659：排序",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/alg.sorting",
+      "use": "比较器严格弱序与排序接口",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D11",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

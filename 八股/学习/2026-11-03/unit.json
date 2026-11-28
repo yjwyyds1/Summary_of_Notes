@@ -1,0 +1,66 @@
+{
+  "date": "2026-11-03",
+  "id": "D15",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "本例库头文件目录为什么是PUBLIC？",
+      "answer": "消费者编译#include totals.hpp也需要该搜索路径，库自己同样需要，所以PUBLIC。实现私有目录只给库自己PRIVATE；目录存在于磁盘不代表编译器自动搜索。"
+    },
+    {
+      "kind": "新学",
+      "question": "cmake -S . -B build 与 cmake --build build 有何区别？",
+      "answer": "前者配置并生成底层构建规则，后者调用构建器编译链接。二者成功仍不等于程序业务正确，需要再运行或执行CTest。多配置生成器还要选择--config。"
+    },
+    {
+      "kind": "巩固",
+      "question": "模型输出app-options=3，真实工程输出total=12，分别证明什么？",
+      "answer": "模型展示app自己的选项加两个公开要求，没有私有实现标记；真实工程的消费者收到倍率2，并链接调用库函数。模型未运行CMake，不能代替真实工程验证。"
+    },
+    {
+      "kind": "新学",
+      "question": "cxx_std_17 PUBLIC 是否要求使用者只能使用C++17？",
+      "answer": "不是，它表达至少满足C++17特性要求，消费者可用更高标准。若某特性只用于实现可选PRIVATE；公共头文件需要它时应传播。"
+    },
+    {
+      "kind": "复习",
+      "question": "修改公共头文件为何可能重编app和库？",
+      "answer": "各翻译单元包含展开头文件，其编译输入都变化；CMake生成的依赖追踪使受影响目标重编再链接。只改库cpp通常无需重编app，但仍要重新链接。"
+    },
+    {
+      "kind": "新学",
+      "question": "复制别人的build目录和CMakeCache能保证复现吗？",
+      "answer": "不能，缓存可能包含绝对路径、编译器和生成器信息。应交付源码、固定依赖、配置命令及版本，让新环境从独立build目录配置；更换编译器用新目录。"
+    }
+  ],
+  "exercise": {
+    "question": "给真实工程新增report可执行目标，只链接totals，不重复填写包含路径、宏和语言标准。它计算scaled_total(1,2)，应输出6；Ninja详细构建日志中确认消费者收到TOTALS_SCALE=2。",
+    "answer": "新增report.cpp包含totals.hpp并调用函数，在CMake中add_executable(report report.cpp)、target_link_libraries(report PRIVATE totals)。重新配置、构建、运行report，返回值核对6。不要用全局include_directories或手写重复宏来掩盖传播缺失。"
+  },
+  "sources": [
+    {
+      "title": "CMake：target_link_libraries",
+      "url": "https://cmake.org/cmake/help/latest/command/target_link_libraries.html",
+      "use": "目标依赖与使用要求传播",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "CMake：add_test",
+      "url": "https://cmake.org/cmake/help/latest/command/add_test.html",
+      "use": "构建目标与后续测试注册的不同职责",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D15",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

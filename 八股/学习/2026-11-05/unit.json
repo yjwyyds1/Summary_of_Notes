@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-05",
+  "id": "D17",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "暂存v2后继续编辑v3，不再次add会保存哪份到下次提交？",
+      "answer": "通常保存暂存区的v2，工作区仍可保留v3。add记录当时内容，不是持续追踪后续编辑；因此同一路径可同时有暂存与未暂存修改。"
+    },
+    {
+      "kind": "新学",
+      "question": "普通git diff没有内容，能证明工作区没有未交付文件吗？",
+      "answer": "不能，未跟踪文件通常不在普通diff里；还要看status、已暂存diff和新增文件正文。忽略文件与生成物也需按交付规则判断，不能只看一个命令。"
+    },
+    {
+      "kind": "巩固",
+      "question": "demo的captured=v2是否意味着产生真实Git提交？",
+      "answer": "没有。map复制仅模拟三状态分离，不访问.git、不计算Git对象、不创建提交引用。它解释机制，真实Git操作和验证范围另列。"
+    },
+    {
+      "kind": "新学",
+      "question": "base=A、ours=A、theirs=C与base=A、ours=B、theirs=C如何选择？",
+      "answer": "前者仅一方修改，可取C；后者双方都改且内容不同，应报告冲突。真实Git处理文件上下文更复杂，即使自动合并成功也要验证行为。"
+    },
+    {
+      "kind": "复习",
+      "question": "测试通过为什么还要记录构建命令、版本和工作区状态？",
+      "answer": "D16的结果只对应实际执行的代码及环境。仅提交号无法表达未提交修改，缓存和工具链差异也会改变结果；下一环境应能从源文件独立构建测试。"
+    },
+    {
+      "kind": "新学",
+      "question": "合并与rebase怎样影响历史身份，何时不能随意rebase？",
+      "answer": "合并保留双方历史并可能创建合并提交，快进时只移动引用；rebase重放改动形成新提交身份。已共享历史会影响他人基点，不能未经协商改写。"
+    }
+  ],
+  "exercise": {
+    "question": "只修改内存模型：让work先v2、index记录v2、work再v3；证明captured仍是v2。给merge_line补双方相同、仅我方变、仅对方变、双方冲突四类验收；附上真实仓库只读status/diff应检查哪些状态，不执行提交。",
+    "answer": "保留值复制，比较head=v1/index=v2/work=v3。测试(A,B,B)->B、(A,B,A)->B、(A,A,C)->C、(A,B,C)->空；空optional先判断再读取。只读检查覆盖工作区、暂存区及未跟踪文件，模型的captured不冒称真实Git验证。"
+  },
+  "sources": [
+    {
+      "title": "Pro Git：记录更新到仓库",
+      "url": "https://git-scm.com/book/en/v2/Git-Basics-Recording-Changes-to-the-Repository",
+      "use": "暂存时刻、两列状态与忽略生成物",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Pro Git：分支与合并",
+      "url": "https://git-scm.com/book/en/v2/Git-Branching-Basic-Branching-and-Merging",
+      "use": "快进、分叉合并与冲突",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Pro Git：变基",
+      "url": "https://git-scm.com/book/en/v2/Git-Branching-Rebasing",
+      "use": "重放改动与提交历史变化",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D17",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

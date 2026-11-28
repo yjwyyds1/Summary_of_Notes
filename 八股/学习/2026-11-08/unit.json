@@ -1,0 +1,87 @@
+{
+  "date": "2026-11-08",
+  "id": "D20",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "进程与线程分别共享哪些东西，线程有独立栈是否等于栈对象不能共享？",
+      "answer": "不同进程通常有独立地址空间；同进程线程共享全局、堆和描述符表，各有执行状态、栈及TLS。有效指针可让另一线程访问栈对象，但必须满足寿命与同步要求，独立栈不等于访问隔离。"
+    },
+    {
+      "kind": "巩固",
+      "question": "模型地址6为何访问页1偏移2，child写B后为何parent仍是A？",
+      "answer": "模型页大小为4，6/4=1、6%4=2。child先复制映射表，共享底层Page；写时检测共享并复制页，仅替换child表项。真实页大小不一定为4，真实实现靠内核页保护等机制。"
+    },
+    {
+      "kind": "新学",
+      "question": "TLB未命中、缺页与非法访问能否当同一件事？",
+      "answer": "不能。TLB未命中需要取得或建立转换；缺页可因合法按需分配、文件页载入或写时复制而被修复；非法或不可修复权限访问才可能导致信号。它们也不等于线程切换。"
+    },
+    {
+      "kind": "新学",
+      "question": "MAP_PRIVATE与MAP_SHARED改变什么，后者是否自动解决数据竞争？",
+      "answer": "PRIVATE写入不传播给其他映射者，SHARED使相同映射区域更新可见；可见性不提供完整同步协议，也不自动保证持久化。多执行流共享仍需锁、原子或其他合适同步。"
+    },
+    {
+      "kind": "复习",
+      "question": "shared_ptr同时用于页模型和fd模型，能推导它管理的对象数据线程安全吗？",
+      "answer": "不能，shared_ptr在这里表达生命周期与共享关系。控制块管理和对象内容同步是不同问题；本课全程单线程，真实并发修改对象需另行设计同步，D21再学mutex。"
+    },
+    {
+      "kind": "新学",
+      "question": "/proc/$$/maps能证明探针的物理页身份吗？",
+      "answer": "不能，$$指当前shell的PID，maps展示该进程虚拟区域和权限，不是探针本身，也不直接列每页物理页号。应按实际探针PID和存活时机取样，不能用相同虚拟地址证明共享物理页。"
+    }
+  ],
+  "exercise": {
+    "question": "给模型再映射虚拟页2，先把地址9写X，再复制child。child仅修改地址6。验证父子地址6分别A/B、地址9都为X，并比较两个表中页指针：页1应已分离、页2仍共享。最后经parent引用视图改地址9为Y，解释结果。",
+    "answer": "先pages.emplace(2,make_shared<Page>())再写9。复制映射表后child写6只触发页1复制，页2指针相等。parent写9会因页2仍共享触发自己的复制，parent得Y、child仍X。thread_view引用的是parent地址空间，因此经该引用操作作用于parent，不能绕过模型的写时复制规则。"
+  },
+  "sources": [
+    {
+      "title": "OSTEP 作者教材：地址空间",
+      "url": "https://pages.cs.wisc.edu/~remzi/OSTEP/vm-intro.pdf",
+      "use": "虚拟地址空间抽象与进程隔离",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：pthreads(7)",
+      "url": "https://man7.org/linux/man-pages/man7/pthreads.7.html",
+      "use": "线程共享与各自状态",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：fork(2)",
+      "url": "https://man7.org/linux/man-pages/man2/fork.2.html",
+      "use": "独立内存空间与Linux写时复制",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：mmap(2)",
+      "url": "https://man7.org/linux/man-pages/man2/mmap.2.html",
+      "use": "映射与PRIVATE/SHARED边界",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：proc_pid_maps(5)",
+      "url": "https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html",
+      "use": "虚拟区域、权限及观测对象",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D20",
+    "scope": "Windows MinGW C++17；附加真实Linux/POSIX操作尚未执行",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
