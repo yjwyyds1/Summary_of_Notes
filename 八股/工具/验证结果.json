@@ -1,0 +1,407 @@
+{
+  "checked": "2026-11-28",
+  "compiler": "g++ (GCC) 13.1.0",
+  "platform": "win32",
+  "results": [
+    {
+      "id": "D01",
+      "date": "2026-10-20",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "total=375 average=125\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D02",
+      "date": "2026-10-21",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "preview=90 balance=70 affordable=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D03",
+      "date": "2026-10-22",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "cpp count=4 sum=345\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D04",
+      "date": "2026-10-23",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "pen quantity=7\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D05",
+      "date": "2026-10-24",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "construct 1\r\nconstruct 2\r\nvalue=43 view=alp\r\ndestroy 2\r\nafter inner\r\ndestroy 1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D06",
+      "date": "2026-10-25",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "active=0 caught=1,1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D07",
+      "date": "2026-10-26",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "moved_first=1 copied_first=9 reset_first=7\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D08",
+      "date": "2026-10-27",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "unique_empty=1 weak_expired=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D09",
+      "date": "2026-10-28",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "count=2 index0=102 id102=20\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D10",
+      "date": "2026-10-29",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "list_next=30 map_first=10 cpp_count=2\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D11",
+      "date": "2026-10-30",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "found score=5\r\nphysical=4 logical=3\r\n14:2 11:5 13:5 \r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D12",
+      "date": "2026-10-31",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "count4=2\r\n9 8 7 \r\nk0=0 k99=6\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D13",
+      "date": "2026-11-01",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "snapshot=6 current=10\r\nmissing=0 zero_present=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D14",
+      "date": "2026-11-02",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "two=200 three=270 invalid=0\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D15",
+      "date": "2026-11-03",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "library-private=1 app-options=3\r\napp_only\r\ncxx_std_17\r\nTOTALS_SCALE=2\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D16",
+      "date": "2026-11-04",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "PASS 4/4\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D17",
+      "date": "2026-11-05",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "head=v1 index=v2 work=v3\r\ncaptured=v2 conflict=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D18",
+      "date": "2026-11-06",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "filtered=2\r\nERR disk\r\nERR timeout\r\nproducer: 3 records\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D19",
+      "date": "2026-11-07",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "AB CD E independent=AB\r\nwritten=ABCDE attempts=4\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D20",
+      "date": "2026-11-08",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "before parent=A child=A\r\nafter parent=A child=B\r\nshared-view parent=C child=B\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D21",
+      "date": "2026-11-09",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "count=2000 total=4000\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D22",
+      "date": "2026-11-10",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "count=5 sum=15 closed=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D23",
+      "date": "2026-11-11",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "value=42 exception=1 rejected=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D24",
+      "date": "2026-11-12",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "count=2000 payload=published\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D25",
+      "date": "2026-11-13",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "splits=8 messages=2 truncated=1 oversized=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D26",
+      "date": "2026-11-14",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "sent=PING response=PONG half_close=1 truncated=1 reset=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D27",
+      "date": "2026-11-15",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "sent=ab stale=1 closed=1 write_interest=0\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D28",
+      "date": "2026-11-16",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "pending=2 resumed=1 timeout=1 retry_delays=10,20,40\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D29",
+      "date": "2026-11-17",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "dns_expired=1 identity_blocked=1 body=OK truncated=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D30",
+      "date": "2026-11-18",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "{\"level\":\"error\",\"event\":\"config_rejected\",\"request_id\":\"reload-1\",\"field\":\"max_pending\",\"code\":\"invalid_integer\",\"elapsed_ms\":3}\r\nactive_timeout=100 active_pending=16 escape=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D31",
+      "date": "2026-11-19",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "overdraft=0 balances=100,20\r\ntransfer=1 balances=70,50 total=120\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D32",
+      "date": "2026-11-20",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "recovered tea=7 incomplete_tail_ignored\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D33",
+      "date": "2026-11-21",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "checksum=12581737 samples_per_method=20\r\nrow batch_p50_ns=609900 batch_p99_ns=1.1633e+06 elements_per_second=3.62313e+08\r\ncolumn batch_p50_ns=571500 batch_p99_ns=1.4313e+06 elements_per_second=3.30273e+08\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D34",
+      "date": "2026-11-22",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "accepted=2 rejected=1 closed_submit=rejected stopped pending=0\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D35",
+      "date": "2026-11-23",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "integration_cases=3 passed invalid/precommit/lost_reply\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D36",
+      "date": "2026-11-24",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "version=1 capacity=32\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D37",
+      "date": "2026-11-25",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "tea=9 next_seq=3 duplicate_reply=OK:7 replay_equal=1\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D38",
+      "date": "2026-11-26",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "parsed=r1/SET/tea/red rejected=3 protocol_only\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D39",
+      "date": "2026-11-27",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "drained=2 sum=3 joined=1 closed_push=rejected\r\n",
+      "run_error": ""
+    },
+    {
+      "id": "D40",
+      "date": "2026-11-28",
+      "status": "通过",
+      "compile_exit": 0,
+      "run_exit": 0,
+      "stderr": "",
+      "output": "transcript_lines=8 accepted memory_cli_only\r\n",
+      "run_error": ""
+    }
+  ]
+}
