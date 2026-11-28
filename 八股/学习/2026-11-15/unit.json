@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-15",
+  "id": "D27",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "非阻塞 I/O 和 poll 各自解决什么？就绪为什么不等于完成？",
+      "answer": "非阻塞使当前无法推进的读写返回 EAGAIN 而不长期阻塞，多路复用让应用等待多个描述符的就绪机会。机会只表示可尝试，可能得到少量数据、EOF 或错误，也可能因状态变化再次 EAGAIN；完整消息、完整发送和业务成功仍由应用状态机判定。"
+    },
+    {
+      "kind": "新学",
+      "question": "poll 的 events、revents、返回值怎样读？POLLHUP 能否直接丢弃缓冲区？",
+      "answer": "events 是请求关注，revents 是本次实际状态；正返回值为有事件的数组项数，0 为等待超时，-1 看 errno。POLLERR/POLLHUP/POLLNVAL 即使未订阅也需处理，HUP 可与可读同时出现，先按非阻塞结果处理仍可取出的字节，再检查 EOF 与半帧，不能直接丢弃。"
+    },
+    {
+      "kind": "巩固",
+      "question": "本例第一次可读、第一次可写、第二次可读之后分别保存什么？",
+      "answer": "第一次可读把 a、b 追加 pending，读到 again 返回；第一次可写只发送 a，offset=1 且 want_write=true；第二次可读取 EOF，只设置 read_eof，不立刻关闭，因为 b 还待发。最后一次可写排出 b 才清缓冲、取消可写关注并关闭。"
+    },
+    {
+      "kind": "新学",
+      "question": "无数据时为什么取消可写订阅？若用 ET，只读一次有何风险？",
+      "answer": "socket 可能持续可写，无待发数据仍订阅会造成循环空转。ET 不承诺因旧数据残留就再次通知，通常需非阻塞读到 EAGAIN；若为公平性提早让出，应把连接加入应用待处理队列继续推进。本例短写靠预设后续事件，不能称完整 ET 实现。"
+    },
+    {
+      "kind": "复习",
+      "question": "fd 数字复用时，仅用 fd 识别异步结果为何危险？generation 还需要什么寿命保障？",
+      "answer": "旧连接关闭后新连接可能取得同一 fd，迟到事件只按数字会误操作新会话。稳定槽位加 generation 可检查身份，但不能先解引用已释放的裸指针再读 generation；应先通过仍有效的表项验证。示例仅用一个活着的值对象演示代数过滤。"
+    },
+    {
+      "kind": "巩固",
+      "question": "单线程事件循环为什么仍要关闭协议，何时可释放 Connection？",
+      "answer": "虽然没有并发数据竞争，仍有跨事件的未完成读写、回调和排队结果。必须停止接纳、按约定排空或取消、撤销关注、使旧身份失效后才能释放。本例选择读 EOF 后排空回声再 closed，若业务改成立即取消，验收与失败结果也要一起重订。"
+    }
+  ],
+  "exercise": {
+    "question": "把输入扩成 abc，写预算仍每轮 1 字节，补足三次可写事件，插入两个旧代数事件。验收 sent=abc、stale=2、EOF 后排空关闭、write_interest=0。",
+    "answer": "reads 在 again 前添加 data,c；events 保留首次 read，安排三次 generation=7 的 writable，使第二次 read EOF 发生在仍有字节待发时；插入两条 generation=6 事件。更新最终断言为 sent==abc、stale==2、closed 且 !want_write。陈旧事件不能推进 next_read 或 offset，发送仍逐字节推进，不能靠一次全写绕过跨事件状态。模型依靠后续写事件，若改真实 ET 还需读写到 EAGAIN 或应用重新调度。"
+  },
+  "sources": [
+    {
+      "title": "Linux man-pages poll(2)",
+      "url": "https://man7.org/linux/man-pages/man2/poll.2.html",
+      "use": "events/revents、超时、返回值、HUP 与可读共存。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages epoll(7)",
+      "url": "https://man7.org/linux/man-pages/man7/epoll.7.html",
+      "use": "LT/ET 差别、非阻塞并读写到 EAGAIN、应用公平调度。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages epoll_ctl(2)",
+      "url": "https://man7.org/linux/man-pages/man2/epoll_ctl.2.html",
+      "use": "ADD/MOD/DEL、关注列表和关联事件数据；可写兴趣随积压变化。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D27",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "sent=ab stale=1 closed=1 write_interest=0",
+    "scope": "单线程就绪事件模拟：读到 again、短写偏移、旧代数过滤、EOF 后排空、无数据关闭写关注；没有执行 poll/epoll，不是完整 ET 循环。",
+    "checked": "2026-11-28"
+  }
+}

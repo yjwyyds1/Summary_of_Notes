@@ -1,0 +1,89 @@
+{
+  "date": "2026-11-17",
+  "id": "D29",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "DNS 成功、TCP 成功、TLS 身份验证成功、HTTP 200 各说明什么？",
+      "answer": "DNS 给出名称相关记录与候选地址，TCP 建立字节传输端点，正确 TLS 验证建立受信身份与加密完整性通道，HTTP 200 是应用响应语义。前一层成功不证明后一层成功，也不自动证明某项业务已持久化。本课限定 HTTP/1.1 over TLS over TCP，不把该流程当成全部 HTTP 版本实现。"
+    },
+    {
+      "kind": "新学",
+      "question": "getaddrinfo 为什么不能统一按 errno 判断失败？资源怎样释放？",
+      "answer": "它是返回 EAI_* 错误码的库接口，通常用 gai_strerror 解释，EAI_SYSTEM 才再看系统错误。成功给出 addrinfo 链表，按候选地址创建连接并在结束时 freeaddrinfo；失败不应读取不存在的成功结果。系统配置可能包含 DNS 以外的来源，调用也可能阻塞。"
+    },
+    {
+      "kind": "巩固",
+      "question": "缓存 expires_ms=100，在 99 和 100 有何差别？DNS 地址能否代替服务器身份？",
+      "answer": "本课以 now>=expires 判过期，99 返回地址副本，100 返回 nullopt 并要求上层重新取得信息。地址缓存有效也只表示缓存可用，不能替代 TLS 身份校验；DNS 被改变或返回共享地址时仍需核对目标域名。该毫秒模型不是真实 DNS 报文实现。"
+    },
+    {
+      "kind": "新学",
+      "question": "可信证书链为什么仍需要主机名验证？SNI、Host 与验证能否互相替代？",
+      "answer": "可信链可能属于另一个域名，HTTPS 客户端还须匹配预期服务身份并检查有效性等条件。SNI 帮服务端选身份，Host 用于 HTTP 路由，主机名验证确认对端是预期目标，职责不能互换。示例布尔门禁只测试控制流，不能证明真实证书或密码安全。"
+    },
+    {
+      "kind": "复习",
+      "question": "发现 CRLFCRLF 后为什么不能立刻把 HTTP 响应算完整？",
+      "answer": "它只结束头部，正文还可能没收齐。教学子集要求 Content-Length 个正文字节，收到一字节 O 但声明 2 时仍不完整；EOF 后必须报截断。完整 HTTP/1.1 还需考虑请求方法、状态码、Transfer-Encoding 和优先级，不能把本课长度规则推广到全部响应。"
+    },
+    {
+      "kind": "巩固",
+      "question": "SmallResponse 为什么拒绝额外头字段和 chunked？能否称为通用 HTTP 客户端？",
+      "answer": "它只接受固定起始行加唯一 Content-Length 的精确教学语法，长度后任何未消费字符或多余字节都拒绝，以便练习边界。真实 HTTP 允许其他合法格式并要求相应完整解析，所以本例不能用作通用客户端，更不能把严格子集的拒绝当成 RFC 对所有这些报文的禁止。"
+    }
+  ],
+  "exercise": {
+    "question": "新增不可信链、未连接的门禁测试，以及长度2x、短正文、多余正文、声明65的解析拒绝。验收所有失败均不被算作 HTTP 成功，保留受限子集说明。",
+    "answer": "分别调用 request(true,false,true) 与 request(false,true,true)，要求抛异常且不产生可发送报文。为每个解析反例新建 SmallResponse：长度2x在头完整时失败；长度2仅O在finish失败；长度2收到OKX在feed失败；长度65在解析头时失败。每个实例失败后丢弃，不靠复用损坏状态通过测试。正常分三段的长度2响应仍得到OK；不自行补充不完整的chunked支持，不向真实站点部署该教学解析器。"
+  },
+  "sources": [
+    {
+      "title": "RFC 1035：3.2.1 Resource Record Format",
+      "url": "https://www.rfc-editor.org/rfc/rfc1035.html#section-3.2.1",
+      "use": "资源记录与 TTL 限定缓存使用时间；没有据此虚构当前 DNS 实测。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages getaddrinfo(3)",
+      "url": "https://man7.org/linux/man-pages/man3/getaddrinfo.3.html",
+      "use": "地址候选链表、freeaddrinfo、gai_strerror 与 EAI_* 错误。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "RFC 8446：TLS 1.3 第1、2、4节",
+      "url": "https://www.rfc-editor.org/rfc/rfc8446.html",
+      "use": "TLS 的认证、机密性、完整性和握手分工；示例未实现密码协议。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "RFC 9110：4.3.4 HTTPS Certificate Verification",
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.html#section-4.3.4",
+      "use": "HTTPS 目标服务身份匹配与信任锚要求。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "RFC 9112：2.1、6.2、6.3",
+      "url": "https://www.rfc-editor.org/rfc/rfc9112.html",
+      "use": "HTTP/1.1 头与正文、Content-Length、完整协议的消息长度优先规则；本课有意只实现严格子集。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D29",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "dns_expired=1 identity_blocked=1 body=OK truncated=1",
+    "scope": "逻辑 DNS 缓存99/100边界、身份布尔门禁、分段 Content-Length 响应与截断拒绝。没有真实 DNS 查询、socket、TLS 握手或证书验证，不是完整 HTTP 解析器。",
+    "checked": "2026-11-28"
+  }
+}

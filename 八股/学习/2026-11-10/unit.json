@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-10",
+  "id": "D22",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "条件变量为什么不能当作存储通知次数的队列？",
+      "answer": "条件变量只负责阻塞与唤醒，不保存业务元素或条件真值。业务状态必须存放在同一 mutex 保护的 size、closed 等字段中，进入等待前先检查谓词；通知先发生也无妨，只要后来能读到已提交的状态。只通知而不保存状态会让后来者无从判断。"
+    },
+    {
+      "kind": "新学",
+      "question": "push 和 pop 的等待谓词为什么都必须包含 closed？",
+      "answer": "生产者等 closed 或有空位，消费者等 closed 或有元素。关闭必须让两类等待者都能从 wait 返回，然后分别拒绝入队或排空后退出；若谓词只看容量或元素，即使 close 发通知，醒来后仍可能继续睡眠。"
+    },
+    {
+      "kind": "巩固",
+      "question": "head=1、size=1、capacity=2 时，下一次入队写到哪里？为什么不会覆盖队首？",
+      "answer": "写入下标 (1+1)%2=0，当前队首在下标 1，另一个位置为空。计算与写入、增大 size 都在同一锁内，容量谓词保证 size<2；若未先等空位，取模只防止下标越界，不能防止覆盖尚未消费的数据。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么 wait 使用 unique_lock 而不是 lock_guard，醒来为什么还要重查？",
+      "answer": "wait 要原子地释放锁并进入等待，随后重新获得锁，unique_lock 支持这种暂时释放与重获；condition_variable 的接口也要求 unique_lock<mutex>。存在虚假唤醒，状态也可能被其他等待者先修改，所以要在重获锁后循环检查谓词，不能用一次 if 代替。"
+    },
+    {
+      "kind": "巩固",
+      "question": "close 后为什么还可能 pop 到一个值？nullopt 表示什么？",
+      "answer": "本课是排空关闭：已接纳元素保留，close 只禁止新 push。pop 返回 nullopt 的条件是队列已关闭且空，不是某个特殊整数；0、负数都可正常传输。若要立即丢弃需另订取消协议，不能混用本课答案。"
+    },
+    {
+      "kind": "复习",
+      "question": "close 中 notify_all 之后为什么仍须 join consumer，才允许销毁队列？",
+      "answer": "通知只让等待者有机会继续，它可能还在等待重新获取锁、取最后一项或读取 closed。join 等待线程真正结束，使队列与同步对象在全部访问结束后销毁；仅通知不构成对象寿命收尾，也不能在持队列锁时 join。"
+    }
+  ],
+  "exercise": {
+    "question": "把环形存储容量改成 3，验证 1 至 5 的 FIFO、count=5、sum=15、关闭后 push 失败；另测空队列先 close 后 pop 返回 nullopt，不依靠 sleep。",
+    "answer": "将 std::array<int,2> 改为 std::array<int,3>，所有容量判断和取模继续使用 data_.size()，无需手改其他常量。保留消费者顺序校验和主线程 join 后统计；新增独立 Queue empty，调用 empty.close()，检查 !empty.pop() 且 !empty.push(1)，再 close 一次检查幂等。满队列等待与调度次序不靠睡眠推断，正确性来自谓词、同锁状态更新和关闭唤醒两类等待者。异常路径继续 close 后 join。"
+  },
+  "sources": [
+    {
+      "title": "WG21 N4659：33.5.3 condition_variable",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "wait 原子释放锁并阻塞、返回前重获锁、虚假唤醒与谓词重查、析构前等待者约束。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D22",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "count=5 sum=15 closed=1",
+    "scope": "单生产者、单消费者，固定容量 2，FIFO、计数总和、close 后拒绝与排空结束、重复 close；未遍历全部线程调度或使用线程分析器。",
+    "checked": "2026-11-28"
+  }
+}

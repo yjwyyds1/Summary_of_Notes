@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-09",
+  "id": "D21",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "数据竞争为什么不能只解释成两个 ++ 偶尔互相覆盖？",
+      "answer": "普通共享对象的冲突访问若至少一个是写且没有 happens-before，同步规则不成立时构成数据竞争，程序行为未定义；少算只是某次机器执行可能呈现的现象，不是语言承诺。应从访问路径和同步关系证明正确，不运行竞争反例来猜结果。"
+    },
+    {
+      "kind": "新学",
+      "question": "Ledger 为什么把 count 和 total 的修改放在同一个临界区？分别加锁够吗？",
+      "answer": "同一临界区使条数和金额作为一次业务更新对外可见，snapshot 不会看到半次更新。若两次修改分别解锁再加锁，可能没有数据竞争，但读者会看到不满足 total=2*count 的混合状态；线程安全还包括跨字段不变量。"
+    },
+    {
+      "kind": "巩固",
+      "question": "first 调用 add_two 后，snapshot 为什么可能看到 (2,4)，而不是 (1,2)？",
+      "answer": "add_two 返回时已解锁，second 可在 first 再次获得 snapshot 的锁前完成另一笔记录。因此快照只保证自身条数与总额对应同一受保护状态，不保证恰好是本线程刚写后的版本，也不保证永远最新。"
+    },
+    {
+      "kind": "复习",
+      "question": "返回锁内读取的 pair 值与返回成员引用有什么寿命和同步差别？",
+      "answer": "pair 是独立副本，解锁后读取副本不再访问共享成员；成员引用仍指向账本，调用者在锁外使用会绕过同步协议，也不能超过账本寿命。RAII 锁只保护作用域内的访问，不自动延长引用的保护期。"
+    },
+    {
+      "kind": "新学",
+      "question": "第二个线程创建失败，为什么必须先 join first？为什么不能随手 detach？",
+      "answer": "first 可能已经运行并借用 ledger。仍 joinable 的 thread 析构会 terminate；detach 会让 main 失去对借用对象寿命的约束。first 的循环有限，所以失败路径可 join 后再传播错误；join 时不得持有 first 需要的账本锁。"
+    },
+    {
+      "kind": "巩固",
+      "question": "两个 exception_ptr 为什么不用共用一把锁？主线程外层 catch 能否直接捕获工作线程异常？",
+      "answer": "两个工作线程分别只写 error1 和 error2，main 在各自线程 join 后才读，读写由完成同步隔开，不存在同槽并发访问。工作线程异常不会自动跨线程栈传播，必须在入口 catch 保存，再在 join 后 rethrow；若多个线程写同一槽就要另行同步。"
+    }
+  ],
+  "exercise": {
+    "question": "将 add_two 改为 add(int amount)，两个线程各提交 1000 笔金额 2 与 3。验收 count=2000、total=5000；保留一致快照和线程创建失败收尾，解释原两倍断言应如何调整。",
+    "answer": "把成员函数改为 add(int amount)，在同一 lock_guard 作用域内执行 ++count_ 与 total_ += amount，两个线程入口分别调用 add(2)、add(3)。删除线程内 total==2*count 的专用断言，因为金额不再固定；可检查本例正金额下 2*count<=total<=3*count 的必要条件，但最终仍要在两个 join 后精确核对 (2000,5000)，范围断言不能证明没有漏账。snapshot 继续按值返回；错误槽、第二次启动失败时的 join 都保留。金额与次数有界，不增加 int 溢出路径。"
+  },
+  "sources": [
+    {
+      "title": "WG21 N4659：4.7、33.3.2、33.4.3 与 lock_guard",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "数据竞争、mutex 同步、join 与线程析构、作用域锁；固定 C++17 草案，非最终出版标准。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D21",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "count=2000 total=4000",
+    "scope": "两个有限工作线程、锁内双字段更新和快照、join 后校验；未强制注入线程创建失败，未运行数据竞争反例或线程分析器。正常运行不能证明所有调度无竞争。",
+    "checked": "2026-11-28"
+  }
+}

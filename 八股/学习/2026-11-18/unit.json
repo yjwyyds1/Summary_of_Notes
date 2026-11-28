@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-18",
+  "id": "D30",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "为什么配置要写清类型、单位、默认值、重复与未知键策略？",
+      "answer": "这些决定输入到底表示什么，单位混淆会改变超时或容量量级，未知键被忽略会掩盖拼写错误，重复键无策略会产生实现相关结果。本课 unsigned timeout_ms 范围1至60000、max_pending字节范围1至65536，缺项用显式默认，重复与未知均拒绝；不是所有服务都应照搬这些数值。"
+    },
+    {
+      "kind": "新学",
+      "question": "from_chars 解析16x时为什么 ec 可能成功仍应拒绝？",
+      "answer": "它允许解析合法数字前缀，成功时 ptr 指向第一个未消费字符。本课要求整个字段是无符号十进制整数，所以还要检查 ptr==末尾；同时处理空串、超出 unsigned 范围和业务范围。不能只看 number 是否非零，也不能把未验证前缀生效。"
+    },
+    {
+      "kind": "巩固",
+      "question": "候选timeout=200、pending=16x失败后，为什么active仍应是100、16？",
+      "answer": "load 只修改局部 candidate，全部字段验证通过才返回完整 Config 并整体替换 active；第二个字段失败时没有提交点，因此旧配置保持。边读边写 active 会形成半生效混合状态。并发热更新还需要同锁快照或完整发布协议，单线程整体赋值本身不自动线程安全。"
+    },
+    {
+      "kind": "新学",
+      "question": "结构化日志中的event、request_id、field、code分别帮助定位什么？",
+      "answer": "event标识稳定事件类型，request_id关联同一次操作，field指出哪个输入字段，code提供可查询的失败原因；应在适当层补充操作与错误域。自定义request_id不等于分布式trace_id，这些字段也不表示示例实现完整OpenTelemetry。原始配置值和凭证不应直接进入日志。"
+    },
+    {
+      "kind": "复习",
+      "question": "JSON日志只转义双引号够不够？为什么换行是边界问题？",
+      "answer": "不够，反斜杠及U+0000至U+001F控制字符都需转义，否则会破坏JSON语法或把一个输入伪造成多条物理日志。本例quote用\\u00xx处理控制字节，仍要求非ASCII输入为合法UTF-8；它不是任意二进制修复器，也不能用终端显示替代字节校验。"
+    },
+    {
+      "kind": "巩固",
+      "question": "记录耗时与墙上时间为什么用不同的时钟？日志写出失败该怎么知道？",
+      "answer": "steady_clock差值适合耗时和超时，system_clock适合可关联时间戳但可被校时，不能混用相减或推断跨机精确顺序。示例elapsed_ms=3是注入值。log_error返回流状态，失败时上层要选明确降级策略，不能无条件声称写成功，也不能递归写同一个坏出口。"
+    }
+  ],
+  "exercise": {
+    "question": "增加max_retries字段，默认0、合法0至3；验证重复、4、1x拒绝且任何候选失败都不修改active。再令ostream处于失败状态，验收log_error返回false。",
+    "answer": "Config新增unsigned max_retries=0，load新增retries_seen，按同样from_chars全消费规则读取，number>3时range，重复时duplicate_key，不沿用timeout的number==0禁止条件。先成功装载max_retries=2，再提交timeout_ms=300和max_retries=4的候选，确认active的三个字段都保持旧值；另测1x与重复键。创建std::ostringstream broken，broken.setstate(std::ios::badbit)，检查!log_error(broken,\"max_retries\",\"range\")。保留正常JSON转义与单行断言，不用递归日志处理坏流。"
+  },
+  "sources": [
+    {
+      "title": "WG21 N4659：23.2.9 数值输入转换、23.17.7 时钟",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "from_chars 的消费位置、范围失败及单调时钟语义；草案早期接口与实际C++17头文件以编译器实现为准。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "RFC 8259：7 Strings、8.1 Character Encoding",
+      "url": "https://www.rfc-editor.org/rfc/rfc8259.html",
+      "use": "双引号、反斜杠、控制字符转义及UTF-8编码；用于日志JSON边界。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "OpenTelemetry Logs Data Model",
+      "url": "https://opentelemetry.io/docs/specs/otel/logs/data-model/",
+      "use": "时间、严重度、正文、trace上下文和属性分工；示例自定义JSON不冒称完整OTel协议。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D30",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "{\"level\":\"error\",\"event\":\"config_rejected\",\"request_id\":\"reload-1\",\"field\":\"max_pending\",\"code\":\"invalid_integer\",\"elapsed_ms\":3}\nactive_timeout=100 active_pending=16 escape=1",
+    "scope": "内存键值配置：完整校验再提交、尾随字符、零超时、负数、重复及未知键拒绝；JSON换行/引号/反斜杠转义与单行检查。没有真实日志文件轮转、磁盘失败或并发热更新验证。",
+    "checked": "2026-11-28"
+  }
+}
