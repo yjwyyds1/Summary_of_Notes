@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-22",
+  "id": "D34",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "Accepting、Draining、Stopped 各允许哪些动作？",
+      "answer": "Accepting 可在容量内 submit；Draining 拒绝新提交，只允许已接纳任务完成；Stopped 不接单且计数为零。重复 close 不重启，终态没有隐含 reopen，避免不同生命周期混合。"
+    },
+    {
+      "kind": "巩固",
+      "question": "容量2，submit三次、close、finish两次后状态是什么？",
+      "answer": "前两次成功，第三次拒绝；close时pending=2所以进入Draining，两次finish分别变1和0，最后Stopped。失败submit不增加计数，否则会永远排不空。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么 finish 必须先判断 pending==0？",
+      "answer": "size_t 为无符号计数，零减一会按无符号算术回绕为巨大值，破坏不变量。这里提前返回false，错误操作不改变状态；不能用判断pending<0补救。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么不能把 Gate 的运行结果当并发关闭已经正确？",
+      "answer": "Gate 没有锁或等待机制，多线程会竞争字段。并发实现还要将状态和队列条件放在同一锁下，关闭时通知所有相关等待者，并保证线程退出后再销毁资源。"
+    },
+    {
+      "kind": "新学",
+      "question": "核心逻辑为什么不应自己读取 stdin？",
+      "answer": "核心只负责命令与状态，控制台由CLI拥有。这样相同核心能由测试直接调用，也能日后接其它入口；如果核心隐含读输入，测试和错误传播都会被交互行为绑住。"
+    },
+    {
+      "kind": "巩固",
+      "question": "任务 pop 后就能把服务判为停止完成吗？",
+      "answer": "未必。pop仅表示任务离开待取队列，处理可能仍进行。必须区分排队数与在执行数，并在约定的处理完成点更新关闭条件；本Gate的finish语义是处理完成。"
+    }
+  ],
+  "exercise": {
+    "question": "补一个 close-on-empty 用例，并编写事件表核对每个事件的返回值、状态与计数。再验证容量0构造抛 invalid_argument，拒绝事件不改变状态。",
+    "answer": "另建Gate(1)，不submit即close，检查Stopped和pending=0，再submit返回false，重复close仍Stopped。对已有三次submit与两次finish逐步核对，捕获Gate(0)的invalid_argument。不要给纯模型增加睡眠或线程来假装验证并发。"
+  },
+  "sources": [
+    {
+      "title": "Microsoft condition_variable",
+      "url": "https://learn.microsoft.com/en-us/cpp/standard-library/condition-variable-class?view=msvc-170",
+      "use": "真实并发实现需要unique_lock、谓词等待与通知；Gate只是顺序状态模型",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D34",
+    "scope": "C++17 纯单线程容量与关闭状态模型；未实现真实并发队列、线程等待或TCP传输。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-22\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-22\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-22\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "accepted=2 rejected=1 closed_submit=rejected stopped pending=0\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

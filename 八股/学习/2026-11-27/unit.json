@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-27",
+  "id": "D39",
+  "questions": [
+    {
+      "kind": "巩固",
+      "question": "Store为什么同时复制data和history，再调用gate？",
+      "answer": "业务状态与首次结果记录要一起准备，gate拒绝后两者都不能变化。若只复制数据或提前写历史，会造成重试重复执行或跳过未执行请求；仅在单线程内成立。"
+    },
+    {
+      "kind": "新学",
+      "question": "共享CLI是否已经把Store放进队列工作线程？",
+      "answer": "没有。CLI串行调用Store，bounded_queue是独立并发实验。若接入多线程还需核心串行化和结果关联；queue.worker测试通过不是网络线程池已实现的证据。"
+    },
+    {
+      "kind": "巩固",
+      "question": "close为什么要唤醒not_full和not_empty两类等待者？",
+      "answer": "满队列生产者需要发现closed并停止接单，空队列消费者需要发现closed并退出。只通知一类可能留下另一类等待者；醒后还要在同一mutex下重新检查谓词。"
+    },
+    {
+      "kind": "复习",
+      "question": "本课count/sum不是atomic，为什么仍能安全读取？",
+      "answer": "只有worker修改，main在join之后读取，线程完成与join返回提供同步，没有并发读写。若main在线程仍运行时轮询它们，就需要另行同步，不能套用本例结论。"
+    },
+    {
+      "kind": "新学",
+      "question": "线程异常为什么先保存exception_ptr再join后重抛？",
+      "answer": "异常直接逃出线程入口会调用terminate。捕获后由主线程join建立同步，再重抛给正常错误处理；线程使用的队列和结果对象必须活到join之后。"
+    },
+    {
+      "kind": "巩固",
+      "question": "pop返回closed能否自动证明整个服务都没有在途业务？",
+      "answer": "不能，它只说明该队列已关闭且没有待取元素；其它线程可能已取走仍在处理。需要join全部worker或单独跟踪在执行数，才满足更强的服务关闭承诺。"
+    }
+  ],
+  "exercise": {
+    "question": "将本课main变成“启动空队列消费者后立即关闭”，检查count=0、sum=0且线程退出；再对照共享queue.basic/wakeups/worker，写出它们分别覆盖的关闭边界。",
+    "answer": "删除两次预填入队，其余仍先close再join，最后检查0和0及拒绝push。这个测试允许close早于wait，不能声称证明真实阻塞。共享basic覆盖容量与排空，wakeups覆盖两类等待者及deadline，worker覆盖消费已接纳项并join；用CTest分别运行它们。"
+  },
+  "sources": [
+    {
+      "title": "Microsoft condition_variable",
+      "url": "https://learn.microsoft.com/en-us/cpp/standard-library/condition-variable-class?view=msvc-170",
+      "use": "谓词等待、unique_lock与通知的实际API",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "CTest TIMEOUT",
+      "url": "https://cmake.org/cmake/help/latest/prop_test/TIMEOUT.html",
+      "use": "线程用例超时失败的运行器护栏",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D39",
+    "scope": "C++17 真线程阻塞队列的关闭、排空与join；共享工程实现为只读核对，CLI仍串行内存处理，未接入TCP。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-27\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-27\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-27\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "drained=2 sum=3 joined=1 closed_push=rejected\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

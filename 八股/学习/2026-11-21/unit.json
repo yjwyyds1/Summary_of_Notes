@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-21",
+  "id": "D33",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "吞吐和延迟为什么不能互相替代？",
+      "answer": "吞吐是观察窗口内完成量/时间，延迟是一项操作从约定起点到终点的时长。并发和批量可提高吞吐却增加排队或单项等待；本例只测批次求和，不能推出网络请求 QPS。"
+    },
+    {
+      "kind": "新学",
+      "question": "20个样本采用最近秩，p50和p99分别取哪项？",
+      "answer": "排序后取第10项和第20项，因为排名是 ceil(p*N)。p99在这个小样本里等于最大值，不能据此稳定推断真实服务99分位或承诺SLA。"
+    },
+    {
+      "kind": "巩固",
+      "question": "计时包含了分配、输出和结果检查吗？",
+      "answer": "都不包含。矩阵在测量前初始化，measure 只包住 fn 求和，停止计时后才检查；报告和排序在全部采样后。此边界只适合比较遍历，不是完整请求成本。"
+    },
+    {
+      "kind": "复习",
+      "question": "为何两个函数都用 const vector&？",
+      "answer": "借用同一数据且不允许通过该引用修改，避免测到矩阵复制成本；vector 的寿命覆盖两函数调用。const 不表示其它线程一定不能修改，demo 没有并发访问。"
+    },
+    {
+      "kind": "新学",
+      "question": "按行走访一定快于按列吗？",
+      "answer": "不能保证。连续访问有空间局部性优势，但缓存尺寸、预取、优化器和噪声都会影响实测；应比较同输入多轮结果并保存配置，不能写固定倍数断言。"
+    },
+    {
+      "kind": "新学",
+      "question": "把返回值打印出来就彻底防止编译优化了吗？",
+      "answer": "没有。它使结果可观察，减少全部工作被无意义删除的机会，但编译器仍可合并或变换计算。严肃微基准需检查测量方法和必要屏障，不能把 volatile 当通用性能测量工具。"
+    }
+  ],
+  "exercise": {
+    "question": "新增确定性统计检查：对 {1,2,3,4,100} 验证最近秩 p50=3、p99=100；再把 n 改为64与512各跑一组，保存真实结果，不断言加速比例。",
+    "answer": "用已排序 vector 调 nearest_rank 并 require 等于3和100，保证统计定义正确。两种规模保持相同编译器和-O2及20轮交替顺序；记录批次延迟与元素吞吐、checksum，不比较不同编译配置，不把批次p99当请求p99。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659：time.clock.steady",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "单调时钟与 high_resolution_clock 的边界，章节23.17.7",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Google Benchmark user guide",
+      "url": "https://github.com/google/benchmark/blob/main/docs/user_guide.md",
+      "use": "重复测量、噪声和防止优化的局限；示例无需安装该库",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D33",
+    "scope": "C++17 单线程矩阵求和微基准及结果核对；性能数字只代表本机本次批次，不涉及网络请求负载或生产SLA。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-21\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-21\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-21\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "checksum=12581737 samples_per_method=20\nrow batch_p50_ns=55900 batch_p99_ns=74300 elements_per_second=4.70889e+09\ncolumn batch_p50_ns=255600 batch_p99_ns=270600 elements_per_second=1.05725e+09\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

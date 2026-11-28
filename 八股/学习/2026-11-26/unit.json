@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-26",
+  "id": "D38",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "本项目的最小入口、存储和网络承诺是什么？",
+      "answer": "入口是CLI标准输入输出，存储在单进程内存，另有独立关闭队列实验与测试。没有TCP监听、TLS或磁盘恢复；CMake/CTest能复现功能检查，不能称为真实TCP上线。"
+    },
+    {
+      "kind": "巩固",
+      "question": "r1写red，r3改blue，再重复r1后当前值是什么？",
+      "answer": "仍是blue，重复r1只回放首次SET结果并标replayed=1，不重新执行。若r1负载改green则CONFLICT；观察当前值要使用新的GET id。"
+    },
+    {
+      "kind": "新学",
+      "question": "GET也缓存历史时，重复旧GET能保证读到最新值吗？",
+      "answer": "不能。相同id同请求回第一次GET结果，可能是旧值或NOT_FOUND。想发起一次新的观察需换新id；这份合同在无并发CLI中同样成立。"
+    },
+    {
+      "kind": "巩固",
+      "question": "为什么解析不能用宽松空白分词后直接宣称符合协议？",
+      "answer": "输入合同要求严格单ASCII空格，宽松流提取会吞掉多个空格或tab而接受本应拒绝的格式。本课split检查空字段和精确数量，控制字符另由token拒绝。"
+    },
+    {
+      "kind": "复习",
+      "question": "Command为何保存string而不是借用读取缓冲区？",
+      "answer": "CLI会重用下一行缓冲；请求若异步处理或保存历史，借用视图可能失效或内容被覆盖。拥有string使请求寿命独立；视图可用于解析内部，但返回接口需明确所有权。"
+    },
+    {
+      "kind": "新学",
+      "question": "history满时应该先检查旧id还是先拒绝所有请求？",
+      "answer": "先查旧id以允许合法重试或报告冲突，再对新id执行HISTORY_FULL。若一满就先拒绝，已经提交但回复丢失的客户端无法得到原结果，破坏幂等契约。"
+    }
+  ],
+  "exercise": {
+    "question": "给解析demo补GET、DELETE、32/33字节id、64/65字节key、256/257字节value及末尾空格检查，分别写出接受或拒绝预期；对照共享工程core.parser核对同一合同。",
+    "answer": "用std::string(n,'a')拼接边界输入，等于上限应通过，多1应拒绝；GET/DELETE严格3字段，SET严格4字段；尾空格使末字段为空而拒绝。只验证词法，不在解析器中插入键值；完整业务验收交给共享核心与CLI测试。"
+  },
+  "sources": [
+    {
+      "title": "CMake add_test",
+      "url": "https://cmake.org/cmake/help/v3.28/command/add_test.html",
+      "use": "注册并执行与需求对应的测试；协议细则来自仓库工程而非数据库或网络标准",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "AWS Builders' Library：Idempotent APIs",
+      "url": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+      "use": "同请求身份不同参数冲突的设计依据",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D38",
+    "scope": "C++17 独立协议解析与拒绝用例；共享工程入口另链接，解析demo不执行存储、不建TCP连接。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-26\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-26\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-26\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "parsed=r1/SET/tea/red rejected=3 protocol_only\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

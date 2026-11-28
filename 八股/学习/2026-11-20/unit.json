@@ -1,0 +1,102 @@
+{
+  "date": "2026-11-20",
+  "id": "D32",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "ofstream.flush 成功是否说明掉电后一定保留？",
+      "answer": "不说明。它同步流的缓冲，底层系统和设备还有自己的缓存与协议。需要平台持久化接口、错误处理及明确硬件/文件系统故障假设；本例只验证普通文件读回。"
+    },
+    {
+      "kind": "巩固",
+      "question": "demo 为什么恢复为7而不是9？",
+      "answer": "事务1有完整 SET 与匹配 COMMIT，所以公布7；事务2没有尾部换行，也没有提交记录，不能应用9。pending 与 visible 分离，完整 SET 本身不产生提交。"
+    },
+    {
+      "kind": "新学",
+      "question": "有换行但缺失 COMMIT 的末尾 SET 怎么办？",
+      "answer": "解析为 pending，恢复结束时舍弃，不更改 visible。单写者顺序格式下这表示事务未提交；若实际系统允许交错事务，需要按事务表恢复，不能直接套这个单 pending 模型。"
+    },
+    {
+      "kind": "新学",
+      "question": "Linux fsync 文件后，目录项一定也同步了吗？",
+      "answer": "不一定。Linux 手册单独指出目录项持久可能需要对目录描述符 fsync。创建、替换、重命名应有完整同步协议；Windows 需对应平台实现，本课没有执行这些底层 API。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么显式 close 后还检查 out？析构不是会关文件吗？",
+      "answer": "析构负责释放资源，但业务成功判定还需要观察写出或关闭失败。显式 close 后检查流状态能把错误带回主路径；检查通过仍不自动获得断电持久性。"
+    },
+    {
+      "kind": "新学",
+      "question": "checkpoint 为什么不能先删日志再写快照？",
+      "answer": "崩溃可能发生在删除后、快照可恢复前，已提交数据会两边都丢。必须先建立并确认可恢复快照及其元数据，再按协议回收日志；本 demo 未实现 checkpoint。"
+    }
+  ],
+  "exercise": {
+    "question": "给 recover 增加三个内存字符串用例：完整事务2恢复为9；事务2只有完整 SET 仍为7；中间未知操作应抛异常。保留真实文件演示和独立临时目录清理。",
+    "answer": "在 main 调用 recover(\"1 SET tea 7\\n1 COMMIT\\n2 SET tea 9\\n2 COMMIT\\n\") 并检查9；去掉末尾 COMMIT 时检查7；用带换行的 \"1 BAD\\n\" 在局部 try/catch 中确认 runtime_error。不要改成跳过坏行。完整性格式与断电持久性仍分开记录。"
+  },
+  "sources": [
+    {
+      "title": "Microsoft basic_ostream::flush",
+      "url": "https://learn.microsoft.com/en-us/cpp/standard-library/basic-ostream-class?view=msvc-170",
+      "use": "flush 调用底层 pubsync、失败设置 badbit",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages：fsync(2)",
+      "url": "https://man7.org/linux/man-pages/man2/fsync.2.html",
+      "use": "文件同步与目录项同步边界",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Microsoft FlushFileBuffers",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers",
+      "use": "Windows 底层同步接口与返回值",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "SQLite Write-Ahead Logging",
+      "url": "https://www.sqlite.org/wal.html",
+      "use": "提交记录、checkpoint 与同步配置对持久性的影响",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D32",
+    "scope": "C++17 真实临时文件写读及字符串日志恢复；未调用 fsync/FlushFileBuffers，未验证掉电、并发日志或生产数据库恢复。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-20\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-20\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-20\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "recovered tea=7 incomplete_tail_ignored\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
