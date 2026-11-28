@@ -1,0 +1,137 @@
+{
+  "date": "2026-11-28",
+  "id": "D40",
+  "questions": [
+    {
+      "kind": "巩固",
+      "question": "八行场景中第四、第五行为什么必须联合检查？",
+      "answer": "第四行回放a首次SET结果且replayed=1，第五行新GET仍读blue，说明重试没有再次写red。只查回放标志可能漏掉重复副作用，只查当前值可能漏掉回复语义错误。"
+    },
+    {
+      "kind": "新学",
+      "question": "本场景CLI退出1、验收器退出0是否矛盾？",
+      "answer": "不矛盾。场景有CONFLICT和NOT_FOUND，CLI累计业务非OK故退出1；验收器确认这些正是预期便退出0。退出2配置错、3流或内部故障不属于本场景预期。"
+    },
+    {
+      "kind": "巩固",
+      "question": "怎样证明验收器核对的是实际工程而不是自编样本？",
+      "answer": "记录实际kv_cli可执行路径和参数，用验收输入启动新进程，保存它的stdout、stderr与退出码，再把stdout送入验收器。直接打印expected喂给自己只能检查比较器，不证明Store或CLI正确。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么要在队列析构前close并join？",
+      "answer": "close让等待者能观察终止并排空，join确认所有线程不再访问对象，之后才可销毁mutex/CV与数据。只设置一个标志而不通知或不等待线程结束，都不能保证资源寿命安全。"
+    },
+    {
+      "kind": "新学",
+      "question": "干净构建、CTest通过和真实TCP上线之间有什么边界？",
+      "answer": "干净构建证明所列源能产生目标，CTest只证明已注册用例在本次环境通过。工程没有socket传输或部署实现，不能推论真实TCP、生产SLA、持久化或跨重启去重。"
+    },
+    {
+      "kind": "巩固",
+      "question": "如果验收器报第五行不匹配，优先检查什么？",
+      "answer": "第五行是d读取当前值，应为blue。先看a重试是否错误地重新执行SET、history匹配是否早于业务修改，再检查输出字段；保留实际记录和最小输入，不先增加重试或修改预期来掩盖缺陷。"
+    }
+  ],
+  "exercise": {
+    "question": "实际运行八条输入并让验收器通过；再复制真实stdout，删除一行、改第四行replayed=0、追加一行，各运行一次，应都返回1。保留CLI退出1与比较器0/1的区别。",
+    "answer": "从全新kv_cli --cap 2 --history 16 --log-level error取得真实stdout后喂入demo，要求输出transcript_lines=8 accepted且退出0。三份变形输入分别触发缺失/错行/多余行失败，不修改正式expected。将完整CTest结果、CLI退出码和四次比较器结果写入自己的学习记录，不自动填写学习分数。"
+  },
+  "sources": [
+    {
+      "title": "CTest manual",
+      "url": "https://cmake.org/cmake/help/latest/manual/ctest.1.html",
+      "use": "测试发现、配置选择、失败输出及零测试行为",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "CTest TIMEOUT",
+      "url": "https://cmake.org/cmake/help/latest/prop_test/TIMEOUT.html",
+      "use": "超时属于测试失败，不能当服务SLA证明",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D40",
+    "scope": "C++17 独立真实CLI输出验收器；需要八行场景stdin，空输入应失败。共享工程构建与运行证据另记录；未执行TCP部署或持久化恢复。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-28\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-28\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-28\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "stdout": "transcript_lines=8 accepted memory_cli_only\n",
+    "stderr": "",
+    "cli_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-28\\示例代码\\.verification\\project-build\\kv_cli.exe",
+      "--cap",
+      "2",
+      "--history",
+      "16",
+      "--log-level",
+      "error"
+    ],
+    "cli_expected_exit_code": 1,
+    "cli_exit_code": 1,
+    "cli_stdout": "a\tOK\t-\treplayed=0\nb\tOK\tred\treplayed=0\nc\tOK\t-\treplayed=0\na\tOK\t-\treplayed=1\nd\tOK\tblue\treplayed=0\na\tCONFLICT\t-\treplayed=0\ne\tOK\t-\treplayed=0\nf\tNOT_FOUND\t-\treplayed=0\n",
+    "cli_stderr": "level=error event=request request_id=a code=CONFLICT replayed=0\nlevel=error event=request request_id=f code=NOT_FOUND replayed=0\n",
+    "negative_cases": [
+      {
+        "case": "missing",
+        "exit_code": 1,
+        "stderr": "acceptance_failed: 回复不匹配，行号=4\n"
+      },
+      {
+        "case": "wrong_replayed",
+        "exit_code": 1,
+        "stderr": "acceptance_failed: 回复不匹配，行号=4\n"
+      },
+      {
+        "case": "extra_line",
+        "exit_code": 1,
+        "stderr": "acceptance_failed: 出现多余协议行\n"
+      },
+      {
+        "case": "empty_input",
+        "exit_code": 1,
+        "stderr": "acceptance_failed: 缺失回复，行号=1\n"
+      }
+    ],
+    "project_ctest_command": [
+      "D:/CLion/bin/cmake/win/x64/bin/ctest.exe",
+      "--test-dir",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-28\\示例代码\\.verification\\project-build",
+      "-C",
+      "Release",
+      "--output-on-failure",
+      "--no-tests=error"
+    ],
+    "project_ctest_exit_code": 0,
+    "project_ctest_stdout": "Test project D:/Summary_of_Notes/八股/学习/2026-11-28/示例代码/.verification/project-build\n      Start  1: core.parser\n 1/11 Test  #1: core.parser ......................   Passed    0.21 sec\n      Start  2: core.operations\n 2/11 Test  #2: core.operations ..................   Passed    0.01 sec\n      Start  3: core.idempotency\n 3/11 Test  #3: core.idempotency .................   Passed    0.01 sec\n      Start  4: core.capacity\n 4/11 Test  #4: core.capacity ....................   Passed    0.01 sec\n      Start  5: core.fault\n 5/11 Test  #5: core.fault .......................   Passed    0.01 sec\n      Start  6: core.config\n 6/11 Test  #6: core.config ......................   Passed    0.01 sec\n      Start  7: queue.basic\n 7/11 Test  #7: queue.basic ......................   Passed    0.28 sec\n      Start  8: queue.wakeups\n 8/11 Test  #8: queue.wakeups ....................   Passed    0.11 sec\n      Start  9: queue.worker\n 9/11 Test  #9: queue.worker .....................   Passed    0.02 sec\n      Start 10: cli.integration\n10/11 Test #10: cli.integration ..................   Passed    0.43 sec\n      Start 11: source.mirrors\n11/11 Test #11: source.mirrors ...................   Passed    0.02 sec\n\n100% tests passed, 0 tests failed out of 11\n\nLabel Time Summary:\nconcurrency      =   0.40 sec*proc (3 tests)\ndocumentation    =   0.02 sec*proc (1 test)\nintegration      =   0.43 sec*proc (1 test)\nunit             =   0.68 sec*proc (9 tests)\n\nTotal Test time (real) =   1.16 sec\n",
+    "project_cmake_version": "4.2.2",
+    "project_generator": "Ninja",
+    "project_configuration": "Release",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

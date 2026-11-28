@@ -1,0 +1,102 @@
+{
+  "date": "2026-11-19",
+  "id": "D31",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "事务的原子性与持久性分别回答什么问题？",
+      "answer": "原子性回答两次账户修改是否全做或全不做；持久性回答已承诺提交在约定故障后能否恢复。内存副本交换只演示一次完整公布，进程退出后数据消失，不能因此称为持久事务。"
+    },
+    {
+      "kind": "巩固",
+      "question": "130 分转账和 30 分转账依次执行后，两次返回值和余额是什么？",
+      "answer": "先返回 false，仍为 100/20；再返回 true，为 70/50，总额 120。第一次在副本创建前被拒绝，第二次只在 swap 时公布，不能把 next 中间的扣款说成数据库已提交。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么 UPDATE 返回成功仍要检查受影响行数？",
+      "answer": "语法执行成功可能更新零行，例如账户不存在或余额条件不满足；继续给对方加钱会破坏守恒。两次更新都需符合预期，再提交；约束违规和并发错误应走回滚或整体重试。"
+    },
+    {
+      "kind": "新学",
+      "question": "(balance,id) 索引是否保证任意按 id 查询都很快？",
+      "answer": "不保证。B-tree 按组合列排序，前导列条件通常决定能缩小的范围，只筛后列可能要扫描很多索引项。是否采用索引由成本和统计决定，小表扫描更合理也很常见。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么先做 max-amount 比较，不能先加余额再判断？",
+      "answer": "接收方余额加金额可能触发有符号溢出，发生后再检查已经太晚。amount 先保证正数，使 max-amount 安全；只有比较通过才执行加法，输入拒绝路径同样必须定义良好。"
+    },
+    {
+      "kind": "新学",
+      "question": "EXPLAIN 与 EXPLAIN ANALYZE 的关键差别是什么？",
+      "answer": "前者展示规划估计，后者实际运行并提供测量，写语句也会真的修改数据。cost 不是毫秒；验证写计划需隔离教学环境并用可回滚事务，不能在业务库随意执行。"
+    }
+  ],
+  "exercise": {
+    "question": "为 transfer 增加独立用例：账户缺失、自转账、金额为零和接收方溢出。每次拒绝后比较整个 map 与调用前副本；原有正常转账仍须通过。",
+    "answer": "每例新建 Accounts 并复制 before，再调用 transfer；用 require(!结果 && db == before, ...) 验证。溢出例设置账户2为 long long 最大值，转1应拒绝；不要对该例求总余额，求和也可能溢出。保持现有先验证后复制再 swap 的实现，无需执行任何 UB 反例。"
+  },
+  "sources": [
+    {
+      "title": "PostgreSQL 17：Transactions",
+      "url": "https://www.postgresql.org/docs/17/tutorial-transactions.html",
+      "use": "BEGIN、COMMIT、ROLLBACK 的事务边界",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "PostgreSQL 17：Transaction Isolation",
+      "url": "https://www.postgresql.org/docs/17/transaction-iso.html",
+      "use": "Read Committed 与可串行化异常的产品边界",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "PostgreSQL 17：Multicolumn Indexes",
+      "url": "https://www.postgresql.org/docs/17/indexes-multicolumn.html",
+      "use": "B-tree 复合索引前导列与扫描范围",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "PostgreSQL 17：Using EXPLAIN",
+      "url": "https://www.postgresql.org/docs/17/using-explain.html",
+      "use": "估计计划与实际执行测量的区别",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D31",
+    "scope": "跨平台 C++17 单线程内存转账模型；PostgreSQL SQL 仅提供命令，未连接或运行数据库。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-19\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-19\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-19\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "overdraft=0 balances=100,20\ntransfer=1 balances=70,50 total=120\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

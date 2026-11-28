@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-23",
+  "id": "D35",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "这份 demo 为什么属于内存集成测试，而非 TCP 测试？",
+      "answer": "输入实际经过文本解析、业务修改和回复分类，覆盖多个模块边界；没有创建socket、收发字节或断网。它能验证组合语义，不能替代真实传输适配层的短读写测试。"
+    },
+    {
+      "kind": "新学",
+      "question": "提交前失败与提交后丢回复，状态应分别是什么？",
+      "answer": "提交前失败仍保留旧值3，提交后丢回复已有新值7。客户端后者只能说未知，不能说未执行；这一区分决定重试是否需要幂等身份。"
+    },
+    {
+      "kind": "巩固",
+      "question": "next[key]=value 为什么不直接作用于 data_？",
+      "answer": "插入可能分配，提前修改data_会使之后注入失败留下半成品。先改副本再swap使提交前错误不污染可见状态；这是单线程小数据模型，不具备外部存储事务保证。"
+    },
+    {
+      "kind": "复习",
+      "question": "get 返回 optional<int> 有什么用？",
+      "answer": "区分键不存在与值恰好为0，返回值副本又避免悬垂引用。查询使用find而不是[]，缺失键不应因读取被创建。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么错误路径测试要同时检查返回值和后续查询？",
+      "answer": "返回值说明调用者应该如何处理，查询说明副作用实际发生了什么。只查一个会漏掉错误分类或隐藏写入；提交后丢回复尤其需要双重观察。"
+    },
+    {
+      "kind": "新学",
+      "question": "TIMEOUT 和 WILL_FAIL 各保护什么？",
+      "answer": "TIMEOUT限制测试运行时间，超时终止并失败；WILL_FAIL反转普通非零退出的通过含义。它们不证明业务无死锁或系统崩溃是合格拒绝，系统级故障不能被当作预期错误。"
+    }
+  ],
+  "exercise": {
+    "question": "补充尾随字段拒绝与提交前失败后的继续服务用例：先写 coffee=8，故障写 tea=7 后再合法写 tea=9；验证 coffee仍8、tea最终9。",
+    "answer": "使用新Endpoint，调用带额外token的SET并检查Invalid、无副作用；设置coffee后注入BeforeCommit，检查tea缺失且coffee=8，再无故障写tea=9并查询两个键。用require把每个边界连起来，不增加网络或随机sleep。"
+  },
+  "sources": [
+    {
+      "title": "CTest TIMEOUT",
+      "url": "https://cmake.org/cmake/help/latest/prop_test/TIMEOUT.html",
+      "use": "超时会终止测试进程并报告失败",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "CTest WILL_FAIL",
+      "url": "https://cmake.org/cmake/help/v3.28/prop_test/WILL_FAIL.html",
+      "use": "预期非零退出与系统级崩溃的区别",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D35",
+    "scope": "C++17 文本解析到内存存储和回复的三条确定性集成路径；故障由枚举注入，未验证真实断网、掉电或外部数据库。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-23\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-23\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-23\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "integration_cases=3 passed invalid/precommit/lost_reply\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

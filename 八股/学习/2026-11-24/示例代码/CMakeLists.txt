@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(Lesson36 LANGUAGES CXX)
+# 教学目标只使用标准库，不拉取第三方依赖。
+add_executable(lesson36 demo.cpp)
+set_target_properties(lesson36 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME default_config COMMAND lesson36)
+    add_test(NAME valid_capacity COMMAND lesson36 --capacity 16)
+    add_test(NAME reject_zero COMMAND lesson36 --capacity 0)
+    add_test(NAME reject_suffix COMMAND lesson36 --capacity 16x)
+    set_tests_properties(reject_zero reject_suffix PROPERTIES WILL_FAIL TRUE)
+endif()
+# 安装只规定布局；工具链运行库仍需按目标平台检查。
+install(TARGETS lesson36 RUNTIME DESTINATION bin)

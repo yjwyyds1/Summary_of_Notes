@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-25",
+  "id": "D37",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "请求id与seq的职责有何不同？",
+      "answer": "id表达同一次业务意图，seq表达已排序流中的位置；去重与补缺口不能互相替代。本模型约定重试seq也不变，允许重试占新位置的系统需要另一套规则。"
+    },
+    {
+      "kind": "巩固",
+      "question": "为什么查seen在检查next_seq之前？",
+      "answer": "历史事件的seq通常小于当前next_seq，若先检查游标会把合法重试误判。先按id查历史并严格核对seq与负载，再对新id要求连续位置，既能回放又能拒绝冲突。"
+    },
+    {
+      "kind": "新学",
+      "question": "当前tea=9时，r1的重试为什么仍返回OK:7？",
+      "answer": "保存的首次结果属于请求r1，不是当前tea值。重算回复会改变同一请求的语义；历史记录需保存规范请求和结果，而不能只记id存在。"
+    },
+    {
+      "kind": "新学",
+      "question": "data与seen分开提交有什么风险？",
+      "answer": "先改data后崩溃未记seen会重复执行；先记seen未改data会跳过未完成业务。需要共同原子边界；本例复制后交换只提供单线程内存边界，没有持久化或跨进程保证。"
+    },
+    {
+      "kind": "复习",
+      "question": "收到seq=3而期望2时，为什么不能直接把游标改成4？",
+      "answer": "那会越过未知的事件2，丢掉其业务影响并使后续恢复无法证明一致。本模型返回Gap且不改变任何状态，应由上游补齐缺口，再按序应用。"
+    },
+    {
+      "kind": "新学",
+      "question": "有限去重历史能声称永久幂等吗？",
+      "answer": "不能。清理后旧请求可能被当新请求，必须规定有效期或容量拒绝策略。本内存模型重启就失去历史，最终工程用HISTORY_FULL显式限制，均不构成跨重启永久承诺。"
+    }
+  ],
+  "exercise": {
+    "question": "新增重复b、空id和缺口后补齐用例。验证任何拒绝都不改变data与next_seq；在fresh对象顺序应用a、b、c后得到tea=11和next_seq=4。",
+    "answer": "每次保存data副本和游标，再调用空id或新seq4并比较未变；重复b应回原结果且游标不动。新对象顺序提交三个Event，每次核对Applied，末尾核对11与4。无需用系统时间或随机数生成输入，保留确定性。"
+  },
+  "sources": [
+    {
+      "title": "AWS Builders' Library：Making retries safe with idempotent APIs",
+      "url": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+      "use": "请求令牌、相同ID不同参数冲突、结果语义与业务/去重原子提交；回放器是本课自行缩小的模型",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D37",
+    "scope": "C++17 单线程、无磁盘的确定性事件模型；未实现持久化、分布式 exactly-once 或无限历史。",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "compile_exit_code": 0,
+    "compile_command": [
+      "D:\\CLion\\bin\\mingw\\bin\\g++.exe",
+      "-std=c++17",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-O2",
+      "-pthread",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-25\\示例代码\\demo.cpp",
+      "-o",
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-25\\示例代码\\.verification\\demo.exe"
+    ],
+    "run_exit_code": 0,
+    "run_command": [
+      "D:\\Summary_of_Notes\\八股\\学习\\2026-11-25\\示例代码\\.verification\\demo.exe"
+    ],
+    "stdout": "tea=9 next_seq=3 duplicate_reply=OK:7 replay_equal=1\n",
+    "stderr": "",
+    "artifacts": "临时编译产物保留于本日期示例代码/.verification；自动审批以 blocked by policy 拒绝清理，源码、命令、退出码和运行输出均保留。",
+    "checked": "2026-11-28",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
