@@ -1,0 +1,574 @@
+{
+  "revision": "2026-11-28",
+  "standard": "C++17；C++20 特性另标",
+  "units": [
+    {
+      "day": 1,
+      "title": "从源码到程序：变量、类型和输出",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-01",
+        "CPP-02"
+      ],
+      "date": "2026-10-20",
+      "id": "D01",
+      "prerequisites": []
+    },
+    {
+      "day": 2,
+      "title": "用函数拆问题：值、引用和 const",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-06",
+        "CPP-10"
+      ],
+      "date": "2026-10-21",
+      "id": "D02",
+      "prerequisites": [
+        "D01"
+      ]
+    },
+    {
+      "day": 3,
+      "title": "处理一批数据：string、vector 和循环",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-05",
+        "CPP-07"
+      ],
+      "date": "2026-10-22",
+      "id": "D03",
+      "prerequisites": [
+        "D02"
+      ]
+    },
+    {
+      "day": 4,
+      "title": "把数据和规则放在一起：结构体与类",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-09",
+        "CPP-16"
+      ],
+      "date": "2026-10-23",
+      "id": "D04",
+      "prerequisites": [
+        "D03"
+      ]
+    },
+    {
+      "day": 5,
+      "title": "名字、地址与对象何时失效",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-11",
+        "CPP-12"
+      ],
+      "date": "2026-10-24",
+      "id": "D05",
+      "prerequisites": [
+        "D04"
+      ]
+    },
+    {
+      "day": 6,
+      "title": "让资源随对象释放：RAII 与异常路径",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-15",
+        "CPP-24"
+      ],
+      "date": "2026-10-25",
+      "id": "D06",
+      "prerequisites": [
+        "D05"
+      ]
+    },
+    {
+      "day": 7,
+      "title": "复制和移动：谁拥有那份数据",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-17",
+        "CPP-18"
+      ],
+      "date": "2026-10-26",
+      "id": "D07",
+      "prerequisites": [
+        "D06"
+      ]
+    },
+    {
+      "day": 8,
+      "title": "表达所有权：unique_ptr、shared_ptr 与 weak_ptr",
+      "stage": "语言与对象",
+      "core": [
+        "CPP-26",
+        "CPP-27",
+        "CPP-28"
+      ],
+      "date": "2026-10-27",
+      "id": "D08",
+      "prerequisites": [
+        "D07"
+      ]
+    },
+    {
+      "day": 9,
+      "title": "vector 的容量、引用和稳定 ID",
+      "stage": "容器与工程起步",
+      "core": [
+        "CPP-07",
+        "CPP-11",
+        "CPP-35"
+      ],
+      "date": "2026-10-28",
+      "id": "D09",
+      "prerequisites": [
+        "D08"
+      ]
+    },
+    {
+      "day": 10,
+      "title": "按操作选容器：list、map 与 unordered_map",
+      "stage": "容器与工程起步",
+      "core": [
+        "CPP-35",
+        "ALGO-05"
+      ],
+      "date": "2026-10-29",
+      "id": "D10",
+      "prerequisites": [
+        "D09"
+      ]
+    },
+    {
+      "day": 11,
+      "title": "迭代器与标准算法：范围和比较规则",
+      "stage": "容器与工程起步",
+      "core": [
+        "CPP-35",
+        "CPP-36"
+      ],
+      "date": "2026-10-30",
+      "id": "D11",
+      "prerequisites": [
+        "D10"
+      ]
+    },
+    {
+      "day": 12,
+      "title": "排序、二分与 TopK：先写清问题约束",
+      "stage": "容器与工程起步",
+      "core": [
+        "ALGO-01",
+        "ALGO-06",
+        "ALGO-07"
+      ],
+      "date": "2026-10-31",
+      "id": "D12",
+      "prerequisites": [
+        "D11"
+      ]
+    },
+    {
+      "day": 13,
+      "title": "泛型与回调入门：模板、lambda 和 optional",
+      "stage": "容器与工程起步",
+      "core": [
+        "CPP-30",
+        "CPP-36",
+        "CPP-37"
+      ],
+      "date": "2026-11-01",
+      "id": "D13",
+      "prerequisites": [
+        "D12"
+      ]
+    },
+    {
+      "day": 14,
+      "title": "第一次多文件工程：声明、定义和链接",
+      "stage": "容器与工程起步",
+      "core": [
+        "ENG-01",
+        "ENG-02",
+        "ENG-03"
+      ],
+      "date": "2026-11-02",
+      "id": "D14",
+      "prerequisites": [
+        "D13"
+      ]
+    },
+    {
+      "day": 15,
+      "title": "用 CMake 管理目标、依赖与构建",
+      "stage": "容器与工程起步",
+      "core": [
+        "ENG-06",
+        "ENG-07"
+      ],
+      "date": "2026-11-03",
+      "id": "D15",
+      "prerequisites": [
+        "D14"
+      ]
+    },
+    {
+      "day": 16,
+      "title": "用测试和调试器定位一次错误",
+      "stage": "容器与工程起步",
+      "core": [
+        "ENG-04",
+        "ENG-05",
+        "ENG-08"
+      ],
+      "date": "2026-11-04",
+      "id": "D16",
+      "prerequisites": [
+        "D15"
+      ]
+    },
+    {
+      "day": 17,
+      "title": "保存可复现的工作：Git、命令行与交付",
+      "stage": "Linux与并发",
+      "core": [
+        "ENG-09",
+        "ENG-10",
+        "ENG-11"
+      ],
+      "date": "2026-11-05",
+      "id": "D17",
+      "prerequisites": [
+        "D16"
+      ]
+    },
+    {
+      "day": 18,
+      "title": "Linux 上运行程序：路径、管道和进程",
+      "stage": "Linux与并发",
+      "core": [
+        "LNX-02",
+        "LNX-07",
+        "LNX-09"
+      ],
+      "date": "2026-11-06",
+      "id": "D18",
+      "prerequisites": [
+        "D17"
+      ]
+    },
+    {
+      "day": 19,
+      "title": "文件描述符、系统调用和短读写",
+      "stage": "Linux与并发",
+      "core": [
+        "OS-02",
+        "OS-07"
+      ],
+      "date": "2026-11-07",
+      "id": "D19",
+      "prerequisites": [
+        "D18"
+      ]
+    },
+    {
+      "day": 20,
+      "title": "进程、线程与虚拟内存：分清共享边界",
+      "stage": "Linux与并发",
+      "core": [
+        "OS-01",
+        "OS-04",
+        "CSAPP-09"
+      ],
+      "date": "2026-11-08",
+      "id": "D20",
+      "prerequisites": [
+        "D19"
+      ]
+    },
+    {
+      "day": 21,
+      "title": "两个线程改同一份数据：mutex 与数据竞争",
+      "stage": "Linux与并发",
+      "core": [
+        "CON-01",
+        "CON-02"
+      ],
+      "date": "2026-11-09",
+      "id": "D21",
+      "prerequisites": [
+        "D20"
+      ]
+    },
+    {
+      "day": 22,
+      "title": "线程间交接任务：条件变量与有界队列",
+      "stage": "Linux与并发",
+      "core": [
+        "CON-04"
+      ],
+      "date": "2026-11-10",
+      "id": "D22",
+      "prerequisites": [
+        "D21"
+      ]
+    },
+    {
+      "day": 23,
+      "title": "任务结果、异常传播与关闭协议",
+      "stage": "Linux与并发",
+      "core": [
+        "CON-05",
+        "CON-12"
+      ],
+      "date": "2026-11-11",
+      "id": "D23",
+      "prerequisites": [
+        "D22"
+      ]
+    },
+    {
+      "day": 24,
+      "title": "原子变量入门：计数与发布数据",
+      "stage": "Linux与并发",
+      "core": [
+        "CON-06",
+        "CON-07"
+      ],
+      "date": "2026-11-12",
+      "id": "D24",
+      "prerequisites": [
+        "D23"
+      ]
+    },
+    {
+      "day": 25,
+      "title": "先定义消息：字节序、长度和解析边界",
+      "stage": "网络与数据",
+      "core": [
+        "NET-01",
+        "NET-07"
+      ],
+      "date": "2026-11-13",
+      "id": "D25",
+      "prerequisites": [
+        "D24"
+      ]
+    },
+    {
+      "day": 26,
+      "title": "从连接到消息：TCP 收发与断开",
+      "stage": "网络与数据",
+      "core": [
+        "NET-03",
+        "NET-04"
+      ],
+      "date": "2026-11-14",
+      "id": "D26",
+      "prerequisites": [
+        "D25"
+      ]
+    },
+    {
+      "day": 27,
+      "title": "非阻塞与事件循环：从就绪到完成",
+      "stage": "网络与数据",
+      "core": [
+        "NET-05",
+        "NET-06",
+        "NET-08"
+      ],
+      "date": "2026-11-15",
+      "id": "D27",
+      "prerequisites": [
+        "D26"
+      ]
+    },
+    {
+      "day": 28,
+      "title": "慢连接怎么办：超时、背压和重连",
+      "stage": "网络与数据",
+      "core": [
+        "NET-08",
+        "NET-10"
+      ],
+      "date": "2026-11-16",
+      "id": "D28",
+      "prerequisites": [
+        "D27"
+      ]
+    },
+    {
+      "day": 29,
+      "title": "域名到 HTTPS：DNS、HTTP 与 TLS 的职责",
+      "stage": "网络与数据",
+      "core": [
+        "NET-11"
+      ],
+      "date": "2026-11-17",
+      "id": "D29",
+      "prerequisites": [
+        "D28"
+      ]
+    },
+    {
+      "day": 30,
+      "title": "让服务可排查：配置、错误和结构化日志",
+      "stage": "网络与数据",
+      "core": [
+        "CPP-37",
+        "CPP-39"
+      ],
+      "date": "2026-11-18",
+      "id": "D30",
+      "prerequisites": [
+        "D29"
+      ]
+    },
+    {
+      "day": 31,
+      "title": "持久化业务数据：SQL、事务和索引",
+      "stage": "网络与数据",
+      "core": [
+        "DB-01",
+        "DB-03",
+        "DB-05"
+      ],
+      "date": "2026-11-19",
+      "id": "D31",
+      "prerequisites": [
+        "D30"
+      ]
+    },
+    {
+      "day": 32,
+      "title": "写入成功意味着什么：同步、日志和恢复",
+      "stage": "网络与数据",
+      "core": [
+        "OS-07",
+        "DB-06"
+      ],
+      "date": "2026-11-20",
+      "id": "D32",
+      "prerequisites": [
+        "D31"
+      ]
+    },
+    {
+      "day": 33,
+      "title": "先测再优化：局部性、吞吐与尾延迟",
+      "stage": "综合工程",
+      "core": [
+        "CSAPP-06",
+        "CON-11"
+      ],
+      "date": "2026-11-21",
+      "id": "D33",
+      "prerequisites": [
+        "D32"
+      ]
+    },
+    {
+      "day": 34,
+      "title": "把服务拆成模块：接口、依赖与状态机",
+      "stage": "综合工程",
+      "core": [
+        "CPP-16",
+        "CPP-20"
+      ],
+      "date": "2026-11-22",
+      "id": "D34",
+      "prerequisites": [
+        "D33"
+      ]
+    },
+    {
+      "day": 35,
+      "title": "测完整链路：集成测试与故障注入",
+      "stage": "综合工程",
+      "core": [
+        "ENG-08"
+      ],
+      "date": "2026-11-23",
+      "id": "D35",
+      "prerequisites": [
+        "D34"
+      ]
+    },
+    {
+      "day": 36,
+      "title": "从本机到交付：CI、打包与配置",
+      "stage": "综合工程",
+      "core": [
+        "ENG-06",
+        "ENG-09"
+      ],
+      "date": "2026-11-24",
+      "id": "D36",
+      "prerequisites": [
+        "D35"
+      ]
+    },
+    {
+      "day": 37,
+      "title": "可重复的事件处理：回放、顺序与幂等",
+      "stage": "综合工程",
+      "core": [
+        "CPP-37",
+        "DB-05"
+      ],
+      "date": "2026-11-25",
+      "id": "D37",
+      "prerequisites": [
+        "D36"
+      ]
+    },
+    {
+      "day": 38,
+      "title": "综合项目第一步：明确需求、协议与验收",
+      "stage": "综合工程",
+      "core": [
+        "NET-07",
+        "ENG-08"
+      ],
+      "date": "2026-11-26",
+      "id": "D38",
+      "prerequisites": [
+        "D37"
+      ]
+    },
+    {
+      "day": 39,
+      "title": "综合项目第二步：实现、测试与故障复盘",
+      "stage": "综合工程",
+      "core": [
+        "CON-04",
+        "ENG-04",
+        "ENG-08"
+      ],
+      "date": "2026-11-27",
+      "id": "D39",
+      "prerequisites": [
+        "D38"
+      ]
+    },
+    {
+      "day": 40,
+      "title": "综合验收：解释设计、定位问题与继续学习",
+      "stage": "综合工程",
+      "core": [
+        "ENG-08",
+        "CON-02",
+        "NET-07"
+      ],
+      "date": "2026-11-28",
+      "id": "D40",
+      "prerequisites": [
+        "D39"
+      ]
+    }
+  ]
+}
