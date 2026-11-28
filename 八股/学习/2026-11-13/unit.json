@@ -1,0 +1,68 @@
+{
+  "date": "2026-11-13",
+  "id": "D25",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "TCP 为什么需要应用层分帧，连续两次 send 能否决定两次 recv 的边界？",
+      "answer": "TCP 提供有序字节流，不保存应用调用对应的消息边界。两次发送可能被一次接收合并，也可能被多次接收拆开；分帧必须依靠协议定义的长度、分隔符或固定格式，不能依靠调用次数或网络包大小。"
+    },
+    {
+      "kind": "新学",
+      "question": "本课两字节长度头的含义是什么，空消息怎样表示？",
+      "answer": "长度为无符号大端，单位是正文字节，不含两个头字节，范围限定 0 至 8。空消息是两个零字节，解析后仍应交付一条空正文；字符串字节数不等于字符数，包含 NUL 时仍要按显式长度处理。"
+    },
+    {
+      "kind": "巩固",
+      "question": "收到 0、3、c 三个字节后，Decoder 为什么不能交付 cat？",
+      "answer": "前两个字节只声明正文长度 3，随后只有一个正文 c，header_bytes 已为 2、body.size 为 1。必须保存状态等待剩余两字节；feed 返回仅表示当前切片处理完，既不是完整消息也不是 EOF。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么 length>8 要在完整头读到时立即拒绝，而不是先分配声明的长度？",
+      "answer": "声明来自不可信输入，先按它分配或等待会让对端控制内存与时间预算。完整头到齐就检查上限，非法后标记失败并终止此协议解析；没有重同步定义时不能随便跳字节继续。单帧上限仍不限制 messages 累积总量，需要另外消费与限额。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么不能把网络缓冲区强转成 uint16_t* 直接取长度？",
+      "answer": "缓冲区可能不满足 uint16_t 对齐与对象访问规则，本机字节序也未必是大端。应逐字节按无符号值组合，或用适当复制及 ntohs；直接发送结构体内存还会暴露填充、指针与实现相关布局，不能形成可移植协议。"
+    },
+    {
+      "kind": "巩固",
+      "question": "finish 检查到半帧 EOF、空流 EOF 与一条空消息有什么区别？",
+      "answer": "半个头或声明正文尚未齐全时 finish 必须失败；没有残留的空字节流可以正常结束但没有消息；两个零头字节表示一条已完成的空消息。三者不能统一用空字符串作为错误哨兵，应分别保存完成列表与错误状态。"
+    }
+  ],
+  "exercise": {
+    "question": "把正文上限改成 16，增加含 NUL 的 a、零字节、b 三字节正文往返测试，穷举单条 cat 帧的截断位置。验收任意切分不改变结果，非法长度与截断均被拒绝。",
+    "answer": "把 encode 与 Decoder 的两处 8 改为同一个 16 上限；增加 body=std::string(\"a\\0b\",3)，用 encode 后按单字节喂入，比较 messages[0]==body 与 size()==3。对 encode(\"cat\")，前缀长度 1、2、3、4 的 Decoder.finish 都须抛截断错误，长度 0 空流合法、长度 5 完整帧成功。再测正文长度 16 成功、头声明 17 立即失败；不要用 strlen 或终端显示判断 NUL。异常后丢弃该 Decoder，不擅自承诺内存分配失败可恢复。"
+  },
+  "sources": [
+    {
+      "title": "RFC 9293：TCP 有序字节流与数据传输",
+      "url": "https://www.rfc-editor.org/rfc/rfc9293.html",
+      "use": "TCP 提供字节流而非应用消息边界；本课长度头是自定义协议，不是 TCP 头。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages recv(2)",
+      "url": "https://man7.org/linux/man-pages/man2/recv.2.html",
+      "use": "接收可返回当前可用的部分数据，不能假设一次拿到请求的全部长度。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D25",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "splits=8 messages=2 truncated=1 oversized=1",
+    "scope": "纯内存：全部 8 个二段切分点、逐字节输入、空消息、8 字节边界、9 字节声明拒绝、截断 EOF；没有 socket，不验证真实 TCP。",
+    "checked": "2026-11-28"
+  }
+}

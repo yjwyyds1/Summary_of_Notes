@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-12",
+  "id": "D24",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "atomic 的 load 加 store 为什么不能替代 fetch_add？",
+      "answer": "两个线程可以各自原子地读到同一个旧值，再各自原子地写同一个新值，逻辑上漏计一次；单次访问原子不意味着整个序列原子。fetch_add 是一个读改写操作，能保留每次增量，但仍不自动维护多个字段共同的不变量。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么 completed 用 relaxed，而 ready 用 release/acquire？",
+      "answer": "completed 只统计独立增量，不为别的对象交接提供同步，所以 relaxed 的原子读改写足够；最终读取还发生在工作线程 join 后。ready 要发布普通 payload 与错误槽，消费者在 join 前读取它们必须通过观察该 release 的 acquire 建立同步关系，不能只靠标志原子性。"
+    },
+    {
+      "kind": "巩固",
+      "question": "请完整说明 payload 的写入怎样先于 join 前的读取。",
+      "answer": "生产者写 payload，顺序先于 ready 的 release store；主线程的 acquire load 确实读取该次 store 的 true，release 与 acquire 同步；主线程随后读取 payload，由传递关系建立 happens-before。读到 false 不满足这条链，生产者发布后继续写也会破坏一次交接协议。"
+    },
+    {
+      "kind": "新学",
+      "question": "1000 次探测都没看到 true 时为什么仍正确？yield 起什么作用？",
+      "answer": "探测有界但不承诺调度时机，未观察到就不能在 join 前读 payload 或错误槽；代码直接 join，之后由线程完成同步读取。yield 只是调度提示，不建立内存同步，不保证另一线程执行，不能替代 acquire、条件变量或 join。"
+    },
+    {
+      "kind": "复习",
+      "question": "生产者构造字符串失败后为什么也发布 ready=true？这会不会误报成功？",
+      "answer": "ready 的合同是生产阶段结束，可以检查值或错误，不是无条件成功。catch 先写 producer_error，再 release；观察到的 acquire 同时发布错误槽，主线程先检查错误，错误路径最终在 join 后重抛，不把未构造成功的字符串算业务成功。"
+    },
+    {
+      "kind": "巩固",
+      "question": "atomic 是否必然 lock-free？seq_cst 或 volatile 能否让 D21 的两字段账本自动一致？",
+      "answer": "atomic 的具体 lock-free 性质依赖类型和实现，不能凭名字判断速度。seq_cst 提供较强的原子操作顺序但不把跨字段更新变成事务；volatile 不提供这里所需的线程同步。需要一致账本快照时仍应把相关访问放在同一锁内或设计完整发布协议。"
+    }
+  ],
+  "exercise": {
+    "question": "增加普通 int version，在发布前写 7；消费者仅在观察到 true 或 join 后同时验证 version 与 payload，并解释不能把 ready 的 acquire 改成 relaxed。",
+    "answer": "在 main 中定义 version=0，生产者在 payload 成功赋值后、release 之前执行 version=7；在 observed 且没有 producer_error 的分支里比较字符串与 version==7，未观察到的分支在 join 后做相同比较。所有检查发生在交接后且生产者不再修改。异常路径仍先检查错误；relaxed 标志不能为普通 version 和 payload 建立跨线程 happens-before，不能拿本机恰好正常的输出证明替换安全。"
+  },
+  "sources": [
+    {
+      "title": "WG21 N4659：32.4 atomics.order、32.5、33.3.2 join",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "relaxed 原子性、读取对应 release 的 acquire 同步、lock-free 属性与线程完成同步；限定 C++17。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D24",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "count=2000 payload=published",
+    "scope": "两个线程参与独立计数；有界 acquire 探测和 join 后回退路径的代码检查。具体探测是否命中由调度决定，未宣称一次运行覆盖两条分支；未注入分配失败或在弱内存硬件验证。",
+    "checked": "2026-11-28"
+  }
+}

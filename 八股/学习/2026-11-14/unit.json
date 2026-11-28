@@ -1,0 +1,82 @@
+{
+  "date": "2026-11-14",
+  "id": "D26",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "服务端 accept 返回的 fd 与 listen 使用的 fd 有何区别？",
+      "answer": "监听 fd 用于接纳新连接，accept 返回的新 fd 表示某一条已连接会话，应用在新 fd 上收发。二者寿命和所有权独立；创建、绑定、监听、接纳各步都可能失败，失败时只释放已经成功取得的资源，不能把监听 fd 当作客户端会话。"
+    },
+    {
+      "kind": "巩固",
+      "question": "发送 PING 第一次只返回 2，之后 EINTR 和 EAGAIN，下一次应从哪里继续？",
+      "answer": "已接纳 PI，offset 为 2；EINTR 和 EAGAIN 的失败调用不推进该偏移。后续仅发送 message+2 开始的 NG。EINTR 可按策略重试，EAGAIN 应等可写；从头重发会重复 PI，按请求长度推进会丢字节。脚本中的 continue 不是生产忙等实现。"
+    },
+    {
+      "kind": "新学",
+      "question": "非阻塞 connect 报 EINPROGRESS 后，可写就能算连接成功吗？",
+      "answer": "不能。EINPROGRESS 表示连接仍在进行，应等待可写再 getsockopt(SOL_SOCKET,SO_ERROR) 检查，SO_ERROR=0 才表示成功，否则按错误处理并通常关闭重建。可写通知本身可能对应连接失败结果，不能直接发业务数据。"
+    },
+    {
+      "kind": "新学",
+      "question": "TCP recv 返回正数、0、-1 分别如何处理？",
+      "answer": "请求长度大于零时，正数是本次有效字节数，只把这些字节喂给解析器；0 是有序 EOF，必须检查应用层是否残留半帧；-1 才读取并保存 errno，区分 EINTR、EAGAIN/EWOULDBLOCK、ECONNRESET 等。零长度请求不能据其结果判断 EOF，UDP 的零长度数据报也不属于这里的 TCP 结论。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么收到 EOF 仍可能是应用协议错误？本例为何不适合直接用于长连接？",
+      "answer": "EOF 只描述字节流结束，若两字节头声明 4 而只收到 P，响应仍截断。示例为了突出传输状态，限制只收一帧并等 EOF 再检验；真实长连接应按 D25 增量交付完整帧，不能等每条消息后断开，更不能把 EOF 当万能分隔符。"
+    },
+    {
+      "kind": "新学",
+      "question": "shutdown(SHUT_WR)、close、send 成功三件事分别能保证什么？",
+      "answer": "SHUT_WR 禁止后续发送但仍可接收，适合发完请求再等响应；close 释放本进程的一份描述符引用，存在 dup 时还可能有其他引用；send 正数只说明本地接纳相应字节，不保证对端业务已完成。最终 close 应由唯一拥有者负责，EPIPE/SIGPIPE 与 reset 仍需明确处理。"
+    }
+  ],
+  "exercise": {
+    "question": "把 PING 的发送脚本改为 1、1、2 字节三次进展并夹入 EINTR/EAGAIN，验证无重复无遗漏；新增完整头但缺全部正文的 EOF 拒绝案例，保留半关闭后读响应。",
+    "answer": "send_steps 改为 progress 配额 1、interrupted、progress 配额 1、would_block、progress 配额 2，检查 send_script 返回恰为 PING。新增 receive_script({progress,std::string(\"\\0\\4\",2),eof}) 并要求抛 runtime_error；它声明 4 字节但没有正文，不能返回空成功。原 write_half_closed 与 PONG 检查保持。脚本有限，EAGAIN 只消费一个预设步骤；接真实 socket 时必须保存偏移并等待事件，而不是立即循环重试。"
+  },
+  "sources": [
+    {
+      "title": "Linux man-pages connect(2)",
+      "url": "https://man7.org/linux/man-pages/man2/connect.2.html",
+      "use": "连接错误、EINPROGRESS、可写后检查 SO_ERROR。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages send(2)",
+      "url": "https://man7.org/linux/man-pages/man2/send.2.html",
+      "use": "发送进度、EINTR、EAGAIN、EPIPE/SIGPIPE 与 MSG_NOSIGNAL 的 Linux 处理。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages recv(2)",
+      "url": "https://man7.org/linux/man-pages/man2/recv.2.html",
+      "use": "短接收、EOF 与暂不可读、连接重置的区分。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "Linux man-pages shutdown(2)",
+      "url": "https://man7.org/linux/man-pages/man2/shutdown.2.html",
+      "use": "SHUT_WR 保留接收方向，shutdown 不等同 close。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D26",
+    "compiler": "g++ (GCC) 13.1.0",
+    "platform": "win32",
+    "compile_exit": 0,
+    "run_exit": 0,
+    "diagnostics": "无",
+    "stdout": "sent=PING response=PONG half_close=1 truncated=1 reset=1",
+    "scope": "确定性模拟：短发送与偏移、EINTR/EAGAIN 分类、写半关闭后接收、完整响应、截断 EOF、reset；枚举不是真实 errno，没有执行 POSIX socket 调用。",
+    "checked": "2026-11-28"
+  }
+}
