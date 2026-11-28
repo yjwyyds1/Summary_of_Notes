@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-28",
+  "id": "D09",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "size 与 capacity 有何差别，为什么 reserve 后不能直接写新增位置？",
+      "answer": "size 数已构造存在的元素，capacity 数不重分配时能容纳的元素上限。reserve 不增大 size，尚不存在的元素不能用下标访问；resize 才实际改变元素数并构造或销毁相应元素。"
+    },
+    {
+      "kind": "新学",
+      "question": "本例为何能确定 reserve(old_capacity+1) 触发重分配？怎样避免危险演示？",
+      "answer": "请求值严格大于当前容量，且样例容量很小、已检查不超过 max_size，因此按规则需要重分配。先结束旧指针的使用，再调用 reserve，之后重新查找；不解引用旧地址，不靠 UB 结果展示失效。"
+    },
+    {
+      "kind": "巩固",
+      "question": "删除首行后，下标 0 仍有效，为什么仍可能查错业务记录？",
+      "answer": "它仍表示当前第一项，但元素从 id 101 变成 id 102。下标是位置，不是身份；即使不越界也可能逻辑错误。追踪原业务对象需保存独立唯一 ID，再查找当前位置。"
+    },
+    {
+      "kind": "新学",
+      "question": "find_row 返回的 const Row* 是长期稳定句柄吗？",
+      "answer": "不是，它只借用当前元素地址。拥有的 vector 销毁、重分配或相关插入删除都可能使借用失效；每次结构变化后重新查找，使用前判空，使用期间不再做使它失效的修改。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么不能用 shared_ptr 或把旧指针设空，自动解决所有 vector 地址问题？",
+      "answer": "智能指针只管理它实际拥有的目标，不能给 vector 内联元素的旧地址自动延寿；清空一个指针不更新其他别名。若用独立分配的 Row 可改变搬迁关系，但删除所有者仍结束目标寿命，身份也仍需单独设计。"
+    },
+    {
+      "kind": "巩固",
+      "question": "线性查找与稳定 ID 各有哪些代价或前提？",
+      "answer": "线性查找最坏需检查所有元素；稳定 ID 要求唯一并明确重用政策，否则旧 ID 可能误认新对象。频繁的大量按键查询可另选关联容器，但其地址规则和身份政策仍要分别审核。"
+    }
+  ],
+  "exercise": {
+    "question": "新增 bool update_score(std::vector<Row>& rows, int id, int new_score)，只允许 0 到 100；按 ID 找到后修改并返回 true，非法分数或不存在返回 false 且不改数据。验收：102 改为 25 成功，101 修改失败，103 改为 -1 失败且仍为 30。",
+    "answer": "先检查 new_score < 0 || new_score > 100 并返回 false；随后 for (Row& row : rows) 比较 row.id，匹配就赋 row.score 并返回 true，循环结束返回 false。不要调用只读 find_row 后去掉 const，也不要修改 ID。操作不改变容器结构，用三次独立返回值和当前数据断言覆盖成功、已删除 ID、非法输入。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [vector.capacity]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/vector.capacity",
+      "use": "reserve/resize、重分配触发条件与失效。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [vector.modifiers]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/vector.modifiers",
+      "use": "追加、删除的元素移动及借用失效。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [vector.overview]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/vector.overview",
+      "use": "vector 元素连续存放与自动存储管理。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D09",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "count=2 index0=102 id102=20\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

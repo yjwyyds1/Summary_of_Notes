@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-24",
+  "id": "D05",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "作用域、生命周期、存储期各在回答什么？",
+      "answer": "作用域回答源码何处能按名字找到实体；生命周期回答运行时对象何时存在；存储期回答存储持续多久。指针名仍在作用域内，不保证目标对象还活着；自动对象常见栈实现也不等于语言只有栈堆两种分类。"
+    },
+    {
+      "kind": "新学",
+      "question": "本课完整输出的先后顺序是什么？为什么 after inner 在两次析构中间？",
+      "answer": "依次为 construct 1、construct 2、value=43 view=alp、destroy 2、after inner、destroy 1。inner 所在块先结束，outer 直到 main 返回才清理；不是看到 return 才一次销毁所有层的对象。"
+    },
+    {
+      "kind": "巩固",
+      "question": "int& alias{value} 与 int* borrowed{&value} 中两个 & 如何阅读？",
+      "answer": "前者是引用声明，alias 是 value 的别名；后者的 & 在表达式中取得地址，borrowed 是独立指针对象。alias 赋值改 value，borrowed 赋 nullptr 只改指针值，不会销毁整数。"
+    },
+    {
+      "kind": "新学",
+      "question": "把 make_number 改成返回 int& 并返回 local，为什么危险？",
+      "answer": "函数退出时 local 的生命周期结束，返回的引用没有可继续读取的存活整数。调用者之后读取是悬垂访问，不能靠编译通过或一次正常结果证明安全；本例按值返回产生独立结果。"
+    },
+    {
+      "kind": "复习",
+      "question": "const 路径和非拥有视图能保证什么，不能保证什么？",
+      "answer": "const 限制通过该路径写入；string_view 保存字符范围但不拥有字符。二者均不普遍保证拥有者寿命，也不阻止别的可写路径改变数据；本例 owner 活着且不修改，所以 part 可读。"
+    },
+    {
+      "kind": "巩固",
+      "question": "borrowed != nullptr 是否足以允许 *borrowed？",
+      "answer": "不足。非空地址可能指向已销毁或存储已搬家的对象，必须另外确认目标寿命与地址稳定。清空一个指针也不会更新其他指针、引用或视图，因此要追踪每条借用。"
+    }
+  ],
+  "exercise": {
+    "question": "增加 std::string make_label()，在其中创建局部 string{\"saved\"} 并按值返回；在 main 中保存返回值，再为它创建长度为 3 的视图。验收：函数已返回后拥有字符串仍为 saved，视图为 sav，且使用视图时拥有者未修改。",
+    "answer": "函数返回类型写 std::string，return local;，不要返回 string_view、const string& 或 local.data()。main 中先 std::string saved{make_label()};，再 std::string_view prefix{saved.data(),3};，断言二者内容。独立 string 负责字符寿命，prefix 仅借用 saved；后续若修改 saved 导致搬家，必须重建视图。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [basic.life]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/basic.life",
+      "use": "对象生命周期与名字/借用存续不能等同。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [string.view]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/string.view",
+      "use": "字符视图只描述范围，不拥有被观察字符。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [class.dtor]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.dtor",
+      "use": "自动析构与逆序清理。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [expr.unary.op]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.unary.op",
+      "use": "取地址与解引用。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D05",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "construct 1\nconstruct 2\nvalue=43 view=alp\ndestroy 2\nafter inner\ndestroy 1\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-29",
+  "id": "D10",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "为什么“list 的插删是 O(1)”不能推出“按第 k 项删除是 O(1)”？",
+      "answer": "单元素插删的常数保证以前提是已持有合法位置迭代器；list 不支持随机下标，先走到第 k 项通常要线性移动。节点分配和局部性也影响耗时，因此不能仅凭渐进复杂度宣布比 vector 快。"
+    },
+    {
+      "kind": "新学",
+      "question": "示例删除 20 后 cursor 为什么能读到 30？为什么不能使用旧位置？",
+      "answer": "list.erase 返回后继位置，本例赋回 cursor，因此它现在定位 30。原来指向被删除 20 的迭代器已失效；其他未删节点的迭代器仍有效，不能把失效旧位置继续递增。"
+    },
+    {
+      "kind": "巩固",
+      "question": "map 默认按什么顺序遍历？ordered[99] 与 ordered.find(99) 有何差别？",
+      "answer": "默认整数键按键值升序，和插入顺序无关。下标在缺键时插入一项默认值，会修改大小；find 不插入，未找到返回 end，必须检查后才能读成员。"
+    },
+    {
+      "kind": "新学",
+      "question": "unordered_map 的平均与最坏查找复杂度、重哈希失效规则是什么？",
+      "answer": "平均常数、最坏线性，且键哈希和比较本身可能依赖键长度。重哈希使迭代器失效，但现有元素引用和指针不会仅因此失效；删除则使被删元素相关借用失效，不能沿用 vector 的全部失效规则。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么 find 的结果要与 end 比较，&& 的左侧检查有何用途？",
+      "answer": "end 表示末尾之后或未找到，没有可读取的元素。先比较并用 && 短路，只有成功时才执行右侧解引用；与昨天检查返回指针非空的目的相同，但迭代器不是可一律当 nullptr 比较的裸指针。"
+    },
+    {
+      "kind": "巩固",
+      "question": "按键有序打印成绩、只做标签词频、按下标处理数值，各优先考虑什么？",
+      "answer": "有序按键展示用 map，等值词频且不依赖遍历顺序可用 unordered_map，按下标和顺序处理数值通常先用 vector。还要核对数据规模、修改模式和稳定性要求，不因某容器名气或平均复杂度固定选它。"
+    }
+  ],
+  "exercise": {
+    "question": "把标签改成 {\"cpp\",\"linux\",\"cpp\",\"git\",\"linux\"}。保留 unordered_map 计数，另用 map<string,int> 从同一批标签计数并逐项打印。验收：哈希表缺键查询不增项；有序输出恰为 cpp:2、git:1、linux:2，每项一行。",
+    "answer": "遍历 labels 时分别 ++counts[label] 与 ++ordered_counts[label]；循环结束后再用 for (const auto& entry : ordered_counts) 输出 entry.first << \":\" << entry.second。const auto& 是由元素类型推导出的只读引用，避免复制键值项。断言两表 size 为 3，find missing 前后不增项；不要依赖 unordered_map 遍历顺序，也不要在保存哈希迭代器期间继续插入造成重哈希失效。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [list]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/list",
+      "use": "双向遍历、已知位置的常数插删与节点失效范围。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [associative.reqmts]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/associative.reqmts",
+      "use": "有序键值关联、对数查找及插删对迭代器的影响。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [unord.req]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/unord.req",
+      "use": "哈希与相等、平均/最坏复杂度、重哈希失效范围。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [map.access]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/map.access",
+      "use": "下标访问可插入缺键，和只读查找的职责不同。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D10",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "list_next=30 map_first=10 cpp_count=2\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

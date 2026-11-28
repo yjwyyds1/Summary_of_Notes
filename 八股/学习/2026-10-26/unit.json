@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-26",
+  "id": "D07",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "本课复制构造、复制赋值、移动构造和移动赋值分别在哪一行发生？",
+      "answer": "copy{original} 创建新对象并复制；assigned = copy 替换已有对象并复制；moved{std::move(original)} 创建并移动；moved_assigned = std::move(copy) 替换已有对象并移动。判别首先看目标是否已存在，不仅看是否出现等号。"
+    },
+    {
+      "kind": "新学",
+      "question": "copy.values[0] 改为 9 后，为什么 moved 的第一项仍为 1？",
+      "answer": "copy 的 vector<int> 复制产生独立元素序列，original 没变；moved 后来接管 original 的序列，因此第一项是 1。这一结论依赖成员是拥有整数元素的 vector，普通裸指针的默认复制不做目标数据深复制。"
+    },
+    {
+      "kind": "巩固",
+      "question": "std::move(original) 会立即销毁 original 吗？",
+      "answer": "不会，它仅提供允许移动选择的表达式，实际由接收方的构造或赋值完成操作。original 对象仍存活到作用域结束，移后可以重新赋值；其内容不应按一般规律假定为空。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么 std::move(fixed) 在本例选择复制？",
+      "answer": "fixed 为 const，std::move 保留 const；隐式移动构造通常接收 Notebook&&，不能绑定 const 源，复制构造的 const Notebook& 可以接收。因此写 move 不保证移动，也不绕过只读限制。"
+    },
+    {
+      "kind": "复习",
+      "question": "移动后的 vector 为什么不能直接访问 [0]？怎样安全复用？",
+      "answer": "有效而未指定状态不承诺元素数量至少为 1，[0] 有范围前提。本例先赋 {7} 建立确定内容，再检查 size 与元素；也可以先确认非空，但不能依赖之前移动前的 size。"
+    },
+    {
+      "kind": "巩固",
+      "question": "为什么 Notebook 适合零法则，而 Lease 显式禁止复制？",
+      "answer": "Notebook 的 vector 成员已经正确实现资源清理、复制和移动，业务类型组合即可。Lease 的一次名额责任不能复制成两份归还责任，因此禁用复制；不同资源语义不能强制套相同特殊成员政策。"
+    }
+  ],
+  "exercise": {
+    "question": "在移动前把 assigned.values[1] 改成 20，再断言 copy.values[1] 仍为 2；移动 copy 到 moved_assigned 后，把 copy.values 重新赋为 {6,7}。验收：assigned 为 {9,20,3}，moved_assigned 为 {9,2,3}，copy 为 {6,7}。",
+    "answer": "在 assigned = copy 后修改 assigned.values[1]，验证其独立性；保留移动赋值，再给 copy.values 赋列表，重新建立可访问元素。分别检查 size 和三个容器的值。不要用 copy 移后必空作为验收，不要把重新赋值 copy 的变化当成会影响已转移资源的目标。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [class.copy]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.copy",
+      "use": "隐式逐成员复制/移动、构造与赋值的区别。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [forward]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/forward",
+      "use": "std::move 的转换语义，不承诺搬运。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [lib.types.movedfrom]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/lib.types.movedfrom",
+      "use": "标准库对象移后有效但未指定的一般状态。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D07",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "moved_first=1 copied_first=9 reset_first=7\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

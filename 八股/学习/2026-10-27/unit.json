@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-27",
+  "id": "D08",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "所有权与借用的差别是什么？get() 获得的是什么？",
+      "answer": "所有权承担保留与最后清理的责任；借用只在目标有效期间访问。get 返回原始指针，不转移责任也不延寿；原所有者 reset 后该指针不能继续用来访问，也不能再据此建立独立管理者。"
+    },
+    {
+      "kind": "新学",
+      "question": "独占指针移动后与普通 vector 移动后的源状态能否使用同一条“必空”规则？",
+      "answer": "不能。unique_ptr 的本次移动明确把源置空，所以 !draft 合法且结果可预期；一般标准库对象移后只保证有效而未指定，昨天的 vector 示例先重新赋值，没有把必空当通则。"
+    },
+    {
+      "kind": "巩固",
+      "question": "复制 shared_ptr 会复制目标字符串吗？什么时候目标销毁？",
+      "answer": "复制的是共同管理资格，不是字符串内容；最后一名强所有者放弃时销毁目标。本例 second 与 locked 离开后 shared 还在，只有 shared.reset 后才销毁 report；弱观察不阻止它。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么应保存 watch.lock() 的结果后再访问，而不靠 expired() 的旧结果？",
+      "answer": "lock 成功返回强所有者，结果存活期间保留目标；失败返回空，检查后不访问。expired 只是一次状态观察，不能替未来访问保留目标，目标可能在检查后失去其他强所有者。"
+    },
+    {
+      "kind": "复习",
+      "question": "智能指针的管理者和动态目标是否有相同寿命？",
+      "answer": "不必相同。管理者是普通对象，可能在局部块结束时析构；独占责任可转交给其他管理者，共享目标也可由其他强所有者继续保留。必须分别跟踪管理者、目标和借用，不能只看指针变量作用域。"
+    },
+    {
+      "kind": "巩固",
+      "question": "shared_ptr 能自动解决循环引用和目标并发修改吗？",
+      "answer": "不能。彼此强持有可能让强计数无法归零，可按语义把观察方向改 weak_ptr；共享目标的并发修改还需同步。use_count 在本课只展示顺序计数，不是锁，也不是线程安全的业务判断依据。"
+    }
+  ],
+  "exercise": {
+    "question": "在 shared.reset() 前，额外用 auto keeper = watch.lock() 保存强所有者。验收：reset 后 watch 尚未过期且 keeper 能读到 report；keeper.reset 后 watch 过期，后续 lock 返回空。",
+    "answer": "在内层结束后建立 keeper 并先确认非空；shared.reset 后 assert(!watch.expired()) 和 *keeper == \"report\"。再 keeper.reset，检查 expired 与新的 lock 结果。keeper 必须保存为变量，临时 lock 的返回值若马上销毁，不能延寿到下一条语句。不要把过期后的旧 borrowed 或空 lock 结果解引用。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [unique.ptr]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/unique.ptr",
+      "use": "独占责任、移动源为空、get/reset/release 的责任差异。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [util.smartptr.shared]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/util.smartptr.shared",
+      "use": "最后强所有者与共享管理资格。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [util.smartptr.weak]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/util.smartptr.weak",
+      "use": "弱观察、过期状态与 lock 返回强所有者。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D08",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "unique_empty=1 weak_expired=1\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
