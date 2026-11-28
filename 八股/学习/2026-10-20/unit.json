@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-20",
+  "id": "D01",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "源码、编译器与可执行文件分别是什么？为什么保存文件后还看不到输出？",
+      "answer": "源码是文本，编译器翻译并由工具链链接为可执行文件；保存不会运行程序。必须确认编译成功，再执行新生成的文件，编辑器语法提示不能替代这两步。"
+    },
+    {
+      "kind": "新学",
+      "question": "total 初始为 0，执行赋值与两个断言后输出什么？",
+      "answer": "输出 total=375 average=125，再换行。125 乘 3 得 375，整数 375 除以 3 得 125；两个条件为真，断言继续执行且自身没有成功输出。"
+    },
+    {
+      "kind": "巩固",
+      "question": "int total{0}; 和 total = 375; 的差别是什么？",
+      "answer": "前者创建并初始化 total，后者修改已有对象的值；赋值不会创建第二个 total。若对象是 const，初始化仍允许，后续普通赋值会被编译器拒绝。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么不能靠 assert(count != 0) 作为所有发布版本的输入校验？",
+      "answer": "定义 NDEBUG 时 assert 的检查可被移除，非法输入仍可能进入除法。运行时输入必须用实际执行的分支拒绝零，下一课引入分支；本例数量是明确写死的正数。"
+    },
+    {
+      "kind": "巩固",
+      "question": "总额 376、数量 3 时，整数平均值是多少？把结果保存到 double 能恢复小数吗？",
+      "answer": "整数除法先得到 125，随后转成 double 也只能得到 125.0。需要在除法发生前改变操作数的类型；本课按分计算整数平均，不声称保留零头。"
+    },
+    {
+      "kind": "巩固",
+      "question": "编译报错后仍运行临时目录里的旧 exe，会造成什么误判？",
+      "answer": "旧文件可能还存在，运行成功只证明旧版本可执行。应在编译退出码为 0 后才运行，并核对本次输出；语法错误与本次程序的运行错误处在不同阶段。"
+    }
+  ],
+  "exercise": {
+    "question": "把单价改成 199 分、数量改成 4，保留分步赋值，更新断言并运行。验收：输出 total=796 average=199，退出码为 0；解释初始化和赋值各在哪一行。",
+    "answer": "将 price_cents 初值改成 199、count 改成 4，total 的断言改为 796、average 改为 199；乘除表达式不变。total{0} 创建对象，之后的 = 覆盖它。数量保持正数，所有数值远离 int 上界，不能只改打印文本假装计算正确。"
+  },
+  "sources": [
+    {
+      "title": "GCC 官方文档：Compiling C++ Programs",
+      "url": "https://gcc.gnu.org/onlinedocs/gcc/Invoking-G_002b_002b.html",
+      "use": "g++ 的编译和标准库链接职责。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [dcl.init.list]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/dcl.init.list",
+      "use": "花括号初始化以及拒绝窄化转换。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [expr.mul]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.mul",
+      "use": "整数除法与除零边界。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D01",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "total=375 average=125\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

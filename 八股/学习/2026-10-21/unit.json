@@ -1,0 +1,99 @@
+{
+  "date": "2026-10-21",
+  "id": "D02",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "preview 的形参 cents 和 charge 的形参 cents 有何不同？",
+      "answer": "preview 按值建立独立整数；charge 的 int& 是原余额的别名。前者的赋值只改变局部形参，后者改变调用者对象；引用只负责访问，不自动延长本课实参的寿命。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么调用 preview(balance) 后 balance 仍为 100？怎样主动保存试算结果？",
+      "answer": "值参数接收 100 的副本，内部改到 90 后返回，main 只把它保存在 ignored。若需求是更新余额，可显式写 balance = preview(balance)，此时由调用者赋值，不能把它误认为引用修改。"
+    },
+    {
+      "kind": "巩固",
+      "question": "charge(balance, 200) 执行了哪一条 return？为什么余额没有减少？",
+      "answer": "余额 70 时 amount > cents 为真，在修改之前 return false；后面的减法不会运行。失败路径不改变余额是当前函数的具体保证，不能推断任意返回 false 的函数都不修改状态。"
+    },
+    {
+      "kind": "新学",
+      "question": "const int& 能保证原对象永远不变吗？",
+      "answer": "不能，它禁止函数通过该引用写入原整数；若原对象可写，调用者或其他可写别名仍可修改。本例单线程调用期间没有其他写入，且 int 按值也适合表达小值只读参数。"
+    },
+    {
+      "kind": "复习",
+      "question": "return 0 与 cout << 0 的作用相同吗？",
+      "answer": "不同。return 把结果交给调用者并结束当前函数；main 返回 0 表示成功退出。cout 将字符输出到终端且不结束函数，二者所在通道和控制流不同。"
+    },
+    {
+      "kind": "巩固",
+      "question": "扣款为何要拒绝负金额？把调用动作放在 assert(charge(...)) 里有何问题？",
+      "answer": "减去负数会增加余额，违背扣款约束；发布构建可移除 assert 连同其表达式，使扣款根本不发生。先调用保存返回值，再断言结果；必要校验必须由正常控制流执行。"
+    }
+  ],
+  "exercise": {
+    "question": "给 main 补三组独立余额：0 扣 0、50 扣 -1、50 扣 50。分别断言成功且为 0、失败且为 50、成功且为 0；原有输出保持可核对。",
+    "answer": "分别声明 int a{0}, b{50}, c{50}；先保存 charge(a,0)、charge(b,-1)、charge(c,50) 的 bool，再用 assert 核对返回值和余额。0 满足非负且不超过余额，应成功；-1 在减法前被拒绝；刚好等额使余额到 0。不要只对同一个余额连续调用来代替独立用例，也不要把动作包进 assert。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [dcl.ref]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/dcl.ref",
+      "use": "值参数与引用别名对照、引用声明和初始化。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [dcl.fct]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/dcl.fct",
+      "use": "函数参数与返回类型的声明。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [dcl.init.ref]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/dcl.init.ref",
+      "use": "引用绑定后不能改绑，赋值修改目标。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [expr.log.and]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.log.and",
+      "use": "逻辑与的左右顺序和短路。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [expr.unary.op]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.unary.op",
+      "use": "逻辑非运算。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D02",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "preview=90 balance=70 affordable=1\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

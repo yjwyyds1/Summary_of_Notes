@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-23",
+  "id": "D04",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "struct 和 class 在本课有哪些语言差别？为何分别用于 Item 和 Stock？",
+      "answer": "二者都能包含成员函数和访问控制；struct 成员默认 public，class 默认 private。Item 传递公开数据，Stock 通过构造和 take 维护非负约束；选择依据是接口语义，不能说 struct 无法封装。"
+    },
+    {
+      "kind": "新学",
+      "question": "Stock stock{10}; 到 take(3)、take(8) 的状态如何变化？",
+      "answer": "构造先初始化 quantity_ 为 0，再接受非负的 10；take(3) 成功变为 7；take(8) 在减法前被拒绝，仍为 7。输出 7 需要两次调用的控制流都正确。"
+    },
+    {
+      "kind": "巩固",
+      "question": "本课类不变量是什么？private 是否足够保证它？",
+      "answer": "不变量是库存非负；构造将负输入归零，take 拒绝负数和超额，才维持约束。private 只限制外部通过成员名直接访问，类内部写错减法仍可能破坏状态。"
+    },
+    {
+      "kind": "新学",
+      "question": "quantity() const 为什么能在 const Stock 上调用？返回 int& 又会如何？",
+      "answer": "尾部 const 表示查询不通过该路径修改普通成员，所以可对只读对象调用。当前返回 int 副本安全；若从非 const 查询返回可写成员引用，调用者可绕过 take 把库存写负，破坏封装。"
+    },
+    {
+      "kind": "复习",
+      "question": "take 的 amount 按值传递，为什么仍能修改 stock？",
+      "answer": "amount 是独立整数形参，但成员函数还针对调用它的 Stock 对象执行，直接修改该对象的 quantity_。按值传递参数不代表整个成员函数没有副作用。"
+    },
+    {
+      "kind": "巩固",
+      "question": "负库存输入归零是 C++ 的规定吗？如何判断这个接口是否适合业务？",
+      "answer": "不是，是本例构造函数明确实现的政策。需要拒绝错误输入的业务应设计可观察的失败方式，不能静默沿用归零；本课只要求理解并验证已声明政策，尚未加入异常或结果类型。"
+    }
+  ],
+  "exercise": {
+    "question": "增加 bool can_take(int amount) const 查询，并让 take 复用它。验收：只读 Stock{5} 对 0、5 返回 true，对 -1、6 返回 false；对可写 Stock{5} 出库 5 后数量为 0。",
+    "answer": "can_take 返回 amount >= 0 && amount <= quantity_；take 中 if (!can_take(amount)) return false;，通过后执行原减法。查询必须带 const，才能被只读对象调用；它不修改数量。对独立对象测试边界，并将 take 调用保存在断言外，防止断言关闭后操作被跳过。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [class.access]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.access",
+      "use": "struct/class 的默认访问权限与 public/private 的接口限制。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [class.ctor]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.ctor",
+      "use": "构造函数用于初始化对象。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [class.base.init]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.base.init",
+      "use": "成员初始化先于构造函数体。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [class.mfct.non-static]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.mfct.non-static",
+      "use": "const 成员函数与当前对象访问。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D04",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "pen quantity=7\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

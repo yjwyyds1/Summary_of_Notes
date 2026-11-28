@@ -1,0 +1,78 @@
+{
+  "date": "2026-10-25",
+  "id": "D06",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "RAII 中的资源、获取和释放在本课各对应什么？",
+      "answer": "资源是一份名额；Lease 构造时计数加一表示获取，析构减一表示归还。对象生命周期绑定责任，减少退出分支漏释放；这只是计数模型，不是文件或 POSIX API 的实际验证。"
+    },
+    {
+      "kind": "新学",
+      "question": "work 的三种 mode 离开函数后，active 各是多少？",
+      "answer": "从 0 调用，三种都归零。mode 2 在末尾清理，mode 0 在 return 时清理，mode 1 展开到 main 的 catch 前清理；mode 1 不会继续执行 throw 后的正常工作。"
+    },
+    {
+      "kind": "巩固",
+      "question": "为什么计数器放在 main，Lease 中只保存引用？",
+      "answer": "Lease 的析构需要修改计数器，因此计数器必须仍活着。main 比被调用函数中的 Lease 寿命长，满足借用关系；RAII 对象不会自动延长任意被引用对象的寿命。"
+    },
+    {
+      "kind": "新学",
+      "question": "Broken 构造失败时会调用完整 Broken 的析构吗？谁归还名额？",
+      "answer": "不会把未完成构造的完整对象当作正常对象析构；已成功构造的 Lease 成员会被清理并减计数。把获取封装到成员能覆盖此失败路径，裸资源不自动获得这种保护。"
+    },
+    {
+      "kind": "复习",
+      "question": "类声明中的 = delete 为什么不等于删除对象？",
+      "answer": "它在编译期禁止对应操作，不执行运行时销毁。这里禁止复制，避免获取一次后多份 Lease 都归还；对象的正常释放由 ~Lease 自动执行，与 delete 表达式也不同。"
+    },
+    {
+      "kind": "巩固",
+      "question": "资源计数归零能证明业务全部回滚、所有崩溃场景都安全吗？",
+      "answer": "不能，只证明当前受测路径归还名额。已发生的余额修改等副作用需要事务或补偿；进程强制终止不承诺普通栈展开，本例也未验证实际操作系统句柄或并发。"
+    }
+  ],
+  "exercise": {
+    "question": "新增 nested(int& active)，按顺序创建两份 Lease，断言计数为 2，再抛 runtime_error。main 从 0 调用并捕获，验收异常被捕获且计数归零；解释归还顺序。",
+    "answer": "函数中 Lease first{active}; Lease second{active};，检查 active==2 后 throw。main 单独设置捕获标志，在 catch 后检查它及 active==0。second 后完成构造，先析构使计数从 2 到 1，first 再使其到 0。不要复用 work 中 active==1 的断言，因为嵌套持有两份改变了前提。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [except.ctor]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/except.ctor",
+      "use": "异常栈展开、构造失败时已完成成员的逆序清理。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [class.dtor]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/class.dtor",
+      "use": "析构触发与清理责任。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D06",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "active=0 caught=1,1\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB；RAII 课仅验证资源计数模型。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}

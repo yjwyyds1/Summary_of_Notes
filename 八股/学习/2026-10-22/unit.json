@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-22",
+  "id": "D03",
+  "questions": [
+    {
+      "kind": "新学",
+      "question": "string 与 vector<int> 各保存什么？尖括号中的 int 是什么？",
+      "answer": "string 拥有字符序列，vector<int> 拥有整数序列。int 是容器的元素类型，不是长度；vector<int>{60,80,100} 通过列表创建三个元素，size 为 3。"
+    },
+    {
+      "kind": "新学",
+      "question": "示例加分后每个元素和 sum 的值分别是什么？",
+      "answer": "追加 90 后是四项；加分后依次为 65、85、100、95，总和 345。最高项封顶，因此不能简单把原总和加 20；必须按 if 分支逐项跟踪。"
+    },
+    {
+      "kind": "巩固",
+      "question": "把修改循环的 int& score 改成 int score，会怎样？",
+      "answer": "每轮得到元素副本，赋值只作用于副本，容器仍为 60、80、100、90，总和 330。统计循环本来只读，复制 int 没有写回需求，可以保持按值。"
+    },
+    {
+      "kind": "新学",
+      "question": "为什么空 vector 的 size()-1 不适合当最后一个下标？",
+      "answer": "size 使用无符号大小类型，空容器的 0 减 1 会回绕，且空容器没有有效元素。遍历应先判空或用 i < size()，不能访问计算出来的巨大下标。"
+    },
+    {
+      "kind": "复习",
+      "question": "为什么 sum_scores 接受 const vector<int>& 而不是可写引用？",
+      "answer": "它只需读取元素；const 限制这条路径的写入，引用避免复制整个容器。它并不接管容器，也不延长保存下来的借用寿命；本函数不保存引用。"
+    },
+    {
+      "kind": "巩固",
+      "question": "统计总和与统计平均在空集合时为何不能同样直接计算？",
+      "answer": "总和初值 0，空循环返回 0 合理。平均要除以数量，数量为 0 会除零；应先定义无数据的结果并在除法前分支处理。"
+    }
+  ],
+  "exercise": {
+    "question": "新增 int average_score(const std::vector<int>& scores)：空集合返回 -1，否则返回整数平均。验收：加分后的四项返回 86，空集合返回 -1，单项 {100} 返回 100。",
+    "answer": "先 if (scores.empty()) return -1;，然后 return sum_scores(scores) / static_cast<int>(scores.size());。static_cast<int> 显式转换数量到 int；仅在本课最多一百项的约束下安全，不把此写法推广到任意大容器。345/4 舍弃小数得到 86。另建空容器与单项容器断言，先判断空再做除法。"
+  },
+  "sources": [
+    {
+      "title": "C++17 工作草案 N4659 [stmt.ranged]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/stmt.ranged",
+      "use": "范围 for 的逐元素初始化与引用修改语义。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [expr.mul]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/expr.mul",
+      "use": "整数平均舍弃小数以及除数不能为零。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "C++17 工作草案 N4659 [vector.overview]（固定版正文镜像）",
+      "url": "https://timsong-cpp.github.io/cppwp/n4659/vector.overview",
+      "use": "vector 的序列和构造接口。",
+      "checked": "2026-11-28",
+      "status": "正文已核验"
+    },
+    {
+      "title": "WG21 官方 N4659 工作草案（2017-03-21，非最终出版标准）",
+      "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf",
+      "use": "确认草案身份与固定版本；具体规则以本课列出的同版章节定位。",
+      "checked": "2026-11-28",
+      "status": "技术依据"
+    }
+  ],
+  "verification": {
+    "status": "编译运行通过",
+    "checked": "2026-11-28",
+    "compiler": "g++ (GCC) 13.1.0",
+    "standard": "C++17",
+    "platform": "win32",
+    "command": "g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread demo.cpp -o <系统临时目录>/D03",
+    "compile_exit_code": 0,
+    "run_exit_code": 0,
+    "stdout": "cpp count=4 sum=345\n",
+    "stderr": "",
+    "scope": "本课独立 main；断言启用；输出与预期逐字核对。未执行 UB 反例，不据一次正常执行证明不存在 UB。",
+    "compile_exit": 0,
+    "run_exit": 0
+  }
+}
