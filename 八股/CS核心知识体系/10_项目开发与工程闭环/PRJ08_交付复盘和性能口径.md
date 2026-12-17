@@ -125,3 +125,13 @@ if ($code -ne 0 -or $completed -ne 1000) { throw 'Invalid workload result' }
 - [Google SRE，Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/)：阅读延迟、流量、错误、饱和度四类信号，给每项写一个本地项目中可采集的观察点。
 - [Google SRE，Postmortem Culture](https://sre.google/sre-book/postmortem-culture/)：对照无责复盘与可执行行动项，重写一段“加强意识”式结论。
 - [CMake CTest手册](https://cmake.org/cmake/help/latest/manual/ctest.1.html)：理解测试报告说明的范围；通过测试不是部署、恢复或性能认证。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ07_SQL事务迁移与持久化边界]]
+- **下一课**：终点：项目开发与工程闭环完结
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

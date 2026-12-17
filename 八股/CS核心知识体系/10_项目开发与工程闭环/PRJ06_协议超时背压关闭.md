@@ -103,3 +103,13 @@ push与pop等待者均可被close唤醒；两次close安全；已接受元素按
 - [RFC9293 §2.2及§3.6 Closing a Connection](https://www.rfc-editor.org/rfc/rfc9293.html)：核对TCP字节流与关闭机制；本课网络部分仅为设计迁移说明。
 - [WG21 C++17 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：查阅 `[thread.condition.condvar]`、`[thread.thread.destr]`、`[time.clock.steady]`，核对等待、线程析构与单调时钟。
 - [C++ Core Guidelines CP.42、CP.50](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：对照条件等待与受保护状态；指出本队列的mutex保护了哪些成员。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ05_依赖构建与CI]]
+- **下一课**：[[PRJ07_SQL事务迁移与持久化边界]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

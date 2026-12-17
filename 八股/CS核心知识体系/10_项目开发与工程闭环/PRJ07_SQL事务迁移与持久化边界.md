@@ -128,3 +128,13 @@ ROLLBACK;
 - [PREPARE](https://www.postgresql.org/docs/18/sql-prepare.html)：核对参数、计划与会话寿命；SQL PREPARE示例不等于某个驱动API的写法。
 - [Modifying Tables](https://www.postgresql.org/docs/18/ddl-alter.html)、[ALTER TABLE](https://www.postgresql.org/docs/18/sql-altertable.html)：为每步迁移写出锁与数据处理风险。
 - [WAL Reliability](https://www.postgresql.org/docs/18/wal-reliability.html)：了解持久化需要考察到设备层的原因；本实验没有实现WAL。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ06_协议超时背压关闭]]
+- **下一课**：[[PRJ08_交付复盘和性能口径]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

@@ -94,3 +94,13 @@ $sessionExit
 - [WG21 C++17 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：查阅 `[charconv.from.chars]`、`[iostreams]`，核对错误返回与流状态；不要假定 from_chars 会跳过空白。
 - [C++ Core Guidelines：E.1、E.6、E.12](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：错误处理应有整体策略，资源通过 RAII 管理；将这里的三类错误放入你自己的策略。
 - [Google SRE，Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/)：对照黑盒/白盒观察思路，指出这版日志能回答和仍不能回答的运行问题。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ02_模块接口与所有权]]
+- **下一课**：[[PRJ04_测试分层与故障注入]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->
