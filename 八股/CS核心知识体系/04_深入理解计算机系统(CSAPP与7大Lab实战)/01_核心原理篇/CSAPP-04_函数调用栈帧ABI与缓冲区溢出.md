@@ -390,3 +390,13 @@ objdump -d -C exp2 | grep -A 25 "<copy_name"
 - [ ] 能脱稿画出 x86-64 栈帧从高地址到低地址的完整坐标布局（Arg7+ -> RetAddr -> Saved RBP -> Canary -> Local Buf）。
 - [ ] 已本地运行 `exp1_frame_args.cpp` 和 `exp2_canary_demo.cpp`，验证栈向低地址生长、第 7/8 参数相距 8 字节及 Canary 拦截效果。
 - [ ] 能向他人讲清 Caller-Saved / Callee-Saved 划分、16B 对齐原因及 Canary + NX + ASLR + ROP 的攻防关系。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-03_x86-64寄存器寻址与Godbolt汇编对照]]
+- **下一课**：[[CSAPP-05_CPU五级流水线分支预测与SIMD]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -70,7 +70,7 @@ tags:
 ### 2.2 ELF 双视图与核心节区（Section）划分
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph LinkView["链接视图 (.o 目标文件)"]
         direction TB
         EH1["ELF Header"]
@@ -397,3 +397,13 @@ Loaded from : /lib/x86_64-linux-gnu/libm.so.6 | base=0x7f9c2a400000 | sym=0x7f9c
 - [ ] 能徒手画出 PLT + GOT 首次调用与二次调用的跳转路径，并讲清为何需要两张表。
 - [ ] 已本地运行 `exp1_sections.cpp`、`exp2_reloc.c` 和 `exp3_dlopen.cpp`，并用 `ls -lh`、`readelf -S` 与 `objdump -dr` 亲眼验证 `.bss` 零占位、重定位坑位与 `.plt` 桩指令。
 - [ ] 彻底掌握静态库从左到右扫描顺序、C++ `extern "C"` 导出与 Full RELRO 防 GOT 劫持的原理。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-06_Cache_Line组相联映射与局部性优化]]
+- **下一课**：[[CSAPP-08_异常控制流中断进程与Linux信号安全]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

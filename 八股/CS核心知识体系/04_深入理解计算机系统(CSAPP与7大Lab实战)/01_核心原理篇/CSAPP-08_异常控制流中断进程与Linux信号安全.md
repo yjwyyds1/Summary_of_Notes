@@ -400,3 +400,13 @@ POSIX 规定多线程中 `sigprocmask` 的行为未定义，而且异步信号�
 - [ ] 能脱稿说出硬件异常 4 大分类的返回策略，并讲清 `Pending & ~Blocked` 在内核返回用户态时的信号合并与递达机制。
 - [ ] 已在本地分步编译运行 `exp1_fork_exit.cpp`、`exp2_signal_merge.cpp`、`exp3_safe_reap.cpp`，并亲眼复现了 `exit(0)` 双重缓冲和 `if` 漏收卡死现象。
 - [ ] 能向面试官讲清异步信号安全死锁原因、Handler 三铁律（保 `errno`、`while+WNOHANG`、无锁安全函数）及 `signalfd` 同步化方案。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-07_ELF目标文件符号重定位与PLT_GOT]]
+- **下一课**：[[CSAPP-09_虚拟内存多级页表TLB与mmap分配器]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

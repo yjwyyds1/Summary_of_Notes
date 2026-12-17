@@ -81,7 +81,7 @@ flowchart TD
 3. **强制短连接关闭**：把版本改为 `HTTP/1.0`，并强制发送 `Connection: close` 和 `Proxy-Connection: close`。这样源站发完最后一个字节就会主动 `close()`，代理读到 `EOF`（`n == 0`）即知响应结束。
 
 ```mermaid
-flowchart LR
+flowchart TD
     C1["浏览器 -> 代理:<br/>GET http://www.cmu.edu:80/a.jpg HTTP/1.1<br/>Connection: keep-alive"] -->|"剥离绝对路径 + 强制降级"| S1["代理 -> 源站:<br/>GET /a.jpg HTTP/1.0<br/>Host: www.cmu.edu<br/>Connection: close<br/>Proxy-Connection: close"]
 ```
 
@@ -447,3 +447,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra lab07_proxy_core.cpp -o lab07
 
 - [CMU CS:APP Proxy Lab 官方说明 §1/§4–6](https://csapp.cs.cmu.edu/3e/proxylab.pdf)：直接核对官方三部分为串行转发、并发、缓存；当前代码仅覆盖部分组件。
 - [CS:APP 3e Lab 目录](https://csapp.cs.cmu.edu/3e/labs.html)：确认官方 Lab 名称与 handout 入口，非本课代码已通过评分的证明。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LAB-06_Malloc_Lab分离空闲链表堆分配器]]
+- **下一课**：[[OS-01_受限直接执行用户态与内核态切换]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -52,19 +52,22 @@ CPU 算一次加法只要 0.3 ns，去主存拿一次数据却要等 80 ns（慢
 ### 2.1 寄存器分工与“写 32 位清零高 32 位”的硬件铁律
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph RAX["64-bit 寄存器 %rax (Bit 63..0)"]
-        direction LR
+        direction TB
         H32["Bit 63..32: 高 32 位 (写 %eax 时硬件自动清零!)"]
         subgraph EAX["32-bit %eax (Bit 31..0)"]
-            direction LR
+            direction TB
             M16["Bit 31..16: 高 16 位"]
             subgraph AX["16-bit %ax (Bit 15..0) — 写 %ax/%al 保留高位"]
-                direction LR
+                direction TB
                 AH["Bit 15..8: %ah"]
                 AL["Bit 7..0: %al"]
+                AH ~~~ AL
             end
+            M16 ~~~ AX
         end
+        H32 ~~~ EAX
     end
 ```
 
@@ -380,3 +383,13 @@ jg      .L_rdi_greater
 - [ ] 能不查表背出前 6 个参数寄存器（`rdi, rsi, rdx, rcx, r8, r9`），并说清写 `%eax` 清零高 32 位的硬件原因。
 - [ ] 已在本地用 `objdump -d -C` 与 `-M intel` 亲眼看到 `exp1` 中的三连 `lea` 优化，并跑完 `exp2` 对比随机与有序数据的耗时差异。
 - [ ] 能一眼看清 AT&T `cmpq %rsi, %rdi` 的减法方向与 `lea` 不改标志位的特性，为 [[LAB-02_Bomb_Lab汇编逆向拆弹实战]] 做好准备。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-02_IEEE754浮点数与大小端字节序]]
+- **下一课**：[[CSAPP-04_函数调用栈帧ABI与缓冲区溢出]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

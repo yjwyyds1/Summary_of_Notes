@@ -364,3 +364,13 @@ AT&T 汇编与 Intel 汇编操作数顺序完全相反：`cmp A, B` 计算的是
 - [ ] 牢记 GDB 保命断点 `b explode_bomb`、AT&T `cmp` 方向与 `ja/jg` 区别，以及 `x/s`、`x/12gx`、`info reg` 的含义。
 - [ ] 已在本地分步编译运行 `exp1_func4_solve.cpp` 与 `exp2_phase5_6.cpp`，并用 `objdump -d -C` 观察了 `shr $0x1f` + `sar` 除法汇编。
 - [ ] 能脱稿识别 Bomb Lab 6 关对应 C 语言控制结构，并会把 `mov 0x18(%rdi), %eax` 空指针偏移与 `objcopy --only-keep-debug` 迁移到线上排障。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LAB-01_Data_Lab位运算通关套路]]
+- **下一课**：[[LAB-03_Attack_Lab栈溢出与ROP编程]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
