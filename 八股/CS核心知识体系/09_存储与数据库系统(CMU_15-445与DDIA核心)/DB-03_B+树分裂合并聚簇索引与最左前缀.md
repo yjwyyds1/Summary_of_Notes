@@ -97,13 +97,13 @@ flowchart TD
 把联合索引 `(a, b, c)` 想象成一本先按**省（`a`）**、同省内按**市（`b`）**、同市内按**区（`c`）**排序的通讯录：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph G1["a = 1 分组 (固定 a = 1 时，b 按 10 -> 20 -> 20 局部升序)"]
-        direction LR
+        direction TB
         R1["(1, 10, 100)"] --> R2["(1, 20, 50)"] -->|"同 (a=1, b=20) 内 c 按 50 -> 80 升序"| R3["(1, 20, 80)"]
     end
     subgraph G2["a = 2 分组 (跨组后 b 回落为 5，全局 b 失序!)"]
-        direction LR
+        direction TB
         R4["(2, 5, 10)"] --> R5["(2, 15, 30)"]
     end
     R3 -->|"叶子节点按 (a, b, c) 字典序串联"| R4
@@ -518,3 +518,13 @@ auto it = std::upper_bound(cur->keys.begin(), cur->keys.end(), key); // ✅ 当 
 - [ ] 我能当场手算 3 层 16KB B+ 树的千万级容量，并说清叶子 Copy-Up 与内部节点 Push-Up 分裂的本质区别。
 - [ ] 我已分步编译并运行 `db03_bptree.cpp`，验证了乱序插入下的叶子分裂、链表串联与 `RangeScan` 顺序扫描。
 - [ ] 我能准确区分聚簇索引、二级索引、回表、覆盖索引（`Using index`）与索引下推（`Using index condition`），并能写出深度分页的延迟关联 SQL。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[DB-02_磁盘Slotted-Page与Buffer_Pool_LRU-K]]
+- **下一课**：[[DB-04_LSM-Tree_MemTable_SSTable与布隆过滤器]]
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

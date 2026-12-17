@@ -81,7 +81,7 @@ flowchart TD
 当客户端发起 `Get("user:42")` 时，必须严格沿着**从新到旧**的时间线查找，一旦命中（无论是正常值还是墓碑）立刻停止返回：
 
 ```mermaid
-flowchart LR
+flowchart TD
     Q["Get(key)"] --> M["1. 查 MemTable 与 Immutable"]
     M -- "未命中" --> L0["2. 倒序查 Level 0 所有重叠 SSTable"]
     L0 -- "未命中" --> LN["3. 查 Level 1..N (每层二分定位唯一 SSTable)"]
@@ -427,3 +427,13 @@ if (entry.tombstone && is_bottommost_level && entry.seq < earliest_snapshot_seq)
 - [ ] 我能完整画出 `WAL -> MemTable -> Immutable -> L0 -> L1+` 的流转路径，并讲清为什么 L0 文件 Key 重叠而 L1+ 不重叠。
 - [ ] 我已独立编译运行 `db04_lsm.cpp`，验证了布隆过滤器的 0 读盘拦截、墓碑截断防诈尸以及最底层 Compaction 空间回收。
 - [ ] 我能结合读放大、写放大、空间放大（RUM 三角），清晰对比 B+ 树、Leveled LSM 与 Size-Tiered LSM 的适用边界。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[DB-03_B+树分裂合并聚簇索引与最左前缀]]
+- **下一课**：[[DB-05_事务ACID隔离级别与MVCC_ReadView]]
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

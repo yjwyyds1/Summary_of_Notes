@@ -77,7 +77,7 @@ tags:
 两阶段锁（Two-Phase Locking）把事务生命周期切分为**成长阶段（Growing Phase，只能申请锁）**和**缩减阶段（Shrinking Phase，只能释放锁）**。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Basic2PL["普通 2PL (存在级联回滚风险)"]
         B1["Growing: 不断申请 S/X 锁"] --> B2["Lock Point (锁数量峰值)"]
         B2 --> B3["Shrinking: 提前逐个释放锁 (别人可读未提交脏数据!)"]
@@ -133,7 +133,7 @@ flowchart LR
 ### 2.4 ARIES 崩溃恢复三阶段全流程与 CLR 补偿日志
 
 ```mermaid
-flowchart LR
+flowchart TD
     C["断电重启: 读 Master Record 找到最近 Checkpoint"] --> P1["Phase 1: Analysis (前向扫描重建 ATT 与 DPT)"]
     P1 -->|"找到 DPT 中最小 recLSN 作为 Redo 起点"| P2["Phase 2: Redo (重演全部历史, 若 pageLSN < logLSN 则重做)"]
     P2 -->|"物理现场已还原到崩溃前一微秒"| P3["Phase 3: Undo (逆序回滚 ATT 中所有 Loser 并追加 CLR)"]
@@ -149,9 +149,9 @@ flowchart LR
    如果再次断电重启：Phase 2 Redo 会把这条 CLR 当成普通修改重放（把已回滚的进度恢复回来）；到了 Phase 3 Undo，遇到 CLR **绝不反向撤销 CLR**，而是直接顺着它的 `UndoNextLSN` 跳到 `LSN=20` 继续往前撤，保证恢复过程**无限次断电幂等**！
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph WAL["崩溃前 WAL 顺序日志流 (LSN 10 ~ 50)"]
-        direction LR
+        direction TB
         L10["LSN 10: T1 UPD P1"] --> L20["LSN 20: T2 UPD P2"]
         L20 --> L30["LSN 30: T1 CMT (Winner)"]
         L30 --> L40["LSN 40: CKPT — ATT=(T2), DPT=(P1:10, P2:20)"]
@@ -606,3 +606,13 @@ MiniARIES 的“磁盘”和 WAL 都是进程内容器，没有文件读写、fs
 - [IBM Research ARIES 原论文目录页](https://research.ibm.com/publications/aries-a-transaction-recovery-method-supporting-fine-granularity-locking-and-partial-rollbacks-using-write-ahead-logging)：仅核对论文题名、作者与发表信息；未取得并通读论文全文，不据此声称全文核验。
 - [MySQL 8.4 InnoDB 参数手册](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit)：核对提交日志写入/同步配置，具体收益须实测。
 - [MySQL 8.4 sync_binlog](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog)：核对 binlog 同步和组提交的关系；同步可靠性仍受系统及存储实现约束。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[DB-05_事务ACID隔离级别与MVCC_ReadView]]
+- **下一课**：终点：已完成全部 149 课
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
