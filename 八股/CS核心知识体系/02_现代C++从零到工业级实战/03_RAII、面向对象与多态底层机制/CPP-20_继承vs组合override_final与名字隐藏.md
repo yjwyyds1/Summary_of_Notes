@@ -13,7 +13,9 @@ source_books:
   - "《Effective Modern C++》Item 12"
   - "《C++ Core Guidelines》C.120, C.128"
 prerequisites:
-  - "[[CPP-19_运算符重载规范与C++20三路比较]]"
+  - "[[CPP-16_class封装类不变量初始化列表与explicit]]"
+  - "[[CPP-17_析构拷贝控制与三五零法则]]"
+  - "[[CPP-18_左右值分类移动构造与std_move真相]]"
 status: todo
 estimated_minutes: 35
 tags:
@@ -24,132 +26,201 @@ tags:
   - name-hiding
 ---
 
-# CPP-20：继承 vs 组合、override/final 与名字隐藏
+# CPP-20　订单接收端应该继承什么
 
-> [!abstract] 🧭 本课定位
-> 学完本课，你能准确判断“什么时候用组合、什么时候用 `public` 继承”，并熟练使用 `using`、`override` 与 `final` 封死名字隐藏、签名失配和虚调用开销。
-> - **上一课**：[[CPP-19_运算符重载规范与C++20三路比较]] ｜ **下一课**：[[CPP-21_虚函数表vtable与vptr内存布局]]
-> - **跨学科联动**：[[CPP-21_虚函数表vtable与vptr内存布局]] · [[CPP-22_纯虚接口类与对象切片内存截断防御]]
+第 20 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-21](<CPP-21_虚函数表vtable与vptr内存布局.md>)
 
----
+**学完要能做到**　区分替换关系与成员协作，分两步推导调用目标。
 
-## 一、为什么需要这个设计？（从痛点到直觉）
+**先修**　[CPP-16 让一笔订单只能处于允许的状态](<CPP-16_class封装类不变量初始化列表与explicit.md>) · [CPP-17 对象离开作用域时，谁应该留下、谁应该释放](<CPP-17_析构拷贝控制与三五零法则.md>) · [CPP-18 std::move 到底改变了什么](<CPP-18_左右值分类移动构造与std_move真相.md>)
 
-### 1.1 痛点一：把“公有继承”当成代码复用的快捷键
-很多初学者想写一个栈 `SafeStack`，看到 `std::vector` 已经实现了动态数组和 `push_back`，于是顺手写出 `class SafeStack : public std::vector<int>`。
-这样确实省了几行代码，却立刻带来两个严重后果：
-- **契约被彻底破坏**：调用方可以直接调用 `st.insert(st.begin(), 99)` 往栈底插数据，栈的后进先出（LIFO）不变量瞬间瓦解。
-- **析构未定义行为（UB）**：标准库容器没有虚析构函数，一旦有人写 `std::vector<int>* p = new SafeStack; delete p;`，派生类成员将无法析构并引发 UB。
+## 先解决一个问题
 
-**核心直觉**：`public` 继承表达的是**“是一个（is-a）”且可多态替换**；单纯想复用功能（“有一个 / 根据……实现”，`has-a`），一律把目标类作为**私有成员变量（组合）**藏起来。
+回放程序要把一条价格交给不同目的地。开发时只验证记录是否合法，正式运行写入内存。让内存输出类公开继承 vector 看似马上得到追加和查询接口，却也向调用者开放了任意清空、插入与绕过校验的能力。先写下客户端真正需要的那一个动作，再决定哪些操作可以暴露。
 
-### 1.2 痛点二：派生类只写一个同名函数，基类所有重载突然“消失”
-假设基类 `Logger` 提供了 `log(int)` 和 `log(const char*)` 两个重载。
-当你在派生类 `FileLogger` 里重写 `log(int)` 后，外部调用 `file_logger.log("hello")` 竟然会**直接编译报错**。
+### 公开继承是一项行为约定
 
-这是因为 C++ 编译器在做函数匹配时，**先按作用域查找名字，再做重载决议**。
-只要在 `FileLogger` 作用域里找到了名字 `log`，查找就会立刻停止，根本不会再去基类找 `log(const char*)`。
+基类 Sink 声明 send，约定成功时收下一条正价格，失败时不改变已收内容。派生类 MemorySink 用 public 继承，这样需要 Sink& 的代码可以接受一个 MemorySink。其内部使用 vector 保存内容，这种拥有成员的关系叫组合。换成另一种存储方式不必让所有调用者修改。若一个类型只想复用另一个类型的部分实现，成员或辅助函数通常比公开继承更容易维持规则。
 
-### 1.3 痛点三：签名差一个 `const`，多态静默退化成“各自为政”
-如果在基类写了 `virtual void draw() const`，派生类手滑漏掉了 `const` 写成 `virtual void draw()`，编译器**不会报错**。
-它会把派生类的 `draw()` 当成一个全新的虚函数，通过 `Base&` 调用时依然执行基类旧实现，Bug 极难排查。
+### 一次调用先查找，再决定派发
 
-`override` 让编译器在编译期强制核对签名，`final` 则在封锁继续派生的同时，帮助编译器消除不必要的虚表间接跳转。
+编译器根据表达式的静态类型查询名字、匹配参数并检查访问权限。若选中的函数是虚函数且调用没有显式抑制派发，实际调用取决于对象的动态类型及最终覆盖者。override 让编译器检查你是否真的覆盖了基类接口，漏写尾部 const 或写错参数都会得到诊断。final 可以阻止进一步覆盖某个函数，或者阻止继续派生某个类，应在明确不需要扩展时使用。
 
-> [!summary] ⚡ 核心结论
-> 1. **组合优先于继承**：需要运行期统一接口多态替换（`is-a` / 里氏替换原则）才用 `public` 继承；复用底层实现一律用**私有成员组合**。
-> 2. **名字查找先于重载决议**：派生类只要声明了同名函数（哪怕参数不同），就会遮蔽基类所有同名重载，必须用 `using Base::foo;` 把基类重载引入当前作用域。
-> 3. **重写只写 `override`（不重复写 `virtual`）**：签名只要差一点（漏 `const`、参数类型差一位、基类忘写 `virtual`），`override` 会在编译期立刻红牌报错。
-> 4. **`final` 赋能去虚拟化（Devirtualization）**：标了 `final` 后，编译器可证明不存在更深层次的子类重写，从而将间接虚调用优化为直接调用甚至内联。
-
----
-
-## 二、核心原理分步讲透
-
-### 2.1 继承（`is-a`）vs 组合（`has-a`）的边界与内存模型
-
-判断能不能用 `public` 继承，只有一个黄金标准——**里氏替换原则（LSP）**：任何使用基类 `Base` 对象的地方，换成派生类 `Derived` 对象后，原有契约必须依然成立。
+## 跟踪一次执行
 
 ```mermaid
 flowchart LR
-    subgraph Inh ["公有继承: class Derived : public Base"]
-        I1["Base 子对象 (vptr + base_data)"] --> I2["Derived 自有成员 (derived_data)"]
-        I3["Derived* 可隐式转为 Base*, 基类全部 public 接口自动对外暴露"]
-    end
-    subgraph Comp ["私有组合: class SafeStack"]
-        C1["private storage_ (封装 std::vector)"] --> C2["对外仅暴露 push / pop / top"]
-        C3["SafeStack* 不可转为 vector*, 底层可随时换 deque"]
-    end
+    N0["公开接口"] --> N1["通过基类引用调用"] --> N2["派生类验证"] --> N3["成员容器保存"]
 ```
 
-| 设计方式 | 语义关系 | 外部接口可见性 | 底层替换成本 | 适用场景 |
-| :--- | :---: | :--- | :--- | :--- |
-| **公有继承（`public`）** | `is-a`（契约可替换） | 基类所有 `public` 接口全量暴露 | 极高（外部已依赖基类类型） | 面向接口编程、需要通过 `Base&`/`Base*` 运行期多态派发 |
-| **私有组合（`private` 成员）** | `has-a`（实现复用） | 完全隔离，只暴露自主设计的接口 | 极低（改成员变量类型即可） | 90% 的代码复用场景（适配器、包装器、栈/队列封装） |
-| **私有继承（`private`）** | `is-implemented-in-terms-of` | 全部转为 `private`，外部不可见 | 较高（耦合父类生命周期） | 极少数需要重写父类 `protected` 虚函数，或做空基类优化（EBO） |
+| 调用位置 | 编译时可见的接口 | 实际动作 |
+| --- | --- | --- |
+| 经 Sink 引用调用 | 基类 send | 动态对象为内存端时追加 |
+| 传入负数 | 仍是同一签名 | 拒绝并保留旧数目 |
+| 经原对象读 size | 派生类专有接口 | 读到一项 |
+| 显式限定基类调用 | 指定基类版本 | 不会进入派生实现 |
 
-### 2.2 编译器名字查找与重载决议三步流水线
+### 对照代码读懂每一步
 
-为什么“派生类写了一个 `log(int)`，基类的 `log(const char*)` 就找不到”？
-因为 C++ 标准把函数调用拆成**严格先后顺序的 3 个阶段**，第 1 阶段一旦命中名字就会截断搜索：
+public 继承允许把 MemorySink 当作 Sink 使用。send 是虚函数，override 要求签名确实覆盖基类的虚函数。保存记录这件事由 vector 成员负责，外部没有任意删数据的接口。若基类的约定只要求报告是否接受，这个实现可以拒绝负值。若约定要求接受任意整数，派生类自行收窄输入就违反约定。
 
-```mermaid
-flowchart TD
-    A["调用表达式: derived.log('hello')"] --> B["阶段 1: 名字查找 (只看名字 log, 不看参数!)"]
-    B --> C{"在 Derived 作用域找到 'log'?"}
-    C -->|"是 (即使只有 log(int))"| D["立即停止向外层 Base 作用域查找"]
-    C -->|"否"| E["向上在 Base 作用域查找 'log'"]
-    D --> F["阶段 2: 仅在当前候选集内做重载决议"]
-    E --> F
-    F --> G["阶段 3: 访问权限检查 (public / protected / private)"]
-    D -.->|"若类内写了 using Base::log;"| H["将 Base 的所有 log 重载并入候选集"]
-    H --> F
+## 主实验
+
+<!-- lesson:main -->
+```cpp
+#include <cassert>
+#include <vector>
+struct Sink {
+    virtual bool send(int) {
+        return false;
+    }
+    virtual ~Sink() = default;
+};
+class MemorySink : public Sink {
+    std::vector<int> rows;
+
+  public:
+    bool send(int p) override {
+        if (p <= 0)
+            return false;
+        rows.push_back(p);
+        return true;
+    }
+    auto size() const {
+        return rows.size();
+    }
+};
+int main() {
+    // 基类引用仍指向 m，虚调用落到 MemorySink 的覆盖函数。
+    MemorySink m;
+    Sink &s = m;
+    bool a = s.send(105), b = s.send(-1);
+    assert(a && !b && m.size() == 1);
+}
 ```
 
-**为什么要这么设计，而不是把基类和派生类同名函数全混在一起匹配？**
-试想你在维护一个庞大的继承体系：基类偷偷新增了一个重载 `void process(long)`，而你的派生类一直只写了 `void process(int)`。
-如果编译器跨越作用域自动合并重载，原先传入 `double` 调用派生类 `process(int)` 的代码，某天会悄无声息地被基类 `process(long)` 劫持！
+本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
 
-**作用域隔离就是为了防止基类新增重载在不知情时劫持派生类调用。**
-需要继承基类全部重载时，在派生类里写 `using Base::log;`（不加括号、不带参数）即可全部拉入当前候选集。
+### 隐藏、重载和覆盖的差别
 
-### 2.3 重载、重写、隐藏对比与 `override` / `final`
+基类若还有 send(string)，派生类声明 send(int) 时，普通名字查找可能被派生作用域的同名声明截断。用 using Sink::send 可以引回其他候选。重载是在可见候选里选择适配参数的函数，覆盖要求与基类虚函数有对应签名。即便同一行代码既有重载又有虚函数，仍应分两次判断。多重继承还可能有多条基类路径，学完单继承后再读菱形继承实验。
 
-| 概念 | 作用域关系 | 签名要求 | 是否需要 `virtual` | 绑定时机 |
-| :--- | :--- | :--- | :---: | :--- |
-| **重载（Overload）** | **同一作用域** | 函数名相同，参数列表不同 | 否 | 编译期 |
-| **重写（Override）** | 基类与派生类 | 函数名、参数列表、`const` / 引用限定符**完全一致**（协变返回除外） | **必须**（派生类只写 `override`） | 运行期 |
-| **隐藏（Hide）** | 基类与派生类 | 仅函数名相同（参数不同，或参数相同但基类非 `virtual`） | 否（多数是 Bug 源头） | 编译期 |
+### 为什么基类构造里看不到派生效果
 
-**`override` 帮你在编译期拦截的 5 大签名失配暗坑**：
-1. **漏写或错加 `const`**：基类 `virtual void print() const`，派生类写成 `void print()`。
-2. **参数类型细微差异**：基类 `void set(long)`，派生类写成 `void set(int)`。
-3. **引用限定符不一致**：基类 `void build() &`，派生类写成 `void build()`。
-4. **基类压根没写 `virtual`**：派生类以为在重写，实际只是静默隐藏。
-5. **异常规范或返回类型不兼容**：基类带 `noexcept` 而派生类漏写，或非协变返回类型。
+基类构造期间派生部分还没准备好。此时从构造过程发起的虚调用按当前构造层处理，不能依靠最派生对象的状态。若初始化要使用整个对象的多态行为，等构造完成后再通过明确入口启动。析构时同样不能依赖已经销毁的派生部分。
 
-**`final` 的两重用法与去虚拟化（Devirtualization）**：
-- 修饰类（`class FastImpl final : public Base`）：彻底禁止后续任何人继承 `FastImpl`。
-- 修饰虚函数（`void run() override final`）：允许继承该类，但禁止后续子类再重写 `run()`。
-- **性能收益**：当你持有一个 `FastImpl&` 或 `FastImpl*` 调用 `run()` 时，编译器能从类型系统证明“运行期不可能存在更深层的重写版”，于是直接跳过查 `vtable` 的间接跳转，将其优化为静态直接调用甚至内联。
+### 同名函数为什么进了另一条路径
 
-> [!note]- 🔎 进阶拓展：`final` 去虚拟化汇编、NVI 模式与 C++20 `[[no_unique_address]]`
-> - **`final` 去虚拟化（GCC `-O2` 汇编对比）**：
->   ```asm
->   ; 通过普通 Base& b 调用 b.eval()：未知动态类型，必须两次内存读取查 vtable
->   mov  rax, QWORD PTR [rdi]
->   jmp  [QWORD PTR [rax]]
+| 机制 | 发生时机 | 检查手段 |
+| --- | --- | --- |
+| 名字隐藏 | 在派生类作用域查找名字时 | 用 using 引回基类重载集合 |
+| 重载选择 | 根据静态可见声明和参数匹配 | 写出静态类型与转换序列 |
+| 虚覆盖 | 对选中的虚函数确定最终覆盖者 | 用 override 检查签名 |
+| 默认实参 | 按调用点可见的声明选取 | 避免不同静态接口提供不同缺省值 |
+
+## 用同一条规则解释更多情况
+
+先尝试回答“默认参数会跟着虚调用一起动态变化吗？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
+
+<!-- roadmap135:begin -->
+### P042
+
+尝试让派生接收端拒绝基类承诺接受的输入。即使 override 正确，也要检查调用方契约。
+
+> [!example]- 接口可替换性 · Object Oriented Programming
+> C++20 · 已编译运行
 >
->   ; 通过 FastImpl& f 调用 f.eval()：类标了 final，编译器直接常量折叠内联!
->   mov  eax, 42
->   ret
->   ```
-> - **NVI（Non-Virtual Interface，非虚接口）模式**：基类把 `public` 接口定义为**非虚函数**（负责前置加锁、参数校验、日志打点），内部再调用 `private virtual` 钩子函数让子类重写。访问权限检查仅发生在调用点按静态类型检查，因此**子类完全可以合法重写基类的 `private virtual` 函数**。
-> - **空基类优化（EBO）替代方案**：过去为了消除无状态策略类（空类占 1 字节）的成员空间开销会用 `private` 继承；自 C++20 起，只需用组合加 `[[no_unique_address]]` 属性即可零空间开销完成封装。
+> **机制与边界**
+>
+> 把可替换行为抽为接口，把可独立更换的组件作为成员。文件和内存输出端实现同一 write 契约，调用方用同一组空输入和失败用例测试。
+>
+> 接口签名只能表达部分契约。这里约定成功写入一个字符，失败不改变已有状态。如果某个派生类返回成功却丢弃数据，类型检查无法发现。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["调用者"]
+>     N0 --> N1["输出接口"]
+>     N1 --> N2["内存实现或拒绝实现"]
+>     N2 --> N3["统一检查"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <string>
+>
+> // 接口签名只能表达部分契约。
+> struct Sink {
+>     virtual bool put(char) = 0;
+>     virtual ~Sink() = default;
+> };
+> struct Mem : Sink {
+>     std::string s;
+>     bool put(char c) override {
+>         s += c;
+>         return true;
+>     }
+> };
+> struct Reject : Sink {
+>     bool put(char) override {
+>         return false;
+>     }
+> };
+> bool send(Sink &s) {
+>     return s.put('X');
+> }
+>
+> int main() {
+>     // 对同一 send 调用替换输出端，既检查返回值也检查写入结果。
+>     Mem m;
+>     Reject r;
+>
+>     // 预期结果　内存端写入 X，拒绝端返回假
+>     assert(send(m) && m.s == "X" && !send(r));
+> }
+> ```
+>
+> **预期结果**　内存端写入 X，拒绝端返回假。
+>
+> **面试自测**
+>
+> **能编译的派生类一定可替换基类吗？**
+>
+> > [!answer]- 展开参考回答
+> > 接口签名只能表达部分契约。结合程序说明时，对同一 send 调用替换输出端，既检查返回值也检查写入结果。
+>
+> **实战练习**
+>
+> 增加容量一的输出端，第二次写入失败且保留第一次内容。
+>
+> > [!tip]- 验收思路与错误定位
+> > 容量为一时先写 A 再写 B。第二个调用返回 false 后读取内容，必须仍为 A。如果协议允许部分写入，应将失败与已写长度分开表达。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
 
----
+## 合上代码做一次复盘
 
-## 三、动手实践：分步拆解与可运行实验
+**面试问题**　默认参数会跟着虚调用一起动态变化吗？
+
+> [!tip]- 回答与理由
+> 调用点省略的默认参数取自静态可见的声明，派发选中的函数体却可能来自派生类。若两层写了不同默认值，调用者会得到很难理解的组合。把统一的默认策略放到一个非虚入口中，再把完整参数交给可覆盖操作。
+
+**独立练习**　写一个最多接收两条记录的输出端。要求第三次写入返回失败，前两项完整保留。用同一个 Sink& 调用函数分别测试无限制版本和限额版本。。
+
+> [!success]- 验收与解法
+> 先描述契约允许哪些失败，再验证替换后调用者仍可处理。若调用者依赖任何正值都必须成功，限额版本改变了承诺，应调整接口契约。存储成员保持私有，只提供只读查询。
+
+**下一步**　[CPP-21 从虚调用语义推到常见虚表模型](<CPP-21_虚函数表vtable与vptr内存布局.md>)。下一课要解决的问题是如何解释动态派发，知道哪些布局细节必须通过本机工具确认。
+
+## 第二遍精读与对照实验
+
+建议读完[CPP-22 用纯虚接口保存差异](<CPP-22_纯虚接口类与对象切片内存截断防御.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
 
 ### 3.0 准备本地实验目录
 
@@ -367,57 +438,24 @@ error: 'int FastWorker::priority()' marked 'override', but does not override
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 学习记录
 
-### 4.1 踩坑 1：公有继承标准库容器（无虚析构 UB + 接口泄露）
-
-```cpp
-class MyStackBad : public std::vector<int> { ... }; // ❌ 暴露 insert + 无虚析构 UB!
-class MyStackGood {
-    std::vector<int> data_;                         // ✅ 私有组合，只暴露栈契约接口
-};
-```
-**排雷要点**：`std::vector`、`std::string`、`std::unordered_map` 均无虚析构函数，工程上**严禁公有继承任何 STL 容器**。
-
-### 4.2 踩坑 2：重写漏写 `const` 又漏写 `override`（静默失效）
-
-```cpp
-struct Shape { virtual void draw() const { std::cout << "Shape\n"; } };
-struct CircleBad : Shape { virtual void draw() {} };       // ❌ 漏 const 又无 override：静默隐藏！
-struct CircleGood : Shape { void draw() const override {} }; // ✅ 去掉 virtual，只写 override 把关
-```
-**排雷要点**：`C.128` 规范要求基类首声明用 `virtual`，派生类重写只写 `override` 或 `final`，绝不并列写 `virtual ... override`。
-
-### 4.3 踩坑 3：在重写虚函数时修改默认参数值
-
-```cpp
-struct Timer {
-    virtual ~Timer() = default;
-    virtual void start(int timeout_ms = 30) { std::cout << timeout_ms << "\n"; }
-};
-struct FastTimer : Timer {
-    void start(int timeout_ms = 60) override { std::cout << timeout_ms << "\n"; } // ❌ 默认参数静态绑定!
-};
-```
-**排雷要点**：执行 `Timer* t = new FastTimer; t->start();` 时，函数体动态绑定到 `FastTimer::start`，但默认参数按静态类型 `Timer*` 取 `30`！若需不同默认值，请改用 NVI 模式。
-
----
-
-## 五、自测与面试追问
-
-1. 在派生类重写虚函数时，应该写 `virtual void f() override;` 还是 `void f() override;`？规范依据是什么？
-2. 为什么说“绝对不要重新定义继承而来的缺省参数值”？底层绑定机制是什么？
-3. 在 `class D : private B`（私有继承）中，如果只想把基类 `B` 的某个函数 `foo`（含多个重载）重新暴露给外部调用，该怎么写？把 `using B::foo;` 放在 `private:` 区会怎样？
-
-> [!tip]- 💡 点击查看解析
-> 1. **只写 `void f() override;`**。C++ Core Guidelines `C.128` 规定：虚函数的每个声明只使用 `virtual`、`override`、`final` 中的恰好一个。基类首声明用 `virtual`，派生类重写用 `override`，封顶用 `final`。
-> 2. **因为函数体动态绑定，而默认参数静态绑定**。通过 `Base* p = new Derived; p->f();` 调用时，编译器在编译期根据 `p` 的静态类型 `Base*` 填入基类默认参数压栈/传参，运行期再查虚表跳进 `Derived::f` 函数体，造成行为错位。
-> 3. **把 `using B::foo;` 放进 `D` 的 `public:` 访问区即可**。这会把 `B` 中所有名为 `foo` 的重载统一提升为 `public`；反之，如果是在 `public` 继承中不小心把 `using B::foo;` 放进了 `private:` 区，原本外部能调用的基类 `foo` 重载也会被降级隐藏为私有不可访问。
-
----
-
-## 六、本课通关打卡
+下列打卡沿用原有进度。已勾选表示过去做过对应实验。
 
 - [ ] 能用“名字查找先于重载决议”讲清名字隐藏的底层原因，并用 `using Base::func;` 修复
 - [ ] 已在本地独立编译运行 `exp1`、`exp2`、`exp3`，并亲自触发过名字隐藏与 `override` 编译报错
 - [ ] 养成“组合优先于公有继承”、“重写只写 `override`、不改默认参数”的肌肉记忆
+
+## 规则依据
+
+[C++20 工作草案 N4861 · class.virtual](https://github.com/cplusplus/draft/blob/n4861/source/classes.tex#L3745)　核对要点为虚函数覆盖与最终覆盖者。2026-12-15 对照草案源文件。书单供延伸阅读。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**　[[CPP-19_运算符重载规范与C++20三路比较]]
+- **下一课**　[[CPP-21_虚函数表vtable与vptr内存布局]]
+- **进度打勾**：[[00_学习总控台(MOC)#02. 现代 C++ 从零到工业级实战（40 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
