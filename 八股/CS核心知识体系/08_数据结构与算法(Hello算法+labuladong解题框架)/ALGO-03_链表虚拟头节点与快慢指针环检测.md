@@ -69,18 +69,18 @@ tags:
 ```mermaid
 flowchart TD
     subgraph S0["初始态: 反转左闭右开区间 head(1) ~ tail(3)，prev 初始直指下一组起点 3"]
-        direction LR
+        direction TB
         P0["prev 初始指向节点 3"] -.-> N0_3["节点 3 (tail)"]
         C0["cur 初始指向节点 1"] -.-> N0_1["节点 1 (head)"]
         N0_1 --> N0_2["节点 2"] --> N0_3 --> N0_4["节点 4"]
     end
     subgraph S1["第 1 轮: 暂存 nxt = 2; 令 1->next = prev(3); 更新 prev = 1, cur = 2"]
-        direction LR
+        direction TB
         N1_1["节点 1 (prev) — 原头节点已提前缝合下一组起点 3"] --> N1_3["节点 3 (tail)"] --> N1_4["节点 4"]
         N1_2["节点 2 (cur)"] -.->|"原后继 nxt = 3"| N1_3
     end
     subgraph S2["第 2 轮至终止态: 令 2->next = prev(1); cur == tail(3) 退出并返回新组头 prev(2)"]
-        direction LR
+        direction TB
         N2_2["节点 2 (新组头 prev)"] --> N2_1["节点 1 (新组尾)"] --> N2_3["节点 3 (cur == tail)"] --> N2_4["节点 4"]
     end
     S0 --> S1 --> S2
@@ -112,7 +112,7 @@ flowchart TD
 2. **第二问：为什么相遇后派 `ptr` 从 `head` 同速走，必在环入口相撞？**
    设从 `head` 到环入口距离为 $a$，环入口顺时针到首次相遇点弧长为 $b$，相遇点继续顺时针回到入口的剩余弧长为 $c$（环长 $L = b + c$）：
    ```mermaid
-   flowchart LR
+   flowchart TD
        H["head (链表起点)"] -->|"直道长 a"| E["Entry (环入口)"]
        E -->|"顺时针弧长 b"| M["Meet (首次相遇点)"]
        M -->|"剩余弧长 c (环长 L = b + c)"| E
@@ -424,3 +424,13 @@ g++ -std=c++20 -g -fsanitize=address,undefined exp3_floyd_cycle.cpp -o exp3 && .
 - [ ] 能不看资料在白板上画出环结构并推导 $a = (k - 1)L + c$，同时用 $L = 2$ 反例讲清楚为什么快指针步长不能选 3。
 - [ ] 已养成肌肉记忆：凡遇到头节点可能被删或换位的题目，第一行先写栈上 `ListNode dummy(0, head);`，绝不写 `new ListNode`。
 - [ ] 已在本地独立编译跑通 `exp1`、`exp2`、`exp3` 三个实验程序，并把 `exp2` 中的 `k = 2` 改为 `3` 验证了剩余节点保序行为。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-02_数组前缀和差分与双指针滑动窗口]]
+- **下一课**：[[ALGO-04_栈队列单调栈与单调队列模板]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

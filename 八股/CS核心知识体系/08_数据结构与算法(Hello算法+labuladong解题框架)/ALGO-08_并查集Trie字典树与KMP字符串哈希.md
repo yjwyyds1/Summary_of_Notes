@@ -64,7 +64,7 @@ tags:
 ### 2.1 并查集（Disjoint Set Union）：为什么两招就能压到 $O(1)$？
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Before["1. 路径压缩前 (链式退化树高=4)"]
         X1["节点 3"] --> P1["节点 2"] --> P2["节点 1"] --> R1["根节点 0"]
     end
@@ -533,3 +533,13 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_kmp_hash.cpp -o exp2_kmp_hash && ./exp2_km
 - [ ] 我能不看资料在 3 分钟内写出包含“路径压缩 + 按大小合并 + 连通分量计数”的 `DSU` 结构体，并解释 `unite` 返回 `false` 代表发现环。
 - [ ] 我已独立编译并运行 `exp1_dsu_trie.cpp` 与 `exp2_kmp_hash.cpp`，理解为什么数组池 Trie 在 `emplace_back()` 时必须分两步赋值。
 - [ ] 我能手算出 `"ababac"` 的 `lps` 数组，并说清楚双模滚动哈希中 `+ 1ULL`（防前导零碰撞）与 `+ M1`（防无符号减法下溢）的作用。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-07_二叉树BST红黑树直觉与TopK堆]]
+- **下一课**：[[ALGO-09_图论BFS_DFS拓扑排序Dijkstra与MST]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

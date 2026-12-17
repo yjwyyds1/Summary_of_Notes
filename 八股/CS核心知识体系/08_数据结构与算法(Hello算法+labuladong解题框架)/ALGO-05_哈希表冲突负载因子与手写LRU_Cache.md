@@ -61,7 +61,7 @@ tags:
 ### 2.1 LRU Cache 复合数据结构全景图
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph HT["哈希索引层 (unordered_map: Key -> Node*)"]
         K1["key = 1"]
         K2["key = 2"]
@@ -468,3 +468,13 @@ After put(3,300) [update]  | MRU -> [3:300] [1:10] -> LRU
 - [ ] 能清晰复述为什么 LRU 的双向链表节点里必须同时存 `key` 和 `val`，以及 `push_front` 四步指针赋值的先后顺序。
 - [ ] 已在本地编译运行 `algo05_lru_cache.cpp`，核对了 4 行 `MRU -> ... -> LRU` 状态流转输出。
 - [ ] 能向面试官讲清楚链地址法与开放寻址法（墓碑机制、SwissTable SIMD）的优劣，以及高并发 Sharded LRU 为何不用读写锁。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-04_栈队列单调栈与单调队列模板]]
+- **下一课**：[[ALGO-06_半开区间二分上下界零Bug模板]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

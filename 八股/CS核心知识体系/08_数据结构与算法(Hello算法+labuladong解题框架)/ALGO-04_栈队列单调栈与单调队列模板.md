@@ -63,7 +63,7 @@ tags:
 ### 2.1 单调栈与单调队列的工作流转图
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph MS["单调栈 Monotonic Stack (找左右最近更大或更小)"]
         S1["读取新下标 i"] --> S2{"栈非空 且 nums[i] 打破单调性?"}
         S2 -- "是 (触发结算)" --> S3["弹出栈顶 top, 右边界即为 i, 新栈顶即为左边界"]
@@ -392,3 +392,13 @@ g++ -std=c++20 -O2 -Wall -Wextra exp3_sliding_window.cpp -o exp3 && ./exp3
 - [ ] 能脱口而出为什么 `for` 套 `while` 的单调栈/单调队列时间复杂度是严格 $O(N)$，并遵守“容器内一律存下标”的铁律。
 - [ ] 已在本地独立编译并跑通 `exp1_daily_temp.cpp`、`exp2_histogram.cpp` 和 `exp3_sliding_window.cpp` 三个实验。
 - [ ] 亲手尝试注释掉 `exp2_histogram.cpp` 的尾部哨兵 `0`，观察并理解了递增序列 `[1,2,3,4,5]` 为何会漏算归零。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-03_链表虚拟头节点与快慢指针环检测]]
+- **下一课**：[[ALGO-05_哈希表冲突负载因子与手写LRU_Cache]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

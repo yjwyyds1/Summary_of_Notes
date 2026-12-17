@@ -64,13 +64,13 @@ tags:
 同理，差分数组定义 `diff[0] = nums[0]`，`diff[i] = nums[i] - nums[i - 1]`。当我们把 `diff[l] += val` 时，对其求前缀和会让从下标 `l` 到末尾的所有元素全部抬高 `val`；为了把抬高范围截断在 `r`，只需在下一格执行 `diff[r + 1] -= val` 抵消增量。把 `diff` 开成 `n + 1` 长度后，即便 `r == n - 1`，写入 `diff[n]` 也完全合法：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Pre["前缀和 pre (长度 n+1 = 6): sum(1..3) = pre[4] - pre[1] = 9 - 3 = 6"]
-        direction LR
+        direction TB
         P0["pre[0]=0"] --> P1["pre[1]=3"] --> P2["pre[2]=4"] --> P3["pre[3]=8"] --> P4["pre[4]=9"] --> P5["pre[5]=14"]
     end
     subgraph Diff["差分增量 diff (长度 n+1 = 6): 对闭区间 [1, 3] 批量 +2"]
-        direction LR
+        direction TB
         D0["diff[0]=0"] --> D1["diff[1]=+2 (起点抬高)"] --> D2["diff[2]=0"] --> D3["diff[3]=0"] --> D4["diff[4]=-2 (r+1 处抵消)"] --> D5["diff[5]=0 (哨兵防越界)"]
     end
 ```
@@ -432,3 +432,13 @@ g++ -std=c++20 -g -fsanitize=address,undefined exp3_sliding_window.cpp -o exp3 &
 - [ ] 能不看笔记在 3 分钟内默写出左闭右开 `[left, right)` 滑动窗口模板，并讲清求最短窗口与最长窗口更新答案的位置差异。
 - [ ] 在本地独立跑通 `exp1`、`exp2`、`exp3` 三个实验程序，并亲手注释 `prefix_cnt[0] = 1` 验证了断言失败现象。
 - [ ] 能清晰复述“含负数子数组为何不能用滑动窗口”，以及 `unsigned char` 下标强转与 `long long` 防溢出的工程原因。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-01_复杂度均摊分析与循环不变量]]
+- **下一课**：[[ALGO-03_链表虚拟头节点与快慢指针环检测]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
