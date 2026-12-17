@@ -55,7 +55,7 @@ tags:
 ### 2.1 从链接脚本到 `kernel_main()` 的启动控制流
 
 ```mermaid
-flowchart LR
+flowchart TD
     LD["1. kernel.ld 链接脚本<br/>定位 0x80200000 与各段边界"] -->|"ld.lld 链接生成"| ELF["2. kernel.elf<br/>入口符号 ENTRY(boot)"]
     ELF -->|"OpenSBI mret 跳至 0x80200000"| BOOT["3. boot() [naked 汇编]<br/>mv sp, __stack_top<br/>j kernel_main"]
     BOOT --> MAIN["4. kernel_main() [C 语言]<br/>memset 清零 .bss<br/>进入 wfi 低功耗待机"]
@@ -458,3 +458,13 @@ clang -std=c11 -O0 -g3 --target=riscv32-unknown-elf -ffreestanding -nostdlib -fn
 - [ ] 我能手写 `kernel.ld` 的段布局（`.text.boot` → `.text` → `.rodata` → `.data` → `.bss` → 128KB 栈 → 4KB 对齐堆），并说清 `KEEP` 和 `ALIGN(4096)` 的目的。
 - [ ] 我已编译出 `kernel.elf`，并用 `llvm-nm -n` 和 `llvm-objdump -d` 验证 `boot` 位于 `0x80200000`，且在 QEMU Monitor 用 `info registers` 核对了 `pc` 和 `sp`。
 - [ ] 我彻底理解了 `extern char __bss[]` 与 `extern char *__bss` 的底层区别，以及 `naked` 属性和 `volatile` 防 `memset` 自递归的原理。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-01_RISC-V特权级与QEMU_OpenSBI启动]]
+- **下一课**：[[OS1K-03_SBI串口手写printf与PANIC宏]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

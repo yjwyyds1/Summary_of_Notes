@@ -496,3 +496,13 @@ llvm-addr2line -e kernel.elf 0x80200348
 - [ ] 我记住了 RISC-V 异常四大核心 CSR（`stvec`、`scause`、`sepc`、`stval`）以及 `sscratch` 在换栈中的职责。
 - [ ] 我已在 QEMU 中成功触发 `unimp`，观测到 `scause=00000002` 与无损快照 `saved f->t0=0x12345678`，并用 `llvm-addr2line` 反查出了精确源码行号。
 - [ ] 我能清晰解释为什么必须保存全部 31 个寄存器、为什么 `kernel_entry` 要加 `naked` 与 `aligned(4)`，以及为什么 `lw sp` 必须放在 `sret` 前最后一条。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-03_SBI串口手写printf与PANIC宏]]
+- **下一课**：[[OS1K-05_物理页分配器与Sv32两级页表映射]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

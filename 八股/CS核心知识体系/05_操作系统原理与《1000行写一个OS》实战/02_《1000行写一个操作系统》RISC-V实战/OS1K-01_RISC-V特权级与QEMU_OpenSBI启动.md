@@ -73,7 +73,7 @@ tags:
 当我们在 QEMU 里启动一块虚拟的 `virt` 开发板时，控制权会像接力赛一样经过四棒传递：
 
 ```mermaid
-flowchart LR
+flowchart TD
     RST["1. CPU 复位上电<br/>M-Mode, PC = 0x1000"] --> ROM["2. QEMU Boot ROM<br/>准备 hartid/DTB 并跳转"]
     ROM --> SBI["3. OpenSBI 固件 (M-Mode)<br/>地址: 0x80000000 ~ 0x801FFFFF"]
     SBI -->|"设 medeleg 委托异常<br/>PMP 锁死前 2MB<br/>mret 降权至 S-Mode"| KERN["4. 我们的 OS 内核 (S-Mode)<br/>起始地址: 0x80200000"]
@@ -356,3 +356,13 @@ llvm-nm -u kernel.elf
 - [GCC Standards §2.1](https://gcc.gnu.org/onlinedocs/gcc/Standards.html)：明确列出独立环境仍需提供的四个内存函数。
 - [GCC C Dialect Options / -ffreestanding](https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html)：独立环境及隐含 -fno-builtin 的含义。
 - [GCC Link Options / -nostdlib](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)：省略默认链接不代表编译器不生成辅助调用。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS-07_VFS_inode页缓存与WAL崩溃一致性]]
+- **下一课**：[[OS1K-02_裸机链接脚本kernel_ld与boot入口]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

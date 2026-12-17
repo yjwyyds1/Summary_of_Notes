@@ -484,3 +484,13 @@ PANIC: kernel.c:160: switched to idle process
 - [ ] 我已亲手编译运行本课实验，在终端敲击按键验证了 U-Mode 下 `printf`、`getchar` 与 `exit` 三大系统调用全流程。
 - [ ] 我能清晰解释为什么 `ecall` 必须 `sepc += 4`、而 Page Fault 绝不能加 4。
 - [ ] 我掌握了“通过 `f->a0` 写回返回值”、“把 `sepc` 提前存入栈上局部变量防 `yield()` 覆盖”以及“用户态指针边界校验”三条内核开发铁律。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-07_用户态构建user_ld与sret进入U-Mode]]
+- **下一课**：[[OS1K-09_VirtIO-Blk磁盘驱动与Virtqueue队列]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

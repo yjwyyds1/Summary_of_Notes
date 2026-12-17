@@ -382,3 +382,13 @@ gcc -O2 -Wall exp2_cow_fork.c -o exp2_cow_fork
 - [ ] 我能独立画出从 CPU 访存到 Page Fault 判定（SIGSEGV / 按需零页 / CoW / Swap）的完整 5 步流转。
 - [ ] 我已分别运行 `exp1_demand_paging` 和 `exp2_cow_fork`，并用 `/usr/bin/time -v` 亲眼看到 `Minor` 缺页与 `MAP_POPULATE` 消峰效果。
 - [ ] 我能讲清 Redis 为何禁用透明大页（THP）、`fork()` 前为何要 `fflush(stdout)`，以及双链表 LRU 如何抗扫盘污染。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS-03_CPU调度MLFQ与Linux_CFS红黑树]]
+- **下一课**：[[OS-05_并发原语CAS自旋锁互斥锁与信号量]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

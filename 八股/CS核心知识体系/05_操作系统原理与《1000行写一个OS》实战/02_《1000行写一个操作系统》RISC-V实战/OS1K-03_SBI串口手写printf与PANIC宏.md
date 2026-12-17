@@ -492,3 +492,13 @@ PANIC: kernel_printf.c:143: booted successfully, halting at line test (code=0)!
 - [ ] 我已在 QEMU 中成功打印出裸机 `Hello RISC-V OS!`、`INT_MIN=-2147483648`、十六进制与带文件名/行号的 `PANIC` 日志。
 - [ ] 我记住了 RISC-V SBI 调用约定（`a0~a5` 入参、`a6` FID、`a7` EID、`a0/a1` 返回值）和 `sbi_call` 三道内联汇编护身符的作用。
 - [ ] 我能徒手写出免疫 `INT_MIN` 溢出的 `%d` 解析逻辑，以及 `do { ... } while (0)` 安全 `PANIC` 宏。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-02_裸机链接脚本kernel_ld与boot入口]]
+- **下一课**：[[OS1K-04_CSR寄存器stvec与trap_frame现场保存]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
