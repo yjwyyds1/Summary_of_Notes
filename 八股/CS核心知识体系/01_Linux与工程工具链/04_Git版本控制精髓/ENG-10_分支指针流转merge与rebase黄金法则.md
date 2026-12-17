@@ -54,7 +54,7 @@ tags:
 下面这张拓扑图展示了分叉后的两种典型合流结果：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Before["1. 分叉初始状态"]
         C1["C1 (共同祖先)"] --> C2["C2 (main)"]
         C1 --> C3["C3"] --> C4["C4 (feat)"]
@@ -68,6 +68,8 @@ flowchart LR
     subgraph Rebase["3. 策略 B: git rebase main (线性变基)"]
         R1["C1"] --> R2["C2 (main)"] --> R3["C3' (新哈希)"] --> R4["C4' (新哈希, feat)"]
     end
+
+    Before ~~~ Merge ~~~ Rebase
 ```
 
 为什么 `git merge` 又叫**三方合并（3-Way Merge）**？因为它并不是只对比 `main`（`C2`）和 `feat`（`C4`），而是自动找到两者的最近共同祖先 **`C1`**，同时对比 `C1 -> C2` 和 `C1 -> C4` 各自改了什么，再将两边互不冲突的改动合成新节点 `M`（拥有两个 `parent` 指针）。
@@ -75,7 +77,7 @@ flowchart LR
 而当 `main` 自切出 `feat` 之后**没有任何新提交**时，两条线并没有分叉，此时执行 `git merge feat` 会触发 **Fast-Forward（快进合并）**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     F1["C1"] --> F2["C3"] --> F3["C4 (main 与 feat 指针同时指向此处)"]
 ```
 
@@ -399,3 +401,13 @@ git config --global pull.rebase true
 - [ ] 我能看懂 `git log --oneline --graph --all --decorate`，准确区分 Fast-Forward、3-Way Merge 与 Rebase 后的拓扑图及哈希变化。
 - [ ] 我已分步做完实验 1~3，亲眼验证了合并提交 `M` 拥有两个 `parent`、`rebase` 后哈希必变，以及 `git worktree` 的旁路挂接。
 - [ ] 我已养成用 `git switch` / `git restore`、`git config --global pull.rebase true` 和 `--force-with-lease` 的规范工作流。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-09_Git三棵树快照模型与对象原理]]
+- **下一课**：[[ENG-11_合并冲突拆解与后悔药全集]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

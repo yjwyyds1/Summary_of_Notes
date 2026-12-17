@@ -63,7 +63,7 @@ Unix 不做笨重的大而全编辑器，而是提供了四把各司其职、又
 在实际排障中，四把工具很少单打独斗，而是像工厂装配线一样接力处理数据流：
 
 ```mermaid
-flowchart LR
+flowchart TD
     FS["磁盘目录 /var/log"] -->|"find -name '*.log' -mtime -1"| FILES["目标文件列表"]
     FILES -->|"grep -En 'ERROR|502'"| LINES["异常日志行"]
     LINES -->|"sed -E 's/token=.../token=***/g'"| CLEAN["脱敏清洗文本流"]
@@ -386,3 +386,13 @@ sed -i.bak 's#/usr/local/bin#/opt/app/bin#g' env.conf
 - [ ] 我能清晰说出 `find / grep / sed / awk` 的正交分工，理解 `find -prune` 剪枝原理，并牢记单引号保护模式与代码块。
 - [ ] 我已在 `~/cs-lab/lnx-08` 按步骤跑通全部 4 个实验，亲自验证了 `grep -C` 上下文、`sed -i.bak` 与 `diff -u` 核对改动。
 - [ ] 我能看懂并手写 `awk` 的 `BEGIN / 主循环 / END` 分组聚合脚本，且知道表头要放在 `| sort` 之外避免错排。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-07_标准流重定向与管道组合拳]]
+- **下一课**：[[LNX-09_进程管理后台任务与systemd_tmux]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

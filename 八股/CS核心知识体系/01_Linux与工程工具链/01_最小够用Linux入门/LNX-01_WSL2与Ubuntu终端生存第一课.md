@@ -63,7 +63,7 @@ WSL2 的解法是在 Windows 的轻量级 Hyper-V 虚拟化底座上，直接运
 ### 2.1 一条命令从按下键盘到屏幕输出经历了什么？
 
 ```mermaid
-flowchart LR
+flowchart TD
     K["1. 键盘输入 ls -l"] --> WT["2. Windows Terminal (前端渲染字符)"]
     WT --> CON["3. ConPTY 桥接层"]
     CON --> PTY["4. Linux 伪终端 PTY (行规程缓存与信号拦截)"]
@@ -99,7 +99,7 @@ flowchart LR
 ### 2.3 跨界性能悬崖：为什么千万别在 `/mnt/c` 里编译代码？
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph SLOW["慢速路径: 跨 VM 9P 协议 (小文件编译慢 5-20 倍)"]
         NTFS["Windows NTFS (C盘)"] <-->|"9P 协议跨界封包"| MNTC["/mnt/c/ (丧失原生 Page Cache 优势)"]
     end
@@ -422,3 +422,13 @@ printf (3)           - formatted output conversion
 - [ ] 我已用 `df -Th "$HOME"` 与 `df -Th /mnt/c` 亲眼确认了 `ext4` 与 `9p` 的边界，并将开发目录定在 `~` 下。
 - [ ] 我已亲手跑通 `type -a` 与 `env printf`，理解 Bash 五级命令查找顺序与 `cd` 必须是内置命令的原因。
 - [ ] 我已熟练掌握 `Ctrl+C`、`Ctrl+D`、`Ctrl+R`、`whatis` 与 `man <卷号> <命令>` 离线排错。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：起点：本体系首课
+- **下一课**：[[LNX-02_文件系统目录树与路径导航]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

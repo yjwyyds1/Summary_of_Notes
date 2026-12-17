@@ -117,7 +117,7 @@ flowchart TB
 在 `ps` 或 `top` 的 `STAT` 列里，你经常看到 `R`、`S`、`D`、`T`、`Z` 五个字母，它们之间的流转关系如下：
 
 ```mermaid
-flowchart LR
+flowchart TD
     START["fork() + execve()"] --> R["R (Running/Runnable: 运行中或排队等CPU)"]
     R -->|"等网络/锁/sleep"| S["S (可中断睡眠: 可响应信号)"]
     S -->|"事件就绪或收到信号"| R
@@ -421,3 +421,13 @@ ps -eo pid,ppid,stat,cmd | awk '$3 ~ /^Z/'
 - [ ] 我已在 `~/cs-lab/lnx-09` 分步完成实验 1，亲眼验证了 `SIGTERM (15)` 触发 `state.db` 落盘，而 `SIGKILL (9)` 导致退出码 `137` 且未清理。
 - [ ] 我已掌握 `tmux new -s` / `Ctrl+b d` / `tmux ls` / `tmux attach -t` 断网保活工作流，不再用裸 `&` 跑长耗时任务。
 - [ ] 我已在实验 3 亲手制造并清理过 `Z` 态僵尸进程，能清晰讲出 `R/S/D/T/Z` 五种状态与为什么 `D/Z` 不吃 `kill -9`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-08_文本三剑客grep_find_sed_awk实战]]
+- **下一课**：[[LNX-10_SSH密钥免密与网络排错工具]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -412,3 +412,13 @@ git diff --check && cmake --build build && ctest --test-dir build && git add con
 - [ ] 我已配置 `merge.conflictstyle diff3`（或 `zdiff3`），能看清三方版本并用 `git diff --check` 与测试验证收尾。
 - [ ] 我彻底分清了 `restore`、`reset`（`--soft`/`--mixed`/`--hard`）与 `revert` 的安全边界，并理解 `rebase` 时的 `ours`/`theirs` 反转。
 - [ ] 我已按步骤亲手完成制造冲突、裁决提交、`reset --hard` 后用 `git reflog` 复活以及 `git bisect run` 自动抓虫实验。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-10_分支指针流转merge与rebase黄金法则]]
+- **下一课**：[[CPP-01_C++20环境搭建与首程序解剖]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

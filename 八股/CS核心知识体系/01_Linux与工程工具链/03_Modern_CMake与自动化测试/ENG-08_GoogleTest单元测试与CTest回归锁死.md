@@ -57,7 +57,7 @@ tags:
 当你在本地改完一行核心库代码后，自动化质检流水线按如下顺序运转：
 
 ```mermaid
-flowchart LR
+flowchart TD
     CODE["修改核心库代码"] --> BUILD["cmake --build build (叠加 ASan + UBSan)"]
     BUILD --> DISC["gtest_discover_tests (运行 --gtest_list_tests 拆分用例)"]
     DISC --> CTEST["ctest --test-dir build --output-on-failure -j"]
@@ -74,12 +74,12 @@ flowchart LR
 ```mermaid
 flowchart TD
     subgraph CASE1["用例 1: TEST_F(RingBufTest, PopReturnsFifoOrder)"]
-        direction LR
+        direction TB
         C1_NEW["new RingBufTest() (构造独立实例 1)"] --> C1_SET["SetUp() (初始化预装数据)"] --> C1_BODY["TestBody() (执行用例与修改状态)"] --> C1_TEAR["TearDown() (清理资源)"] --> C1_DEL["delete (彻底销毁实例 1)"]
     end
 
     subgraph CASE2["用例 2: TEST_F(RingBufTest, OverflowAndUnderflowThrow)"]
-        direction LR
+        direction TB
         C2_NEW["new RingBufTest() (构造全新实例 2)"] --> C2_SET["SetUp() (重新初始化数据)"] --> C2_BODY["TestBody() (零污染执行断言)"] --> C2_TEAR["TearDown() (清理资源)"] --> C2_DEL["delete (彻底销毁实例 2)"]
     end
 
@@ -418,3 +418,107 @@ cmake --build build -j && ctest --test-dir build --output-on-failure
 - [ ] 我能准确区分 `EXPECT_*` 与 `ASSERT_*` 的适用边界，并用 `TEST_F` 保证每条用例拥有完全独立的对象生命周期。
 - [ ] 我已将 GoogleTest + `gtest_discover_tests` + ASan/UBSan 接入 CMake，并用 `ctest --output-on-failure -j` 跑通并发回归。
 - [ ] 我掌握了用 `ctest -R <regex> -V` 单条排错，以及用 `--gtest_shuffle --gtest_repeat=5` 验证测试无状态耦合。
+
+
+<!-- roadmap135:begin -->
+## P131
+
+[返回 CPP-37 · 缺失、失败与一次完整提交](<../../02_现代C++从零到工业级实战/05_泛型模板、STL容器算法与C++20现代特性/CPP-37_现代错误处理异常安全optional与variant.md>)　先完成语言主线，再按本节要求准备外部环境。
+
+### GoogleMock行为验证 · gtest / gmock
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+GoogleTest 用 EXPECT_EQ 核对解析结果，GoogleMock 用 EXPECT_CALL(...).Times(0) 表达非法输入不能调用写入端。故意调用一次确认测试确实能失败。
+
+业务函数可能先产生副作用再返回失败。状态断言观察返回值，交互断言检查外部调用次数与参数。只对影响契约的交互建立预期，避免绑定内部重构细节。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["设置零次期望"]
+    N0 --> N1["传入非法值"]
+    N1 --> N2["拒绝"]
+    N2 --> N3["验证无写入"]
+```
+
+#### 完整实验
+
+依赖与环境　GoogleTest 与 GoogleMock 1.15.2，代码已提供 main，链接 gmock。
+
+将下面的程序保存为 `demo.cpp`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <gmock/gmock.h>
+
+// 业务函数可能先产生副作用再返回失败。
+struct Writer {
+    MOCK_METHOD(void, write, (int), ());
+};
+bool save(Writer &w, int n) {
+    if (n < 0)
+        return false;
+    w.write(n);
+    return true;
+}
+TEST(Save, RejectNegative) {
+    Writer w;
+    EXPECT_CALL(w, write(testing::_)).Times(0);
+    EXPECT_FALSE(save(w, -1));
+}
+
+int main(int argc, char **argv) {
+    // 测试运行器负责执行已注册用例，零次调用约束在模拟对象销毁前验证。
+    testing::InitGoogleMock(&argc, argv);
+
+    // 运行全部已注册用例，返回测试框架的状态码。
+    return RUN_ALL_TESTS();
+}
+```
+
+**预期结果**　非法输入没有触发写入。
+
+#### CMake 接入
+
+将以下内容保存为同目录的 `CMakeLists.txt`。要求本地已提供可被查找到的依赖包。配置命令可用 `cmake -S . -B build`，再执行 `cmake --build build --config Debug`。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(P131 LANGUAGES CXX)
+find_package(GTest CONFIG REQUIRED)
+add_executable(lab demo.cpp)
+target_compile_features(lab PRIVATE cxx_std_20)
+target_link_libraries(lab PRIVATE GTest::gmock)
+```
+
+#### 面试自测
+
+**断言返回值正确为什么还需要 mock？**
+
+> [!answer]- 展开参考回答
+> 业务函数可能先产生副作用再返回失败。结合程序说明时，测试运行器负责执行已注册用例，零次调用约束在模拟对象销毁前验证。
+
+#### 实战练习
+
+加入合法值恰好写一次的测试，再故意删除提前返回，确认原测试捕捉到违规调用。
+
+> [!tip]- 验收思路与错误定位
+> 为正数添加 EXPECT_CALL(w,write(7)).Times(1)，验证错误参数、重复写与漏写。若把写入挪到合法性判断之前，即使最终返回 false，负数用例依然会报告非预期调用。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-07_CMake多目录工程与FetchContent管理]]
+- **下一课**：[[ENG-09_Git三棵树快照模型与对象原理]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

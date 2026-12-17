@@ -69,7 +69,7 @@ flowchart TD
 ### 2.2 断点（`break`）与调用栈回溯（`bt`）是如何工作的？
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph BP["1. 软件断点原理 (b 17)"]
         RAW["原指令 0x401150: 48 89 e5"] -->|"ptrace 备份 0x48 并改写"| INT3["改为 CC 89 e5 (int 3 指令)"]
         INT3 -->|"CPU 执行踩中触发 SIGTRAP"| RESTORE["GDB 暂停进程并还原 0x48 回退 RIP"]
@@ -344,3 +344,315 @@ sudo gdb -q -batch -ex "thread apply all bt" -p <PID>
 - [ ] 我已熟练掌握 GDB 高频命令（`b` / `r` / `n` / `s` / `c` / `p` / `bt full` / `f` / `watch`）。
 - [ ] 我已亲手运行实验一与实验二，体验了 `bt full` + `f 1` 查空指针与 `watch` 秒抓内存篡改。
 - [ ] 我掌握了 `ulimit -c unlimited` 离线分析 Core Dump、`thread apply all bt` 查死锁及生产分离 `.debug` 符号的方法。
+
+
+<!-- roadmap135:begin -->
+## P093
+
+[返回 CPP-06 · 把解析、校验与更新拆成函数](<../../02_现代C++从零到工业级实战/01_零基础起步与核心语法/CPP-06_函数传参值与引用及悬空引用灾难.md>)　与主线对照，完成实验后回原课继续。
+
+### 断点与调用栈 · Debuggers
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+用带符号的低优化构建复现，先设置断点再缩小首次错误范围。记录输入和线程，避免只凭最后崩溃行推断根因。
+
+源行与机器指令并非一一映射，空行、声明、内联与优化可能让行号没有可停指令。确认加载的二进制和源文件一致后，在函数入口断下并单步观察。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["读取金额"]
+    N0 --> N1["折扣函数"]
+    N1 --> N2["保存局部结果"]
+    N2 --> N3["主调方核验"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <initializer_list>
+
+// 源行与机器指令并非一一映射，空行、声明、内联与优化可能让行号没有可停指令。
+int net(int amount) {
+    int discount = amount / 10;
+    return amount - discount;
+}
+
+int main() {
+    // 循环按三个固定金额调用，折扣后的金额依次是 9、18 和 27。
+    int total = 0;
+
+    for (int n : {10, 20, 30})
+        total += net(n);
+
+    // 预期结果　三个净额合计 54
+    assert(total == 54);
+}
+```
+
+**预期结果**　三个净额合计 54。
+
+#### 配套操作
+
+```text
+g++ -g -O0 demo.cpp -o app
+gdb -q -batch -ex "break net if amount==30" -ex run -ex "info args" -ex bt ./app
+```
+
+#### 面试自测
+
+**断点为什么没停在指定行？**
+
+> [!answer]- 展开参考回答
+> 源行与机器指令并非一一映射，空行、声明、内联与优化可能让行号没有可停指令。结合程序说明时，循环按三个固定金额调用，折扣后的金额依次是 9、18 和 27。
+
+#### 实战练习
+
+对 net 设置条件 amount==30，循环调用三次，只在第三次停住。
+
+> [!tip]- 验收思路与错误定位
+> 断点在函数第一条语句前停下，此时 discount 可能还未初始化。先读 amount，再 next 越过初始化，预期读到 3，finish 应返回 27。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P094
+
+[返回 CPP-11 · 地址还在，对象还在吗](<../../02_现代C++从零到工业级实战/02_复合类型、借用视图与内存生命周期/CPP-11_四大存储期与vector扩容引用失效.md>)　与主线对照，完成实验后回原课继续。
+
+### Windows转储分析 · WinDBg
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+WinDbg 打开 Windows 转储后用 .sympath 检查路径，.reload 加载符号，.ecxr 切换异常上下文，k 看栈。若只有模块加偏移，先核对 PDB 与构建匹配。
+
+转储可能缺少内存页或对应模块的私有符号。调试器通过模块标识寻找匹配的 PDB，加载后才有机会解析内部函数和局部变量。小转储也不保证包含所有对象。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["加载匹配PDB"]
+    N0 --> N1["定位函数"]
+    N1 --> N2["查看局部变量"]
+    N2 --> N3["返回调用者"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <iostream>
+
+// 转储可能缺少内存页或对应模块的私有符号。
+int calc(int price) {
+    int tax = price / 5;
+    return price + tax;
+}
+
+int main() {
+    // 参数 25 与局部税额 5 可以在同一帧观察，返回值应为 30。
+    int value = calc(25);
+
+    std::cout << value << '\n';
+    // 预期结果　税后总价 30
+    assert(value == 30);
+}
+```
+
+**预期结果**　税后总价 30。
+
+#### 配套操作
+
+```text
+cl /EHsc /Od /Zi demo.cpp /Fe:tax.exe /link /DEBUG
+# 在 WinDbg 打开 tax.exe，停在初始断点后执行以下调试器命令
+.sympath+ .
+.reload /f
+bu tax!calc
+g
+k
+dv
+```
+
+#### 面试自测
+
+**为什么 Windows 转储只显示地址？**
+
+> [!answer]- 展开参考回答
+> 转储可能缺少内存页或对应模块的私有符号。结合程序说明时，参数 25 与局部税额 5 可以在同一帧观察，返回值应为 30。
+
+#### 实战练习
+
+用 WinDbg 在 calc 入口停住，执行 k 与 dv；比较移走本地 PDB 并禁用缓存后的结果。
+
+> [!tip]- 验收思路与错误定位
+> 如果符号加载正确却仍无法看到参数，检查是否启用优化以及当前栈帧是否属于 calc。不要对不匹配的符号强制套用结构偏移来解释现场变量。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P095
+
+[返回 CPP-06 · 把解析、校验与更新拆成函数](<../../02_现代C++从零到工业级实战/01_零基础起步与核心语法/CPP-06_函数传参值与引用及悬空引用灾难.md>)　与主线对照，完成实验后回原课继续。
+
+### GDB条件断点 · GDB
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+用 gdb ./app，break main 后 run，next 越过调用，step 进入调用。异常终止后 bt 找调用链，frame 选择业务帧，info locals 检查局部状态。
+
+源码单步结合行号表和调用栈决定下一停点。step 可以进入被调函数，next 尝试越过它；函数被内联后可观察的栈帧会变。
+
+#### 执行图解
+
+```mermaid
+flowchart TD
+    N0["break square"]
+    N0 --> N1["run"]
+    N1 --> N2["print n"]
+    N2 --> N3["finish"]
+    N3 --> N4["检查返回49"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+
+// 源码单步结合行号表和调用栈决定下一停点。
+int square(int n) {
+    return n * n;
+}
+
+int main() {
+    // 固定参数 7，方便在调用前、函数内和函数返回后分别检查。
+    int r = square(7);
+
+    // 预期结果　函数返回 49
+    assert(r == 49);
+}
+```
+
+**预期结果**　函数返回 49。
+
+#### 配套操作
+
+```text
+g++ -g -O0 demo.cpp -o app
+gdb -q -batch -ex "break square" -ex run -ex "print n" -ex finish ./app
+```
+
+#### 面试自测
+
+**step 与 next 为什么停在不同位置？**
+
+> [!answer]- 展开参考回答
+> 源码单步结合行号表和调用栈决定下一停点。结合程序说明时，固定参数 7，方便在调用前、函数内和函数返回后分别检查。
+
+#### 实战练习
+
+在 GDB 中给 square 设置 n==7 条件，执行 bt、info args 与 finish，记录返回值。
+
+> [!tip]- 验收思路与错误定位
+> 如果在 main 内使用 next 越过调用，通常只能看到返回后的结果。要观察 n 在被调函数中的值，应在入口下断点或使用 step。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P096
+
+[返回 CPP-11 · 地址还在，对象还在吗](<../../02_现代C++从零到工业级实战/02_复合类型、借用视图与内存生命周期/CPP-11_四大存储期与vector扩容引用失效.md>)　与主线对照，完成实验后回原课继续。
+
+### 调试符号与源码行 · Debugging Symbols
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+符号把地址映射回函数、文件与行。GCC 用 -g 生成调试信息，MSVC 常用 /Zi 配合链接 /DEBUG。保留原始产物，重编得到的符号可能不匹配旧转储。
+
+链接需要的符号能标识外部实体，源码级调试还依赖文件位置、类型、作用域和变量位置。去掉调试信息仍可能保留部分函数名。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["源码行"]
+    N0 --> N1["调试信息"]
+    N1 --> N2["机器地址"]
+    N2 --> N3["还原调用位置"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+
+// 链接需要的符号能标识外部实体，源码级调试还依赖文件位置、类型、作用域和变量位置。
+int adjust(int x) {
+    int offset = 3;
+    return x + offset;
+}
+
+int main() {
+    // 把偏移量单独命名，便于对比有符号和无调试信息的目标文件。
+    int n = adjust(8);
+
+    // 预期结果　加偏移后为 11
+    assert(n == 11);
+}
+```
+
+**预期结果**　加偏移后为 11。
+
+#### 配套操作
+
+```sh
+g++ -g -c demo.cpp -o with.o
+g++ -g0 -c demo.cpp -o without.o
+objdump -h with.o
+objdump -h without.o
+```
+
+#### 面试自测
+
+**符号表与行号信息等价吗？**
+
+> [!answer]- 展开参考回答
+> 链接需要的符号能标识外部实体，源码级调试还依赖文件位置、类型、作用域和变量位置。结合程序说明时，把偏移量单独命名，便于对比有符号和无调试信息的目标文件。
+
+#### 实战练习
+
+对比 -g 与 -g0 两个对象的 nm -C 及 objdump -h，找出调试节的差异。
+
+> [!tip]- 验收思路与错误定位
+> 比较两个目标文件的 .debug_info 与 .debug_line 等节，并核对 nm 输出。调试节缺失时链接仍可能成功，说明源码行映射与链接符号承担不同职责。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-03_静态库与动态库制作及链接排错]]
+- **下一课**：[[ENG-05_ASan与UBSan内存越界溢出秒抓实战]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

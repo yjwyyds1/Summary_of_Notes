@@ -57,7 +57,7 @@ C/C++ 为了追求极限运行效率，语言本身**既不检查数组下标越
 ASan 之所以比 Valgrind 快 10 倍，关键在于它把校验逻辑直接**编译进原生机器码**，并通过数学映射 `1:8` 快速查账。
 
 ```mermaid
-flowchart LR
+flowchart TD
     CODE["业务代码: *ptr = 42"] -->|"编译期自动插桩"| INST["计算影子地址: shadow = (ptr >> 3) + Offset"]
     INST --> CHK{"读取 *shadow == 0 ?"}
     CHK -->|"是 (这 8 字节全合法)"| OK["正常写入 *ptr = 42"]
@@ -79,12 +79,12 @@ flowchart LR
 ```mermaid
 flowchart TD
     subgraph APP["应用内存空间 (每 8 字节对齐划分为 1 组)"]
-        direction LR
+        direction TB
         A1["左堆红区 (8B, 不可访问)"] --- A2["malloc(16) 前 8B (合法负载)"] --- A3["malloc(16) 后 8B (合法负载)"] --- A4["右堆红区 (8B, 不可访问)"] --- A5["已释放块前 8B (隔离区 UAF)"] --- A6["已释放块后 8B (隔离区 UAF)"]
     end
 
     subgraph SHD["影子内存账本 (每 1 字节记录对应 8 字节合法性)"]
-        direction LR
+        direction TB
         S1["0xFA (堆红区毒药)"] --- S2["0x00 (8B 全合法)"] --- S3["0x00 (8B 全合法)"] --- S4["0xFA (堆红区毒药)"] --- S5["0xFD (UAF 隔离毒药)"] --- S6["0xFD (UAF 隔离毒药)"]
     end
 
@@ -349,3 +349,84 @@ previously allocated by thread T0 here:
 - [ ] 我记住了日常排查黄金编译参数：`-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all`。
 - [ ] 我理解 ASan 的 1:8 影子内存、红区编码（`0x00` / `0x01~0x07` / `0xFA` / `0xF1,0xF3` / `0xFD`）与 Quarantine 隔离机制。
 - [ ] 我已亲手跑通 3 个独立小实验，看懂了 UBSan 熔断以及 ASan“案发栈 / 释放栈 / 分配栈”三段式报告。
+
+
+<!-- roadmap135:begin -->
+## P052
+
+[返回 CPP-11 · 地址还在，对象还在吗](<../../02_现代C++从零到工业级实战/02_复合类型、借用视图与内存生命周期/CPP-11_四大存储期与vector扩容引用失效.md>)　与主线对照，完成实验后回原课继续。
+
+### 访问冲突与边界检查 · Access Violations
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+访问失效地址可能崩溃，也可能没有即时症状。先保存故障栈、访问地址与读写方向，再回查对象最后一次释放或扩容。不要把 C++ catch 当作恢复机制。
+
+虚拟内存按页保护，错误索引仍可能落在可访问页里。语言层越界已经失去定义。受检查接口在访问之前验证逻辑范围，能稳定复现失败。本例不触发真实非法读写。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["下标等于长度"]
+    N0 --> N1["at先检查"]
+    N1 --> N2["抛out_of_range"]
+    N2 --> N3["原数据保留"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <stdexcept>
+#include <vector>
+
+int main() {
+    // at 在下标越界时抛出异常，示例不执行未定义的下标访问。
+    std::vector<int> v{7};
+    bool blocked = false;
+
+    try {
+        (void)v.at(v.size());
+    } catch (const std::out_of_range &) {
+        blocked = true;
+    }
+
+    // 预期结果　捕获越界异常后原值仍为 7
+    assert(blocked && v[0] == 7);
+}
+```
+
+**预期结果**　捕获越界异常后原值仍为 7。
+
+#### 面试自测
+
+**越界访问一定产生操作系统异常吗？**
+
+> [!answer]- 展开参考回答
+> 虚拟内存按页保护，错误索引仍可能落在可访问页里。结合程序说明时，at 在下标越界时抛出异常，示例不执行未定义的下标访问。
+
+#### 实战练习
+
+测试空数组、最后一项和恰好越界，分别核对返回值与异常类型。
+
+> [!tip]- 验收思路与错误定位
+> 给空容器调用 at(0)，再给非空容器调用 at(size-1) 和 at(size)。先检查空容器，避免在空情况下构造 size-1 的无符号下溢值。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-04_GDB调试器5分钟实战排错手册]]
+- **下一课**：[[ENG-06_Modern_CMake核心Target与属性传播]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
