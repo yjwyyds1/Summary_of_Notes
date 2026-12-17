@@ -83,7 +83,7 @@ flowchart TD
 ### 2.3 Ext4 磁盘布局与 WAL（`data=ordered`）如何防止半截毁盘
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph DISK["磁盘分区物理布局 (Block Group)"]
         SB["Superblock\n魔数与块总数"] --> IB["Inode Bitmap\n1 bit / inode"]
         IB --> DB["Data Bitmap\n1 bit / block"]
@@ -383,3 +383,13 @@ strace -e trace=openat,write,fsync,rename ./exp3_atomic_rename 2>&1 | grep -E "c
 - [ ] 我能讲清 `super_block`、`inode`、`dentry`、`file` 四大对象的职责，以及 `i_nlink == 0 && i_count == 0` 双零释放规则。
 - [ ] 我已分别完成实验 1~3，亲眼验证了硬/软链接的 `inode` 差异、`fsync` vs `fdatasync` 耗时差以及 `strace` 下的四步原子替换链路。
 - [ ] 我记住了崩溃安全替换四步法（同目录 `.tmp` $\rightarrow$ `fsync` $\rightarrow$ `rename` $\rightarrow$ `fsync` 目录）、`write_all` 循环和 `lsof | grep deleted` 排障套路。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS-06_死锁四大条件与锁序破环防线]]
+- **下一课**：[[OS1K-01_RISC-V特权级与QEMU_OpenSBI启动]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

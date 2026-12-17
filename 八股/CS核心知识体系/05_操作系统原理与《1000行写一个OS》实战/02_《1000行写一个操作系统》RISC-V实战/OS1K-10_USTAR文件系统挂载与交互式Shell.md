@@ -546,3 +546,13 @@ tar xOf disk.tar hello.txt
 - [ ] 能口述 USTAR 512B 头部布局、八进制 ASCII 跨平台设计原因以及 `checksum` 置空格无符号累加规则。
 - [ ] 已分步完成 `disk.tar` 制作、`shell.bin.o` 转换、QEMU 交互运行 `hello / readfile / writefile / exit`。
 - [ ] 已在宿主机用 `tar tvf disk.tar` 和 `tar xOf disk.tar hello.txt` 验证了内核写回的数据与校验和完全合法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-09_VirtIO-Blk磁盘驱动与Virtqueue队列]]
+- **下一课**：[[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

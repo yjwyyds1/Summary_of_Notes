@@ -65,7 +65,7 @@ UNIX 设计者给出的正交解法是：**把“生孩子”和“换工作”�
 观察 Shell 执行 `echo ... | wc -w` 时，父进程与两个子进程之间的文件描述符引用关系：
 
 ```mermaid
-flowchart LR
+flowchart TD
     SH["Shell 父进程<br/>pipe(pfd) 创建内核管道"] -->|"fork() #1"| C1["子进程 1 (echo)"]
     SH -->|"fork() #2"| C2["子进程 2 (wc -w)"]
     C1 -->|"dup2(pfd[1], 1)<br/>close(pfd[0], pfd[1])"| E1["execlp(echo)<br/>stdout 写入管道写端"]
@@ -77,7 +77,7 @@ flowchart LR
 很多初学者只关闭子进程里的多余管道端，却忘了关**父进程自己手里**那份 `pfd[1]`。看看内核引用计数会怎样：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph P["父进程 FD 表"]
         PF3["fd 3 (pfd[0])"]
         PF4["fd 4 (pfd[1])"]
@@ -363,3 +363,13 @@ gcc -O2 -Wall exp3_pipe.c -o exp3_pipe
 - [ ] 已分步运行 `exp1_fork.c`、`exp2_zombie.c` 和 `exp3_pipe.c`，亲眼看到 CoW 隔离与 `ps` 里的 `Z+` 僵尸状态。
 - [ ] 已完成“注释父进程 `close(pfd[1])` 制造管道死锁”对照实验，彻底理解内核引用计数归零才发 `EOF`。
 - [ ] 能脱口讲出 `fork + exec` 分离设计的“黄金窗口期”、`_exit()` vs `exit()`、多线程 `fork()` 死锁隐患及 `posix_spawn()` 替代方案。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS-01_受限直接执行用户态与内核态切换]]
+- **下一课**：[[OS-03_CPU调度MLFQ与Linux_CFS红黑树]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

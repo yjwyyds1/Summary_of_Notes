@@ -48,7 +48,7 @@ tags: [OS1K, U-Mode, sret, user.ld, objcopy, RISC-V]
 ### 2.1 用户程序从源码到 U-Mode 运行的全链路
 
 ```mermaid
-flowchart LR
+flowchart TD
     SRC["1. shell.c\n(独立用户源码)"] -->|"clang -Wl,-Tuser.ld\n虚拟基址 0x01000000"| UELF["2. shell.elf\n(带 ELF 头)"]
     UELF -->|"llvm-objcopy -O binary\n--set-section-flags .bss=alloc,contents"| BIN["3. shell.bin\n(含 64KB 栈的纯机器码)"]
     BIN -->|"llvm-objcopy -Ibinary\n-Oelf32-littleriscv"| OBJ["4. shell.bin.o\n(导出 _binary_shell_bin_*)"]
@@ -485,3 +485,13 @@ PANIC: kernel.c:69: unexpected trap scause=0000000f, stval=80200000, sepc=010000
 - [ ] 我已亲手分步执行 `clang` 与两次 `llvm-objcopy` 命令，并用 `llvm-nm` 验证了 `_binary_shell_bin_size` 的绝对符号属性。
 - [ ] 我理解了 `user_entry()` 如何通过设置 `sepc` 与 `sstatus.SPP=0` 借 `sret` 单向降权进入 U-Mode。
 - [ ] 我已在 QEMU 中观察到 `sepc=0100000c` 处越权写 `0x80200000` 被硬件 MMU 拦截为 `scause=0000000f`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-06_PCB控制块switch_context与yield调度]]
+- **下一课**：[[OS1K-08_ecall系统调用分发与sepc加4铁律]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

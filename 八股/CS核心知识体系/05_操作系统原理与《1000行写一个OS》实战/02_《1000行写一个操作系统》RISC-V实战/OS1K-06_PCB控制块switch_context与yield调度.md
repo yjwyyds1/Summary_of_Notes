@@ -77,7 +77,7 @@ tags: [OS1K, PCB, 上下文切换, switch_context, yield, RISC-V]
 ### 2.3 `yield()` 轮转调度全景流程
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Process A 运行中\n主动调用 yield()"] --> SCAN["环形扫描 procs[8]\n寻找下一个 RUNNABLE 且 pid > 0 的进程"]
     SCAN --> CSR["1. 切页表: sfence.vma + csrw satp(B)\n2. 更新内核栈底: csrw sscratch, &B->stack[8192]"]
     CSR --> SW["调用 switch_context(&A->sp, &B->sp)\n压 A 的 ra/s0..s11 -> 换 sp -> 弹 B 的 ra/s0..s11"]
@@ -481,3 +481,13 @@ PANIC: kernel_proc.c:164: all runnable processes exited, back to idle_proc!
 - [ ] 我能不看资料手写出 `switch_context` 的 4 个核心步骤（压 13 寄存器 $\rightarrow$ 存旧 `sp` $\rightarrow$ 载新 `sp` $\rightarrow$ 弹 13 寄存器并 `ret`）。
 - [ ] 我已在 QEMU 中编译运行 `kernel_proc.c`，看到进程 A 与进程 B 交替打印 `BABABABAB` 并安全退出回到 `idle_proc`。
 - [ ] 我能向面试官清晰解释“为什么 `switch_context` 只存 13 个寄存器”以及“如何通过伪造初始栈帧启动新进程”。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-05_物理页分配器与Sv32两级页表映射]]
+- **下一课**：[[OS1K-07_用户态构建user_ld与sret进入U-Mode]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

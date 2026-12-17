@@ -431,3 +431,13 @@ gcc -O2 -Wall -pthread exp3_cond_while.c -o exp3_cond_while && ./exp3_cond_while
 - [ ] 我能画出 Linux `futex` 的两条路径，并讲清为什么必须用 `0 / 1 / 2` 三种状态防止丢失唤醒。
 - [ ] 我已分别运行 `exp1_race_atomic`、`exp2_tas_vs_ttas`（含 `taskset -c 0` 单核验证）与 `exp3_cond_while`，亲眼印证了丢失更新、TTAS 优势与单核自旋灾变。
 - [ ] 我能讲清条件变量用 `while` + 传 `mtx` 的原因、伪共享 `_Alignas(64)` 防线，以及 CAS 的 ABA 问题解法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS-04_按需分页写时复制CoW与页面置换]]
+- **下一课**：[[OS-06_死锁四大条件与锁序破环防线]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

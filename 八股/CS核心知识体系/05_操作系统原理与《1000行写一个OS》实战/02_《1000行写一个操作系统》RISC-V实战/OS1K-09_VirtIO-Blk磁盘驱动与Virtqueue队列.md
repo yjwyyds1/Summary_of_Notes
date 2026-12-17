@@ -626,3 +626,13 @@ strings lorem.txt
 - [ ] 能画出 Virtqueue 三段式内存布局（`descs` + `avail` + 4KB 对齐 `used`），并说清 3 节描述符链的方向标志。
 - [ ] 已分步跑通 `dd` 造盘、交叉编译、QEMU 挂载启动，并在宿主机用 `strings lorem.txt` 验证了扇区修改持久化落盘。
 - [ ] 能清晰区分 MMIO 恒等映射、DMA 物理地址、`volatile` 与 `__sync_synchronize()` 四者的职责边界。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-08_ecall系统调用分发与sepc加4铁律]]
+- **下一课**：[[OS1K-10_USTAR文件系统挂载与交互式Shell]]
+- **进度打勾**：[[00_学习总控台(MOC)#05. 操作系统原理（OSTEP）与《1000 行写一个 OS》（17 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
