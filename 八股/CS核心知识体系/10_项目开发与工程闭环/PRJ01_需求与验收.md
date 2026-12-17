@@ -87,3 +87,13 @@ $LASTEXITCODE
 - [NASA Systems Engineering Handbook，4.2 Technical Requirements Definition](https://www.nasa.gov/reference/4-0-system-design-processes/)：阅读输入、输出、约束的需求表达方式；把本课的一项模糊愿望改成可测条款。
 - [NASA Handbook，5.3 Product Verification 与5.4 Product Validation](https://www.nasa.gov/reference/5-0-product-realization/)：前者检查实现是否符合规格，后者检查结果是否满足使用预期。试解释为何“所有单元测试通过”仍不必然意味着用户能用。
 - [RFC 9110 §9.2.2 Idempotent Methods](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)：比较“重复后的预期效果”与本实验额外提供的结果重放；本 CLI 不是 HTTP 实现。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：起点：项目闭环首课
+- **下一课**：[[PRJ02_模块接口与所有权]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

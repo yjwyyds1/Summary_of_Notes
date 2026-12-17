@@ -129,3 +129,13 @@ CI第一轮先保证“确定源码版本—构建—测试—保存失败诊断
 - [CMake FindThreads](https://cmake.org/cmake/help/latest/module/FindThreads.html)：理解Threads::Threads为什么比硬编码线程选项更合适。
 - [GCC Warning Options](https://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html)：查看Wall、Wextra与Wpedantic的覆盖范围；没有警告不等于没有错误。
 - [GitHub Actions workflow语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)、[checkout官方仓库](https://github.com/actions/checkout)、[托管runner参考](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)：核对示例的矩阵、权限与执行环境含义。未实际运行示例工作流。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ04_测试分层与故障注入]]
+- **下一课**：[[PRJ06_协议超时背压关闭]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

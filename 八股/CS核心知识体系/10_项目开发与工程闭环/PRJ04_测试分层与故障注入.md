@@ -96,3 +96,13 @@ $build = '填入 BUILD_DIR'
 - [CMake TIMEOUT 属性](https://cmake.org/cmake/help/latest/prop_test/TIMEOUT.html)：超时会结束测试进程；0表示不设该超时，不适合本实验并发测试。
 - [CMake execute_process](https://cmake.org/cmake/help/latest/command/execute_process.html)：核对 INPUT_FILE、RESULT_VARIABLE、ERROR_VARIABLE和TIMEOUT；超时结果可能是说明文字，不能总按整数解析。
 - [WG21 C++17 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：查阅 `[thread.condition.condvar]`，确认谓词与虚假唤醒的关系；实验测试必须建立在正确等待逻辑上。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ03_错误配置日志]]
+- **下一课**：[[PRJ05_依赖构建与CI]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->

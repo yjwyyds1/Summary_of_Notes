@@ -11,7 +11,7 @@
 最初入口是 CLI；以后可能是 GUI 或网络适配器。会改变的是怎样得到文本、怎样显示结果，不该跟着变化的是“同 ID 同载荷重放”的业务规则。所以依赖应当向核心聚拢：
 
 ```mermaid
-flowchart LR
+flowchart TD
     U[stdin 命令行] --> C[CLI 适配层]
     C --> P[parse 文本到 Request]
     C --> S[Store apply]
@@ -103,3 +103,13 @@ main 拥有 line
 
 - [C++ Core Guidelines：I.2、I.11、R.1、E.6](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：阅读接口、所有权和 RAII 的规则；用自己的对象寿命图解释一次借用为何安全。
 - [WG21 C++17 工作草案 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：按稳定章节名查阅 `[string.view]`、`[container.requirements.general]`、`[unord.map]`。草案是语言依据，指南是工程建议；不要把不断更新的网页草案新增特性当作 C++17 已有能力。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[PRJ01_需求与验收]]
+- **下一课**：[[PRJ03_错误配置日志]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+<!-- cs-navigation-end -->
