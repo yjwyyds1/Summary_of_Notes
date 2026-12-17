@@ -101,7 +101,7 @@ sequenceDiagram
 ### 2.3 受限解析器的状态与边界
 
 ```mermaid
-flowchart LR
+flowchart TD
     R[请求行] --> H[逐行读头部]
     H -->|空行且 CL 大于 0| B[读满 CL 字节]
     H -->|空行且 CL 为 0 或缺省| C[完成]
@@ -383,3 +383,13 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
 - [Apache mod_reqtimeout](https://httpd.apache.org/docs/2.4/mod/mod_reqtimeout.html)：真实服务器的读超时与最低速率职责。
 - [RFC 8446 §2](https://www.rfc-editor.org/rfc/rfc8446.html#section-2)：区分 (EC)DHE 与 PSK-only，避免对 TLS 1.3 作无条件 PFS 承诺。
 - [RFC 9114 §1](https://www.rfc-editor.org/rfc/rfc9114.html#section-1)：HTTP/3 对 QUIC 的映射与跨流阻塞边界。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-10_滑动窗口超时重传与拥塞控制BBR]]
+- **下一课**：[[CON-01_线程管控jthread与stop_token协作取消]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

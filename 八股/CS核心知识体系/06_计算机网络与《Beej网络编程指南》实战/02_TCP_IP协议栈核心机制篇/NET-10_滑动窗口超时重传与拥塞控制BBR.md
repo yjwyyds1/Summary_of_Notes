@@ -66,10 +66,10 @@ tags:
 在内核 `struct tcp_sock` 中，发送方字节流被 `SND.UNA`（最早未确认字节号）和 `SND.NXT`（下一个待发字节号）两个核心游标切分为 4 个逻辑区域：
 
 ```mermaid
-flowchart LR
+flowchart TD
     R1["R1 (0..99): 已发送且已收到 ACK (可释放)"] --> R2["R2 (100..249): SND.UNA..SND.NXT 已发在途 InFlight (150B)"]
     subgraph Win["当前有效发送窗口 Effective Window = min(cwnd, rwnd) = 300B"]
-        direction LR
+        direction TB
         R2 --> R3["R3 (250..399): 可用窗口 Usable Win，允许立即发送 (150B)"]
     end
     R3 --> R4["R4 (>= 400): 超出窗口右边界，严禁发送"]
@@ -91,7 +91,7 @@ flowchart LR
 在不知道网络这条黑盒管道到底有多宽时，经典算法采用 **AIMD（加性增、乘性减）** 试探策略：
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["1. 慢启动 Slow Start: cwnd 从 10 MSS 起步，每过 1 个 RTT 指数翻倍"] -- "cwnd >= ssthresh (慢启动阈值)" --> B["2. 拥塞避免 Congestion Avoidance: 每过 1 个 RTT 平稳增长 (Reno +1 MSS / CUBIC 三次曲线)"]
     B -- "收到 3 个冗余 ACK (单包轻度丢失)" --> C["3. 快速重传与快速恢复: ssthresh = cwnd * 0.7 (或 0.5)，cwnd 降至 ssthresh，补发丢失包"]
     C -- "收到新数据 ACK" --> B
@@ -425,3 +425,13 @@ net.core.default_qdisc = fq_codel
 - [ ] 能画出发送方滑动窗口 4 区域与 `SND.UNA`/`SND.NXT` 游标关系，并会用 $\text{BDP} = \text{Bandwidth} \times \text{RTT}$ 计算千兆专线所需窗口大小
 - [ ] 已在本地分步编译运行 `net10_tcp_info.cpp`，通过 `TCP_INFO` 亲眼观测到 `cwnd` 从初始值 `10` 慢启动爬升以及 `rto >= 200ms` 的内核实据
 - [ ] 能清晰阐述 CUBIC（基于丢包，易致 Bufferbloat 与弱网降速）与 Google BBR（基于 `BtlBw` $\times$ `RTprop` 模型匀速巡航）的根本差异，以及 Nagle + Delayed ACK 40ms 毛刺的根治方案
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
+- **下一课**：[[NET-11_DNS解析HTTP报文状态机与TLS握手]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

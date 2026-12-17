@@ -74,18 +74,18 @@ flowchart TD
 很多教材只背诵“TCP 可靠、UDP 不可靠”，却没讲清写代码时最关键的**缓冲区与边界语义差异**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph TCP["SOCK_STREAM (TCP 无边界字节流：像自来水管)"]
-        direction LR
+        direction TB
         T_SEND["发送端连续调 2 次:\nsend('AAA', 3) + send('BBB', 3)"] --> T_BUF["接收端内核缓冲区:\n['A','A','A','B','B','B'] 融为一体"]
         T_BUF --> T_RECV["接收端 recv(buf, 10):\n可能一次读出 6B 'AAABBB'\n也可能只读出 2B 'AA' (需循环读)"]
     end
 ```
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph UDP["SOCK_DGRAM (UDP 保留边界数据报：像独立快递包裹)"]
-        direction LR
+        direction TB
         U_SEND["发送端连续调 2 次:\nsendto('AAA', 3) + sendto('BBB', 3)"] --> U_BUF["接收端内核队列:\n[包裹1: 'AAA'] -> [包裹2: 'BBB']"]
         U_BUF --> U_RECV["接收端 recvfrom(buf, 10):\n第 1 次必定只读出 3B 'AAA'\n若只传 recvfrom(buf, 2)，则剩下 1B 'A' 被永久丢弃！"]
     end
@@ -366,3 +366,13 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_ip_convert.cpp -o exp2_ip_convert && ./exp
 - [ ] 能用自己的话讲清 `SOCK_STREAM`（无边界字节流）与 `SOCK_DGRAM`（保留边界数据报、读缓冲过小会截断丢弃）的核心区别。
 - [ ] 已独立编译运行 `exp1_byte_order.cpp` 与 `exp2_ip_convert.cpp`，亲眼验证了 `8080 -> 36895` 与 `10.0.0.1 -> 1.0.0.10` 的字节序反转现象。
 - [ ] 彻底掌握 `htons/htonl/ntohs/ntohl` 与 `inet_pton/inet_ntop` 的配合边界，牢记 `inet_pton` 返回 `1` 为成功且输出不可再套 `htonl`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[OS1K-10_USTAR文件系统挂载与交互式Shell]]
+- **下一课**：[[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

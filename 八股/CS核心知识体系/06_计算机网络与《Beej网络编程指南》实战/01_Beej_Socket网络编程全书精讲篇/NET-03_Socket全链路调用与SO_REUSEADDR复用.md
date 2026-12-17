@@ -95,7 +95,7 @@ sequenceDiagram
 #### 第 4 步：`listen(lfd, backlog)` —— 启动内核半连接与全连接双队列
 
 ```mermaid
-flowchart LR
+flowchart TD
     SYN["网卡收到客户端 SYN"] --> SQ["半连接队列 (SYN Queue)\n状态: SYN_RECV\n上限受 tcp_max_syn_backlog 控制"]
     SQ -->|"收到客户端第 3 次 ACK"| AQ["全连接队列 (Accept Queue)\n状态: ESTABLISHED\n上限: min(backlog, somaxconn)"]
     AQ -->|"应用层调用 accept(lfd)"| FD["分配全新已连接描述符 cfd\n交给业务线程读写"]
@@ -482,3 +482,13 @@ close(cfd);     // 父进程必须立刻关掉自己的 cfd，把内核文件引
 - [ ] 能脱稿画出 `socket → setsockopt → bind → listen → accept` 全链路，并讲清 `lfd` 与 `cfd`、半连接队列与全连接队列的职责边界。
 - [ ] 已在本地按步骤 1~6 编译运行 `net03_server.cpp`，并用 `ss -lnt sport = :8080` 亲眼核对了 `Recv-Q` 与 `Send-Q` 的数值。
 - [ ] 完成 3.3 节的两个小改动实验，亲手验证了 `backlog` 对 `Send-Q` 的影响并复现了去掉 `SO_REUSEADDR` 后的 `Address already in use` 报错。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]
+- **下一课**：[[NET-04_TCP可靠收发与UDP_talker_listener实战]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -404,3 +404,13 @@ Recv-Q  Send-Q   Local Address:Port     Peer Address:Port
 - [ ] 能画出三次握手与四次挥手完整状态变迁图，并讲清为什么握手要 3 次、为什么 `TIME_WAIT` 要等 `2 * MSL`（60 秒）
 - [ ] 已在本地分步编译运行 `net09_fin_vs_rst.cpp`，并用 `ss -tan state time-wait` 亲眼验证 `FIN` 与 `RST` 在内核中的状态差异
 - [ ] 牢记“大量 `CLOSE_WAIT` 查本端代码漏关 fd（用 RAII 根治）、大量 `TIME_WAIT` 查高频短连接（用连接池 + `tcp_tw_reuse`）”的排障铁律
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-08_Linux_epoll_LT与ET及Reactor架构]]
+- **下一课**：[[NET-10_滑动窗口超时重传与拥塞控制BBR]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
