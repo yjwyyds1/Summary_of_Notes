@@ -93,7 +93,7 @@ flowchart TD
 2. **为什么有向图用 DFS 判环时，单个 `bool visited[]` 会把无环菱形图冤枉成有环？**
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Diamond["无环菱形有向图 (DAG)"]
         A["节点 0"] --> B["节点 1"] --> D["汇点 3"]
         A --> C["节点 2"] --> D
@@ -133,7 +133,7 @@ flowchart LR
 3. **为什么哪怕只有一条负权边，Dijkstra 也会算错？**
 
 ```mermaid
-flowchart LR
+flowchart TD
     N0["起点 0"] -->|"w = 2 (第1步先被弹出并永久锁死 dist[1]=2)"| N1["终点 1"]
     N0 -->|"w = 5"| N2["中转点 2"]
     N2 -->|"w = -10 (实际绕道 0->2->1 总长 = 5 + (-10) = -5 !)"| N1
@@ -502,3 +502,13 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_dijkstra_kruskal.cpp -o exp2_dijkstra_krus
 - [ ] 我能徒手写出 Kahn 拓扑排序（含 `order.size() == n` 判环）与有向图 DFS 三色标记判环，并能画出菱形 DAG 解释为什么单个 `bool visited` 会误判。
 - [ ] 我已独立编译运行 `exp1_topo_cycle.cpp` 与 `exp2_dijkstra_kruskal.cpp`，理解 Dijkstra 懒删除 `if (d > dist[u]) continue;` 的必要性。
 - [ ] 我能画出 3 节点负权边反例说明 Dijkstra 为何失效，并掌握 Kruskal 最小生成树（边排序 + 并查集 + `n <= 1` 边界特判）。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-08_并查集Trie字典树与KMP字符串哈希]]
+- **下一课**：[[ALGO-10_回溯剪枝与动态规划DP五步法]]
+- **进度打勾**：[[00_学习总控台(MOC)#08. 数据结构与算法（10 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
