@@ -69,7 +69,7 @@ tags:
 - **删除标记（`deleted_flag`）**：执行 `DELETE` 时并不会立刻抹掉物理字节，而是原地生成一个把 `deleted_flag` 标为 `1` 的新版本，否则老事务顺着版本链就没法回溯删除前的旧值了。
 
 ```mermaid
-flowchart LR
+flowchart TD
     HEAD["聚簇索引页最新行: balance=500, trx_id=103"] -->|"DB_ROLL_PTR"| U1["Undo 版本 1: balance=800, trx_id=101"]
     U1 -->|"roll_ptr"| U2["Undo 版本 2: balance=1000, trx_id=90, roll_ptr=NULL"]
 ```
@@ -427,3 +427,13 @@ BEGIN; SELECT * FROM users WHERE phone = '13800138000' FOR UPDATE;
 - [ ] 我能默写出 ReadView 4 个核心字段与 4 步可见性判定顺序，并手工推演任意并发事务时序下的读取版本。
 - [ ] 我已独立编译运行 `db05_mvcc.cpp`，验证了防脏读、RC 与 RR 快照分叉、自写自见及 Write Skew 写偏斜复现。
 - [ ] 我能清晰区分“快照读”与“当前读”，并掌握防止库存超卖、长事务 Undo 膨胀与无索引锁表的正确写法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[DB-04_LSM-Tree_MemTable_SSTable与布隆过滤器]]
+- **下一课**：[[DB-06_两阶段锁2PL死锁检测与WAL_ARIES恢复]]
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

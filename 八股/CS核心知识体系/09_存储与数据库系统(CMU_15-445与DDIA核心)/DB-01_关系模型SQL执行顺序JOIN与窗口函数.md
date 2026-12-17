@@ -58,7 +58,7 @@ tags:
 人类写 SQL 总是以 `SELECT` 开头，但数据库查询引擎在逻辑上维护的是一条**虚拟表（Virtual Table）加工流水线**——每一步接收上一步产出的虚拟表，加工后交给下一步：
 
 ```mermaid
-flowchart LR
+flowchart TD
     S1["1. FROM / ON / JOIN (连表与补 NULL)"] --> S2["2. WHERE (逐行过滤)"]
     S2 --> S3["3. GROUP BY (按组折叠)"]
     S3 --> S4["4. HAVING (按组过滤)"]
@@ -91,7 +91,7 @@ SQL 只声明了 `R JOIN S ON R.id = S.id`，但磁盘上的表以固定大小�
    - **追问：如果两张表各有 100 GB，连小表也塞不进 4 GB 内存怎么办？** 答案是 **Grace Hash Join** 两阶段分治：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph P1["阶段 1: Partition 哈希同构分区 (使用哈希函数 h1)"]
         R["外表 R (M 页)"] -->|"h1(key) mod K"| RP["磁盘桶 R0, R1 .. Rk-1"]
         S["内表 S (N 页)"] -->|"h1(key) mod K"| SP["磁盘桶 S0, S1 .. Sk-1"]
@@ -407,3 +407,13 @@ WHERE NOT EXISTS (
 - [ ] 我能完整默写 SQL 9 步逻辑求值顺序，并讲清为什么 `LEFT JOIN` 右表条件放 `WHERE` 会退化、为什么 `NOT IN` 怕 `NULL`。
 - [ ] 我能推导出 Grace Hash Join 两阶段为什么需要两个独立哈希函数 $h_1, h_2$，并算出 $3(M + N)$ 页顺序 I/O 代价。
 - [ ] 我已编译运行 `exp1_hash_join` 与 `exp2_window_frame` 两个实验，亲眼验证了谓词下推与 `ROWS` vs `RANGE` 窗口帧的运行差异。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ALGO-10_回溯剪枝与动态规划DP五步法]]
+- **下一课**：[[DB-02_磁盘Slotted-Page与Buffer_Pool_LRU-K]]
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

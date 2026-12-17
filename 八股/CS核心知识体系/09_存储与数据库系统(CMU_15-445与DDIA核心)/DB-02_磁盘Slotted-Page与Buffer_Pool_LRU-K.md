@@ -64,17 +64,17 @@ tags:
 以一张 8KB（`0x2000` 字节）的数据页为例，内部划分为三个区域：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Page["8KB Slotted-Page 物理字节布局 (0x0000 ~ 0x2000)"]
-        direction LR
+        direction TB
         HDR["Page Header (LSN, slot_count, free_end)"]
         subgraph Slots["Slot Array (向高地址增长 ->)"]
-            direction LR
+            direction TB
             S0["Slot 0 (off, len)"] --> S1["Slot 1 (off, len)"] --> S2["Slot 2 (off, len)"]
         end
         FREE["Free Space (连续空闲区: lower ~ upper)"]
         subgraph Tuples["Tuple Data (<- 向低地址增长)"]
-            direction LR
+            direction TB
             T2["Tuple 2"] --- T1["Tuple 1"] --- T0["Tuple 0"]
         end
         HDR --> S0
@@ -523,3 +523,13 @@ Page* BufferPoolManager::FetchPage(page_id_t pid) {
 - [ ] 我能手绘 Slotted-Page 的双端增长物理布局，并说清页内碎片紧缩（Compaction）为何不会让外部索引指针 `RID` 失效。
 - [ ] 我已分步编译并运行 `db02_storage.cpp`，验证了 256B 页的剩余空间计算以及 LRU-2 在扫描冷页冲击下对热页的保护。
 - [ ] 我能从 WAL 刷盘顺序、缺页中断阻塞、TLB Shootdown 三个维度解释为何工业级数据库自建 Buffer Pool 而不依赖 OS `mmap`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[DB-01_关系模型SQL执行顺序JOIN与窗口函数]]
+- **下一课**：[[DB-03_B+树分裂合并聚簇索引与最左前缀]]
+- **进度打勾**：[[00_学习总控台(MOC)#09. 存储与数据库系统（6 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
