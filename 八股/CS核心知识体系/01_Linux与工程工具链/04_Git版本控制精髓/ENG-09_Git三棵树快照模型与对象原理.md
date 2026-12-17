@@ -58,7 +58,7 @@ tags:
 很多初学者觉得“多一个 `git add` 好麻烦”，其实**暂存区（Index）是实现干净“原子提交”的核心机制**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     WD["1. 工作区 (Working Directory)"] -->|"git add 文件"| IDX["2. 暂存区 (Index 购物车)"]
     IDX -->|"git commit"| REPO["3. 仓库历史 (HEAD 不可变快照)"]
     REPO -->|"git restore --staged 文件"| IDX
@@ -418,3 +418,13 @@ git commit -m "fix(engine): handle empty input safely"
 - [ ] 我能徒手画出 `HEAD -> branch -> commit -> tree -> blob` 的引用链，并解释为什么两个同名或不同名但内容一致的文件只占一份 `blob` 存储。
 - [ ] 我已按步骤完成三棵树实验，亲眼验证了 `MM` 状态码含义及 `git commit` 只打包暂存区版本的机制。
 - [ ] 我已掌握 `git rm --cached` 解除误跟踪、用 `git add -p` 与 `git diff --staged` 把关提交的工程习惯。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-08_GoogleTest单元测试与CTest回归锁死]]
+- **下一课**：[[ENG-10_分支指针流转merge与rebase黄金法则]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

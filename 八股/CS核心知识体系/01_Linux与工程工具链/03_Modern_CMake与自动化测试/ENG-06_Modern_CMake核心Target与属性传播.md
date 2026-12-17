@@ -55,7 +55,7 @@ tags:
 假设我们有三个 Target：`core`（基础库）被 `net`（网络库）链接，`net` 又被 `app`（主程序）链接，它们之间的属性传递路径如下：
 
 ```mermaid
-flowchart LR
+flowchart TD
     CORE["Target: core (静态库) / PRIVATE: src/internal / PUBLIC: include + cxx_std_17"]
     NET["Target: net (静态库) / PRIVATE: zlib / PUBLIC: core"]
     APP["Target: app (可执行文件) / PRIVATE: net"]
@@ -326,3 +326,312 @@ cmake --build build
 - [ ] 我能不查手册写出包含 `add_library`、`target_include_directories`、`target_compile_features`、`target_link_libraries` 的 Modern CMake 脚本。
 - [ ] 我彻底掌握了 `PRIVATE` / `PUBLIC` / `INTERFACE` 的双槽机制与判断法则（看依赖是否暴露在对外头文件里）。
 - [ ] 我已养成 Out-of-Source 构建（`cmake -S . -B build`）、`--verbose` 检查参数以及导出 `compile_commands.json` 的习惯。
+
+
+<!-- roadmap135:begin -->
+## P106
+
+[返回 CPP-26 · 用 unique_ptr 表达唯一释放责任](<../../02_现代C++从零到工业级实战/04_智能指针与现代内存模型/CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)　与主线对照，完成实验后回原课继续。
+
+### 构建依赖图 · Build Systems
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+构建系统根据目标依赖决定重建范围。改一个私有 cpp 与一个公开头，分别记录重编译清单，核对增量构建与全新构建的结果。
+
+构建工具只能沿已知依赖边判断失效。缺失头依赖会保留旧对象。编译器生成依赖文件可覆盖传递包含，生成头还需明确先后关系。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["源与头"]
+    N0 --> N1["编译目标"]
+    N1 --> N2["链接应用"]
+    N2 --> N3["增量检查"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+
+// 构建工具只能沿已知依赖边判断失效。
+constexpr int factor = 4;
+int price(int x) {
+    return x * factor;
+}
+
+int main() {
+    // 把可变配置与计算分开，后续可只改变配置头观察依赖失效。
+    int value = price(5);
+
+    // 预期结果　系数 4，计算结果 20
+    assert(value == 20);
+}
+```
+
+**预期结果**　系数 4，计算结果 20。
+
+#### 配套操作
+
+```sh
+g++ -MMD -MP -c demo.cpp -o demo.o
+g++ demo.o -o app
+```
+
+#### 面试自测
+
+**为什么改了头文件却没触发重编译？**
+
+> [!answer]- 展开参考回答
+> 构建工具只能沿已知依赖边判断失效。结合程序说明时，把可变配置与计算分开，后续可只改变配置头观察依赖失效。
+
+#### 实战练习
+
+把 factor 移到配置头，先改为 5，再改回 4。两次构建都应重新编译依赖目标。
+
+> [!tip]- 验收思路与错误定位
+> 先看生成的 demo.d 是否列出配置头，再改头并构建。如果依赖文件没有被构建规则包含，生成文件本身不会自动触发重编译。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P107
+
+[返回 CPP-26 · 用 unique_ptr 表达唯一释放责任](<../../02_现代C++从零到工业级实战/04_智能指针与现代内存模型/CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)　与主线对照，完成实验后回原课继续。
+
+### CMake目标传播 · CMAKE
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+用 add_library 建库，target_link_libraries 声明消费者。头中出现的依赖通常需要传播，实现专用依赖可设 PRIVATE。用独立消费目标检验。
+
+配置阶段记录使用要求，生成阶段汇总依赖图生成编译参数。公共头使用某项特性时，消费者也需要相应模式。只给库本身开启特性可能让下游编译失败。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["配置目标"]
+    N0 --> N1["传播语言特性"]
+    N1 --> N2["生成规则"]
+    N2 --> N3["CTest执行"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <span>
+
+// 配置阶段记录使用要求，生成阶段汇总依赖图生成编译参数。
+int head(std::span<const int> a) {
+    return a.empty() ? -1 : a.front();
+}
+
+int main() {
+    // 空范围返回负值，正常范围先检查再取首项，两个分支均需测试。
+    int a[]{6, 7};
+
+    // 预期结果　普通输入为 6，空输入为负一
+    assert(head(a) == 6 && head({}) == -1);
+}
+```
+
+**预期结果**　普通输入为 6，空输入为负一。
+
+#### 配套操作
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(Head LANGUAGES CXX)
+add_executable(head demo.cpp)
+target_compile_features(head PRIVATE cxx_std_20)
+enable_testing()
+add_test(NAME head_boundary COMMAND head)
+```
+
+#### 面试自测
+
+**PUBLIC 和 PRIVATE 的差异在哪个阶段体现？**
+
+> [!answer]- 展开参考回答
+> 配置阶段记录使用要求，生成阶段汇总依赖图生成编译参数。结合程序说明时，空范围返回负值，正常范围先检查再取首项，两个分支均需测试。
+
+#### 实战练习
+
+将 span 接口移到公共头，让消费者在默认 C++17 模式开始，比较 PUBLIC 和 PRIVATE 的构建结果。
+
+> [!tip]- 验收思路与错误定位
+> 运行 ctest -N 应发现 head_boundary 一项，再执行测试。故意把空范围的返回值改为 0，Debug 下断言应失败，恢复后再次运行确认能够检出回归。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P108
+
+[返回 CPP-26 · 用 unique_ptr 表达唯一释放责任](<../../02_现代C++从零到工业级实战/04_智能指针与现代内存模型/CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)　与主线对照，完成实验后回原课继续。
+
+### Makefile增量规则 · Makefile
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+写 app: main.o parse.o，下一行以真正的 Tab 开头执行 g++ $^ -o $@。用 -MMD -MP 生成头依赖并包含 .d 文件，修改头后验证两个目标重建。
+
+规则语法区分目标、前置条件和配方。默认前缀为制表符。自动变量 $@ 代表当前目标，$&lt; 是首个前置条件，$^ 汇集去重后的普通前置条件。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["Make读取目标"]
+    N0 --> N1["比较时间戳"]
+    N1 --> N2["编译过期对象"]
+    N2 --> N3["链接程序"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+
+// 规则语法区分目标、前置条件和配方。
+int double_it(int n) {
+    return 2 * n;
+}
+
+int main() {
+    // 短小程序让编译与链接两条命令容易在 Make 日志中识别。
+    int n = double_it(3);
+
+    // 预期结果　可执行文件验证 3 的两倍为 6
+    assert(n == 6);
+}
+```
+
+**预期结果**　可执行文件验证 3 的两倍为 6。
+
+#### 配套操作
+
+```makefile
+CXX := g++
+app.exe: demo.o
+	$(CXX) $^ -o $@
+demo.o: demo.cpp
+	$(CXX) -std=c++20 -MMD -MP -c $< -o $@
+-include demo.d
+```
+
+#### 面试自测
+
+**Make 的配方为什么需要 Tab？**
+
+> [!answer]- 展开参考回答
+> 规则语法区分目标、前置条件和配方。结合程序说明时，短小程序让编译与链接两条命令容易在 Make 日志中识别。
+
+#### 实战练习
+
+首次执行 make 后再运行一次，应无重编译。修改源后使用 make -n 预测执行步骤。
+
+> [!tip]- 验收思路与错误定位
+> 若 Make 报 missing separator，打开显示空白字符检查配方首字节。若修改了头却始终无动作，核对 .d 的文件路径、规则的目标名和时间戳。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+## P109
+
+[返回 CPP-26 · 用 unique_ptr 表达唯一释放责任](<../../02_现代C++从零到工业级实战/04_智能指针与现代内存模型/CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)　与主线对照，完成实验后回原课继续。
+
+### Ninja重建判断 · Ninja
+
+[全部实验](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+cmake -S . -B out -G Ninja 生成规则，ninja -C out -v 查看命令。再次构建预期无工作，修改头后用 -d explain 观察重建原因。
+
+Ninja 的构建日志记录规则执行信息，命令行变化可使已有输出失效。CMake 生成参数后交给 Ninja 调度，手改生成文件可能在下一次配置时被覆盖。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["Ninja加载图"]
+    N0 --> N1["检测命令变化"]
+    N1 --> N2["执行编译边"]
+    N2 --> N3["记录日志"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+
+// Ninja 的构建日志记录规则执行信息，命令行变化可使已有输出失效。
+int triple(int n) {
+    return 3 * n;
+}
+
+int main() {
+    // 使用可预测的常量结果，切换构建配置后仍应得到相同的乘积。
+    int n = triple(3);
+
+    // 预期结果　三倍计算得到 9
+    assert(n == 9);
+}
+```
+
+**预期结果**　三倍计算得到 9。
+
+#### 配套操作
+
+```text
+# 保存为 build.ninja，命令在同一目录执行 ninja -v 与 ninja -d explain
+rule cxx
+  command = g++ -std=c++20 -MMD -MF $out.d $in -o $out
+  depfile = $out.d
+  deps = gcc
+build app.exe: cxx demo.cpp
+default app.exe
+```
+
+#### 面试自测
+
+**只改编译参数为何也可能重编译？**
+
+> [!answer]- 展开参考回答
+> Ninja 的构建日志记录规则执行信息，命令行变化可使已有输出失效。结合程序说明时，使用可预测的常量结果，切换构建配置后仍应得到相同的乘积。
+
+#### 实战练习
+
+用 -d explain 观察第二次空构建，再切换构建类型并比较实际命令。
+
+> [!tip]- 验收思路与错误定位
+> 不要混用手写 build.ninja 和 CMake 输出目录。手写规则可把 -O0 改为 -O2 直接对比命令变化；生成式项目应修改生成参数再重新配置。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-05_ASan与UBSan内存越界溢出秒抓实战]]
+- **下一课**：[[ENG-07_CMake多目录工程与FetchContent管理]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

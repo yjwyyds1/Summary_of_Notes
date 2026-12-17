@@ -56,7 +56,7 @@ Modern CMake 的解法就像**“模块化乐高 + 自动配货清单”**：每
 在工业级 C++ 仓库中，通常会把“可复用库代码”、“可执行程序入口”和“测试代码”拆开存放：
 
 ```mermaid
-flowchart LR
+flowchart TD
     ROOT["my_project/ (工程根目录)"] --> TOP_CMAKE["CMakeLists.txt (顶层总控: 最低版本 / project() / FetchContent / add_subdirectory)"]
     ROOT --> DIR_CMAKE["cmake/Dependencies.cmake (可选: 集中声明第三方依赖或编译器门禁)"]
     ROOT --> DIR_LIBS["libs/engine/ (内部模块库: 对外 include/ 与内部 src/ 严格隔离)"]
@@ -403,3 +403,13 @@ FetchContent_MakeAvailable(googletest)
 - [ ] 我掌握了工业级 `libs/` + `apps/` + `tests/` 多目录分层与 `add_subdirectory()` 的单向依赖编排原则。
 - [ ] 我已习惯为内部库定义 `proj::mod` 命名空间 `ALIAS`，并用 `CMAKE_CURRENT_SOURCE_DIR` 彻底替代 `CMAKE_SOURCE_DIR`。
 - [ ] 我能熟练写出 `FetchContent_Declare` + `FetchContent_MakeAvailable`，通过锁死 `GIT_TAG` 实现可复现构建，并掌握了断网环境的命令行覆写方法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[ENG-06_Modern_CMake核心Target与属性传播]]
+- **下一课**：[[ENG-08_GoogleTest单元测试与CTest回归锁死]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

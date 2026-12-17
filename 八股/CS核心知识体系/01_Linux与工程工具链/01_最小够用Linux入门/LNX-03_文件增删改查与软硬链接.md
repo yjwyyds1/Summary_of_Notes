@@ -63,7 +63,7 @@ Linux 把一个文件拆成了三张独立的数据结构（详见 [[OS-07_VFS_i
 ### 2.1 硬链接 vs 软链接的内核指向关系
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph DIR["1. 目录项表 (Directory)"]
         D1["origin.txt"]
         D2["hard.txt (硬链接)"]
@@ -112,7 +112,7 @@ flowchart LR
 ### 2.3 删除文件的双重铁律：为什么 `rm` 了大日志，磁盘还是满的？
 
 ```mermaid
-flowchart LR
+flowchart TD
     DIR["磁盘目录项: huge.log -> #1042"] -->|"1. rm 仅删映射 (i_nlink: 1 -> 0)"| INO["Inode #1042 (i_nlink=0, i_count=1)"]
     PROC["内存进程 nginx: fd[3] 仍打开文件"] -->|"2. 进程未 close(fd), i_count 仍为 1"| INO
     INO -->|"3. 只要 i_count > 0, 数据块绝不释放"| BLOCK["50GB 物理数据块 (已删未释放)"]
@@ -412,3 +412,13 @@ df -i . && cd ~ && rm -rf /tmp/lnx03_lab
 - [ ] 我能用“目录项 → inode → 数据块”三层模型解释硬链接与软链接的区别，并已跑通 9 步验证实验。
 - [ ] 我已掌握 `df -i` 排查 inode 耗尽，以及用 `lsof +L1` 配合 `truncate -s 0` 处理线上被占用大日志的方法。
 - [ ] 我已牢记 `rm -rf "${VAR:?}"` 判空护栏、删软链用 `unlink`（不带末尾 `/`）与 `ln -sr` 跨目录建链。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-02_文件系统目录树与路径导航]]
+- **下一课**：[[LNX-04_文本查看与Nano_Vim编辑器生存]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

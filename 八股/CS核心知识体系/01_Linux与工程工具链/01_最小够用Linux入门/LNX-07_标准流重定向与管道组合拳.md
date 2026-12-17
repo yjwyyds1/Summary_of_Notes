@@ -63,7 +63,7 @@ Linux 的解法极其优雅：每个进程启动时，内核默认给它插好 *
 当你执行 `cmd1 | cmd2` 时，内核并不是等 `cmd1` 全部跑完才启动 `cmd2`，而是**同时启动两个进程**，并在内核内存里开辟一块默认 **64KB 的环形缓冲区（Pipe Buffer）** 把它们接在一起：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph P1["进程 1 (cmd1)"]
         P1_FD0["FD 0 (stdin)"]
         P1_FD1["FD 1 (stdout)"]
@@ -100,7 +100,7 @@ flowchart LR
 文件描述符本质上是进程描述符表里的指针槽位。Bash 解析命令行重定向时，**在启动目标程序之前，严格从左到右按顺序修改指针**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph RIGHT["正确顺序: cmd > out.log 2>&1"]
         R1["Step 1: FD 1 指向 out.log"] --> R2["Step 2: FD 2 复制 FD 1 当前指向 -> 也指 out.log"]
     end
@@ -384,3 +384,13 @@ mysqldump -u root mydb | gzip > db.sql.gz.tmp && mv db.sql.gz.tmp db.sql.gz
 - [ ] 我能不查笔记写出正确的 `> app.log 2>&1` 和 `>/dev/null 2>&1`，并画出 `2>&1 > app.log` 写反时的指针流向。
 - [ ] 我已按步骤在 `~/cs-lab/lnx-07` 亲手跑通全部 4 个实验，观察过带空格文件名被撕裂及 `pipefail` 拦截上游失败的现象。
 - [ ] 我能用 `find -print0 | xargs -0` 安全批量操作文件，并讲清为什么 `uniq` 前面必须接 `sort`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-06_用户权限sudo与rwx八进制模型]]
+- **下一课**：[[LNX-08_文本三剑客grep_find_sed_awk实战]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

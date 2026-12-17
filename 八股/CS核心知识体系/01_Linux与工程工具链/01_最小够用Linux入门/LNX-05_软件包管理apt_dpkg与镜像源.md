@@ -90,7 +90,7 @@ flowchart TD
 `.deb` 并不是什么神秘格式，它本质上就是一个标准的 Unix `ar` 归档文件，内部永远固定只有 3 样东西：
 
 ```mermaid
-flowchart LR
+flowchart TD
     DEB["example_1.0_amd64.deb"] --> F1["1. debian-binary (格式版本号 2.0)"]
     DEB --> F2["2. control.tar.xz (元数据: 包名/Depends依赖/安装脚本)"]
     DEB --> F3["3. data.tar.xz (真实文件树: ./usr/bin/... 解压至 /)"]
@@ -396,3 +396,13 @@ curl -fsSL https://example.com/key.gpg | sudo gpg --dearmor -o /etc/apt/keyrings
 - [ ] 我能用自己的话讲清 `apt`、`dpkg` 与 `.deb` 包内部结构的关系，并分清 `update` vs `upgrade`、`remove` vs `purge`。
 - [ ] 我已按步骤在 `~/cs-lab/lnx-05` 亲自跑通全部 6 个实操步骤，看懂了 `apt-cache policy` 与 `dpkg-deb -I/-c` 的关键输出字段。
 - [ ] 我记住了本地 `.deb` 必须用 `sudo apt install ./xxx.deb` 安装，以及遇到缺 `.h` 头文件时用 `-dev` 包和 `apt-file search` 排查。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-04_文本查看与Nano_Vim编辑器生存]]
+- **下一课**：[[LNX-06_用户权限sudo与rwx八进制模型]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -398,3 +398,13 @@ pkill -f "http.server 18080"
 - [ ] 我已用 `ssh-keygen -t ed25519` 生成过密钥并理解私钥 `600`、公钥 `644`、`~/.ssh` `700` 的安全权限铁律。
 - [ ] 我已在 `~/cs-lab/lnx-10` 分步跑通实验 2，看懂了 `ip -br a`、`getent hosts`、`ss -tlnp` 与 `curl -w` 耗时字段。
 - [ ] 我能用网络排错四层漏斗法，通过 `nc -zv` 秒分 `Connection refused`（监听问题）与 `Connection timed out`（防火墙问题）。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LNX-09_进程管理后台任务与systemd_tmux]]
+- **下一课**：[[ENG-01_编译链接四阶段与nm_objdump符号透视]]
+- **进度打勾**：[[00_学习总控台(MOC)#01. Linux 与工程工具链（21 课，按需穿插）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
