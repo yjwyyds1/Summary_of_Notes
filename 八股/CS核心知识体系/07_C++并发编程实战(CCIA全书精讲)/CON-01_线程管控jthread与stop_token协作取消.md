@@ -79,7 +79,7 @@ flowchart TD
 C++20 将“协作取消机制”设计成独立的三个轻量类，哪怕你不搭配 `jthread` 也可以单独用来管理协程、线程池或异步 I/O：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Main["控制端 (如主线程 / jthread 内部)"]
         SS["std::stop_source (拥有发起取消的写权限)"]
     end
@@ -388,3 +388,13 @@ g++ -std=c++20 -O2 -Wall -Wextra -pthread exp2_interrupt_wait.cpp -o exp2 && ./e
 - [ ] 能脱口而出 `~thread()` 调用 `std::terminate()` 的两难背景，以及 `~jthread()` 先 `request_stop()` 后 `join()` 的严格顺序
 - [ ] 已在 `~/cs-lab/con-01` 分别独立编译并运行 `exp1_basic_jthread.cpp` 与 `exp2_interrupt_wait.cpp`，验证了引用传递与休眠唤醒
 - [ ] 牢记工程三条保命铁律：传引用必包 `std::ref()`、类内 `std::jthread` 成员永远声明在最后一行、绝不在持有回调所需互斥锁时触发 `request_stop()`
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-11_DNS解析HTTP报文状态机与TLS握手]]
+- **下一课**：[[CON-02_互斥锁lock_guard_unique_lock与scoped_lock防死锁]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

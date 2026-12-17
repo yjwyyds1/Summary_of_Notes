@@ -391,3 +391,95 @@ bool wait_pop_timeout_good(T& out, std::chrono::milliseconds timeout) {
 - [ ] 能默画出 2.3 节的 Lost Wakeup 四步时序表，向面试官讲透为什么哪怕条件变量标志是 `atomic<bool>` 也必须加 `mutex` 修改
 - [ ] 能不看笔记手写出包含 `push`（锁外 `notify_one`）、`wait_and_pop`（带谓词 + 先排干存量）与 `close`（持锁置位 + `notify_all`）的 `BlockingQueue<T>`
 - [ ] 已在本地 `~/cs-lab/con-04` 编译跑通 `con04_cv_queue.cpp`，并亲手验证过把 `notify_all()` 改为 `notify_one()` 时的卡死现象
+
+
+<!-- roadmap135:begin -->
+## P069
+
+[返回 CPP-15 · 用对象守住每条退出路径](<../02_现代C++从零到工业级实战/03_RAII、面向对象与多态底层机制/CPP-15_RAII资源获取即初始化与异常栈展开.md>)　与主线对照，完成实验后回原课继续。
+
+### 条件变量交接 · Multithreading
+
+[全部实验](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+队列消费者在锁内等待关闭或非空。醒来先检查队列，关闭且为空才退出。用容量一、生产者阻塞时关闭和消费者空等时关闭三组案例验收。
+
+通知本身不会排队保存，受同一互斥量保护的谓词保存逻辑状态。带谓词的 wait 先检查再等待，醒来后重新检查，应对先发布和虚假唤醒。这里仅演示一次交接。
+
+#### 执行图解
+
+```mermaid
+flowchart TD
+    N0["等待者检查谓词"]
+    N0 --> N1["生产者加锁更新"]
+    N1 --> N2["通知"]
+    N2 --> N3["重新持锁检查"]
+    N3 --> N4["读取"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+int main() {
+    // 谓词和 ready 的写入都受同一把锁保护，主线程在 join 后才读取结果。
+    std::mutex m;
+    std::condition_variable cv;
+    bool ready = false;
+    int result = 0;
+
+    std::thread t([&] {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return ready; });
+        result = 7;
+    });
+
+    {
+        std::lock_guard<std::mutex> lock(m);
+        ready = true;
+    }
+    cv.notify_one();
+
+    t.join();
+    // 预期结果　工作线程结束后结果为 7
+    assert(result == 7);
+}
+```
+
+**预期结果**　工作线程结束后结果为 7。
+
+#### 面试自测
+
+**先通知后等待会丢数据吗？**
+
+> [!answer]- 展开参考回答
+> 通知本身不会排队保存，受同一互斥量保护的谓词保存逻辑状态。结合程序说明时，谓词和 ready 的写入都受同一把锁保护，主线程在 join 后才读取结果。
+
+#### 实战练习
+
+加入关闭状态并通知全部等待者，空队列关闭时所有线程应正常退出。
+
+> [!tip]- 验收思路与错误定位
+> 等待条件改成 closed 或非空。拿锁醒来后先看是否仍有任务，有则处理，空且已关闭才退出。仅在关闭时通知一个等待者可能留下其他线程无法 join。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-03_shared_mutex读写锁与call_once单例初始化]]
+- **下一课**：[[CON-05_future_promise_packaged_task与并发超时]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

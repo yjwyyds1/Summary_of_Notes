@@ -388,3 +388,87 @@ while (!head.compare_exchange_weak(
 - [ ] 能不看笔记画出 2.1 节的 `Acquire-Release` 四步推导图，写明哪里是 `Sequenced-Before`、哪里是 `Synchronizes-With`、最终谁 `Happens-Before` 谁
 - [ ] 能向面试官清晰讲透 `std::shared_ptr` 引用计数“增用 `relaxed`、减用 `acq_rel`（或 `release` + 归零时 `acquire` 栅栏）”的根本原因
 - [ ] 已在本地 `~/cs-lab/con-07` 编译跑通 `exp1`（含 `-fsanitize=thread` 抓虫验证）与 `exp2`（Release-Sequence 多消费者无锁抢占）
+
+
+<!-- roadmap135:begin -->
+## P027
+
+[返回 CPP-27 · 把共享对象与控制块分开追踪](<../02_现代C++从零到工业级实战/04_智能指针与现代内存模型/CPP-27_shared_ptr控制块解剖与线程安全边界.md>)　与主线对照，完成实验后回原课继续。
+
+### 跨线程发布对象 · Memory Model
+
+[全部实验](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+先区分存储期和并发可见性。单生产者写普通数据后 release 存储就绪标志，消费者 acquire 读到该次发布后才能读数据。生产者若继续覆盖数据还需下一轮同步。
+
+读到对应发布值的 acquire 与 release 建立同步边，结合线程内的先后关系让普通写发生在普通读之前。relaxed 只保证标志本身的原子性。这里数据只写一次。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["写数据42"]
+    N0 --> N1["release发布"]
+    N1 --> N2["acquire读到真"]
+    N2 --> N3["读数据42"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <atomic>
+#include <cassert>
+#include <thread>
+
+int main() {
+    // ready 是同步点，普通数据只能在观察到发布之后读取。
+    int value = 0;
+    std::atomic<bool> ready{false};
+
+    std::thread t([&] {
+        value = 42;
+        ready.store(true, std::memory_order_release);
+    });
+
+    while (!ready.load(std::memory_order_acquire))
+        std::this_thread::yield();
+
+    // 预期结果　读线程读取已发布的 42
+    assert(value == 42);
+    t.join();
+}
+```
+
+**预期结果**　读线程读取已发布的 42。
+
+#### 面试自测
+
+**为什么原子标志不能一律用 relaxed？**
+
+> [!answer]- 展开参考回答
+> 读到对应发布值的 acquire 与 release 建立同步边，结合线程内的先后关系让普通写发生在普通读之前。结合程序说明时，ready 是同步点，普通数据只能在观察到发布之后读取。
+
+#### 实战练习
+
+改成传递两个字段，验证二者一致；设计重复发送时加入消费确认，避免下一轮覆盖。
+
+> [!tip]- 验收思路与错误定位
+> 将发布的数据改成 value 与 checksum，两者都在 release 前写入。接收方读到 ready 后同时检查两者。要重复使用槽位，生产者下一轮还需等消费者发布已读状态。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-06_C++内存模型atomic无锁判定与CAS循环]]
+- **下一课**：[[CON-08_细粒度双锁虚节点线程安全队列设计]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -65,7 +65,7 @@ C++ 标准规定，任何一个对象都被拆分为一个或多个**内存位�
 假设我们定义结构体：`struct PacketHdr { int id; char type; unsigned a:3; unsigned b:5; unsigned :0; unsigned c:4; };`，它的内存位置划分如下：
 
 ```mermaid
-flowchart LR
+flowchart TD
     L1["Location 1<br/>int id (4B)"] --- L2["Location 2<br/>char type (1B)"]
     L2 --- L3["Location 3<br/>位域 a(3b) + b(5b)<br/>⚠️ 共享同一内存位置!"]
     L3 --- SEP["匿名位域 unsigned :0<br/>(强制推进到下一存储单元)"]
@@ -427,3 +427,13 @@ struct GoodFlags {
 - [ ] 能用 C++ 内存位置（Memory Location）定义解释为什么多线程同时写相邻非零位域属于未定义行为（UB）
 - [ ] 能不看资料手写出带短路条件、循环体为空、使用 `compare_exchange_weak` 的 `atomic_fetch_max` 函数
 - [ ] 已在 `~/cs-lab/con-06` 独立编译并跑通 `exp1`（无锁探测）、`exp2`（`atomic_flag` 自旋锁）、`exp3`（CAS 并发最大值）三个实验
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-05_future_promise_packaged_task与并发超时]]
+- **下一课**：[[CON-07_六大内存序与Happens-Before同步图解]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

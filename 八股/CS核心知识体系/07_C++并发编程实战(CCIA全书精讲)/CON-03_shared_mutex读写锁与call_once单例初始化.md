@@ -136,7 +136,7 @@ flowchart TD
 当数据不仅在初始化时写一次，而是在运行期也会偶尔更新（读多写少）时，就轮到 **`std::shared_mutex`** 登场了：
 
 ```mermaid
-flowchart LR
+flowchart TD
     Idle["空闲态 (读者数=0, 写者=0)"] -- "线程调 std::shared_lock (加读锁)" --> Read["共享读态 (读者数=N, 写者=0)"]
     Read -- "更多读线程调 shared_lock" --> Read
     Read -- "最后一个读者析构解锁" --> Idle
@@ -397,3 +397,13 @@ g++ -std=c++20 -O2 -Wall -Wextra -pthread exp2_dns_rwlock.cpp -o exp2 && ./exp2
 - [ ] 能脱口而出 `instance = new Singleton()` 的三步拆解（分配 $\rightarrow$ 构造 $\rightarrow$ 赋值）以及重排为 ① $\rightarrow$ ③ $\rightarrow$ ② 导致半初始化对象崩溃的全过程
 - [ ] 已在 `~/cs-lab/con-03` 独立编译运行 `exp1_call_once.cpp` 与 `exp2_dns_rwlock.cpp`，验证了 `call_once` 异常接力重试与 `shared_mutex` 读写保护
 - [ ] 能清晰区分局部 `static`（全局唯一）与 `std::call_once`（实例成员级）的适用场景，并牢记“读锁绝不原地升写锁、读接口绝不返回内部引用”
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-02_互斥锁lock_guard_unique_lock与scoped_lock防死锁]]
+- **下一课**：[[CON-04_condition_variable防虚假唤醒与阻塞队列]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

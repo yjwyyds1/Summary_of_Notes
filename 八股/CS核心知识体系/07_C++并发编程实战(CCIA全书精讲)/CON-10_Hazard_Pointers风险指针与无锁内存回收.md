@@ -422,3 +422,13 @@ else delete old_head;
 - [ ] 能够不看笔记画出“初读 `old_head` -> `seq_cst` 挂牌 -> `seq_cst` 二次校验 -> CAS 摘取 -> 摘牌 -> 查表分流回收”的完整状态流转图。
 - [ ] 能向面试官清晰讲透“为什么漏掉二次校验会 UAF”以及“为什么 `release/acquire` 挡不住 Store-Load 重排”。
 - [ ] 已在本地用 `-O2` 和 `-fsanitize=address` 跑通 `con10_hazard_pointers.cpp`，验证 40,000 个动态节点零泄漏全数安全回收。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-09_无锁栈Lock-Free与ABA问题拆解]]
+- **下一课**：[[CON-11_Cache伪共享对齐与并发性能剖析]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -492,3 +492,13 @@ objdump -d -C -M intel con09 | grep -C 3 "cmpxchg"
 - [ ] 能向面试官清晰画出 `pop()` 触发 ABA 的 5 步时序图，并解释为什么 `push()` 天然不受 ABA 影响。
 - [ ] 能默写出 8 字节紧凑 `TaggedIndex` 的定义与 `static_assert(std::atomic<TaggedIndex>::is_always_lock_free)`，并讲清为何 `free_list_` 自己也必须带 `tag`。
 - [ ] 已在本地按步骤 1~4 编译运行 `con09` 并用 `objdump` 查验了底层的 `lock cmpxchg` 64 位硬件原子指令。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-08_细粒度双锁虚节点线程安全队列设计]]
+- **下一课**：[[CON-10_Hazard_Pointers风险指针与无锁内存回收]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

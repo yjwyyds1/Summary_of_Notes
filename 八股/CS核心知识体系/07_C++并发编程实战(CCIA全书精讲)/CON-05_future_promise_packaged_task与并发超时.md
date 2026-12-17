@@ -58,7 +58,7 @@ tags:
 无论你用哪一种生产者，它们在底层都指向堆上同一个引用计数的共享状态（libstdc++ 中名为 `_State_baseV2`）：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Producers["生产者端 (写入通道)"]
         P1["std::promise<T><br/>手动 set_value / set_exception"]
         P2["std::packaged_task<R(Args...)><br/>调用 operator() 自动写结果"]
@@ -390,3 +390,13 @@ void worker_good(std::shared_future<int> sf) { // ✅ 按值拷贝，每个线�
 - [ ] 能清晰区分 `promise`、`packaged_task`、`async` 三者职责，并讲出 `std::async` 析构隐式阻塞与默认策略惰性求值的两大陷阱
 - [ ] 牢记 `shared_future` 多线程并发访问必须**按值拷贝副本**，以及超时控制必须使用 **`std::chrono::steady_clock`**
 - [ ] 已在 `~/cs-lab/con-05` 独立编译并跑通 `exp1`（超时探测）、`exp2`（跨线程异常与 `broken_promise`）、`exp3`（发令枪广播）三个实验
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-04_condition_variable防虚假唤醒与阻塞队列]]
+- **下一课**：[[CON-06_C++内存模型atomic无锁判定与CAS循环]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

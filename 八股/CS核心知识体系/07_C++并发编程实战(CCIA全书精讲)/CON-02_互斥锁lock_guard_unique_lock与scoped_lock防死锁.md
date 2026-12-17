@@ -90,7 +90,7 @@ flowchart TD
 很多人误以为“每次 `mtx.lock()` 都会触发系统调用陷入操作系统内核，要花几微秒”。**大错特错！** 在现代 Linux（glibc `pthread_mutex_t`）下，互斥锁基于 **Futex（Fast Userspace Mutex，快速用户态互斥锁）** 实现，分为极速用户态快路径与内核态慢路径：
 
 ```mermaid
-flowchart LR
+flowchart TD
     U["用户态请求 lock(): 对 32 位整型 __lock 执行一条原子 CAS(0 -> 1)"] -- "CAS 成功 (无锁竞争)" --> Fast["快路径: 直接进入临界区! (零系统调用, 仅需 ~10 纳秒)"]
     U -- "CAS 失败 (锁已被占用)" --> Slow["慢路径: 将状态置为 2 (有等待者) 并调用 syscall futex(FUTEX_WAIT)"]
     Slow --> Sleep["内核态: 将当前线程挂入等待队列休眠 (耗时 ~1.5 到 3 微秒)"]
@@ -408,3 +408,13 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp
 - [ ] 能向面试官清晰推导：为什么 `empty() + top() + pop()` 各自加锁仍会丢数据，以及为什么 `std::shared_ptr<T> try_pop()` 能保证强异常安全
 - [ ] 已在 `~/cs-lab/con-02` 独立编译并运行 `exp1_safe_stack.cpp` 与 `exp2_scoped_transfer.cpp`，并亲自用 `-fsanitize=thread` 验证过锁顺序检测
 - [ ] 能画出 `std::scoped_lock` 的 Try-and-Backoff 防死锁流程图，以及 Linux Futex 用户态（0 $\rightarrow$ 1）与内核态（2）的切换路径
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-01_线程管控jthread与stop_token协作取消]]
+- **下一课**：[[CON-03_shared_mutex读写锁与call_once单例初始化]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
