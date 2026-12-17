@@ -106,15 +106,17 @@ flowchart TD
 ```mermaid
 flowchart TB
     subgraph Ptr["Case 3 按值传递指针: const char* const ptr"]
-        direction LR
+        direction TB
         P1["Stack: ptr (顶层 const 被剥离)"] -->|"指向只读区"| P2["Rodata: 字符串字面量 (底层 const 保留)"]
         P2 --> P3["结果: T = const char* (指针可重指, 内容不可改)"]
     end
     subgraph Arr["数组传递分叉: const char name[13]"]
-        direction LR
+        direction TB
         A1["按值 f_val(name)"] -->|"退化为首地址指针"| A2["T = const char* (丢失长度 13)"]
         A3["按引用 f_ref(name)"] -->|"保留完整类型"| A4["T = const char[13], ParamType = const char(&)[13]"]
     end
+
+    Ptr ~~~ Arr
 ```
 
 ### 2.2 Item 2：`auto` 到模板的机械映射与花括号唯一例外
@@ -394,3 +396,79 @@ constexpr std::size_t arraySize(T (&)[N]) noexcept { return N; }
 - [ ] 能不查资料推导出模板推导三大分支（指针/引用、万能引用、按值传递）的 `T` 与 `ParamType`，并分清顶层/底层 `const`
 - [ ] 能讲清楚 `auto x = {1}`、`auto x{1}`（C++17+）以及函数返回 `auto` 遇到 `{1, 2}` 时的行为差异
 - [ ] 已分步编译运行 `exp1_by_val.cpp`、`exp2_array_func.cpp` 与 `exp3_uref_braces.cpp`，实证数组不退化与万能引用左右值分叉
+
+
+<!-- roadmap135:begin -->
+## P054
+
+[返回 CPP-02 · 一个价格在程序里怎样表示](<../02_现代C++从零到工业级实战/01_零基础起步与核心语法/CPP-02_变量类型字面量后缀与花括号防窄化.md>)　与主线对照，完成实验后回原课继续。
+
+### 自动类型推导 · auto (Automatic Type Deduction)
+
+[全部实验](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
+
+#### 机制与边界
+
+const int n=1 时 auto a=n 得到副本，auto& b=n 保留 const 引用。auto x={1} 推导 initializer_list，而 auto y{1} 在 C++17 推导 int。
+
+按值推导常发生数组到指针转换，引用推导可以保留数组类型和维度。顶层 const 是否保留与指针指向对象的 const 要分开看。
+
+#### 执行图解
+
+```mermaid
+flowchart LR
+    N0["const源"]
+    N0 --> N1["auto副本去顶层限定"]
+    N1 --> N2["auto引用保留限定"]
+```
+
+#### 完整实验
+
+将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+
+```cpp
+#include <cassert>
+#include <type_traits>
+
+int main() {
+    // 按值推导发生数组退化，按引用推导保留长度和元素只读属性。
+    const int a[]{1, 2, 3};
+    auto p = a;
+    auto &r = a;
+
+    // 预期结果　指针丢失长度，引用保留 3
+    static_assert(std::is_same_v<decltype(p), const int *>);
+
+    static_assert(std::is_same_v<decltype(r), const int (&)[3]>);
+}
+```
+
+**预期结果**　指针丢失长度，引用保留 3。
+
+#### 面试自测
+
+**auto 遇到数组为什么有时丢长度？**
+
+> [!answer]- 展开参考回答
+> 按值推导常发生数组到指针转换，引用推导可以保留数组类型和维度。结合程序说明时，按值推导发生数组退化，按引用推导保留长度和元素只读属性。
+
+#### 实战练习
+
+把数组换为字符串字面量，检查引用保留的长度还包括末尾零。
+
+> [!tip]- 验收思路与错误定位
+> 把示例换为字符数组 abc。数组引用的长度为四，包含末尾零。转换到指针后，sizeof 测量的是地址类型本身，无法从中得知字符串长度。
+
+**验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+
+<!-- roadmap135:end -->
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CPP-40_未定义行为UB三级边界与O2优化真相]]
+- **下一课**：[[EMC-02_条款03-04_decltype规则与编译期类型诊断]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

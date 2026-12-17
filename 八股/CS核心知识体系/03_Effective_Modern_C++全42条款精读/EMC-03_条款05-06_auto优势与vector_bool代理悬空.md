@@ -104,13 +104,13 @@ flowchart TD
 ```
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Before["分号结束前 (临时容器存活)"]
-        direction LR
+        direction TB
         P1["栈上代理对象: _M_p + _M_mask"] -->|"合法指向"| H1["堆缓冲区: bit0..bit5..bit63"]
     end
     subgraph After["分号结束后 (临时容器已 free)"]
-        direction LR
+        direction TB
         P2["栈上代理对象: _M_p (野指针!)"] -.->|"悬空访问触发 UAF!"| H2["已释放堆内存 (Poisoned)"]
     end
 ```
@@ -395,3 +395,13 @@ auto pos_good = str.find("abc");
 - [ ] 能说出 `auto` 相比显式类型声明的 4 大工程优势（强制初始化、闭包零开销、防隐式拷贝、防跨平台截断）
 - [ ] 能画出 `std::vector<bool>::reference`（`_M_p + _M_mask`）在临时容器析构后的悬空指针内存布局
 - [ ] 已分步编译运行 `exp1_map_copy.cpp`、`exp2_closure.cpp` 与 `exp3_proxy_asan.cpp`，亲眼验证拷贝次数降为 0 与 ASan 拦截 UAF
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-02_条款03-04_decltype规则与编译期类型诊断]]
+- **下一课**：[[EMC-04_条款07-08_括号花括号劫持与nullptr转发]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

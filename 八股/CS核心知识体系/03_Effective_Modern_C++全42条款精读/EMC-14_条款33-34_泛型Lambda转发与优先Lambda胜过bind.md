@@ -80,7 +80,7 @@ flowchart TD
 ### 2.2 `std::bind` 提前求值陷阱 vs Lambda 实时求值（Item 34）
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Bind["std::bind 写法 (定时炸弹)"]
         B1["执行 std::bind(setAlarm, now()+1h, _1)"] --> B2["此时立刻算死目标时间, 存进 bind 对象!"]
         B2 --> B3["3 小时后调用 setSoundB(Beep) -> 闹钟竟设在了 2 小时前"]
@@ -379,3 +379,13 @@ auto task = [&heavyData]() {
 - [ ] 能用引用折叠原理解释为什么 `std::forward<decltype(x)>(x)` 在左值和右值下都能精确工作，以及 `decltype((x))` 为何出错。
 - [ ] 能向面试官流利讲出 Lambda 全面胜过 `std::bind` 的 4 大技术原因。
 - [ ] 已在本地分步编译运行 `exp1`、`exp2`、`exp3` 三个独立实验，亲眼验证 `std::bind` 提前求值与重载报错现象。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-13_条款31-32_Lambda默认捕获悬空与初始化移动捕获]]
+- **下一课**：[[EMC-15_条款35-40_async任务并发jthread与atomic_vs_volatile]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

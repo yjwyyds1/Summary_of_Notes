@@ -67,7 +67,7 @@ tags:
 而**成员函数引用限定符**（`&` 和 `&&`）则是把函数末尾当作 `*this` 的类型开关：在 `data() const&` 中，`*this` 绑定左值对象，返回内部容器的常引用避免拷贝；在 `data() &&` 中，`*this` 绑定即将析构的右值临时对象，直接 `return std::move(vals_);` 把堆内存移交出去，零拷贝完成接管。注意：一旦为某个成员函数名添加了 `&` 或 `&&`，它的所有同名重载都必须显式写明引用限定符。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph L["左值对象调用: h.data()"]
         L1["*this 是左值 h"] --> L2["匹配 data() const&"] --> L3["返回内部 vector 常引用 (零拷贝借用)"]
     end
@@ -414,3 +414,13 @@ bool contains(const Container& c, const T& v) {
 - [ ] 能脱口而出 `std::vector` 扩容时调用 `std::move_if_noexcept` 的强异常安全决策逻辑
 - [ ] 能准确说出虚函数重写的 7 项匹配条件（特别是 `const` 与 `&`/`&&` 引用限定）并坚持给所有重写加 `override`
 - [ ] 已在 `~/cs-lab/emc06` 下依次编译运行 `exp1`、`exp2`、`exp3`，亲眼验证 `copies=7` 变为 `moves=7` 的对比输出
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-05_条款09-11_using模板别名enum_class与delete]]
+- **下一课**：[[EMC-07_条款15-17_constexpr线程安全const与特殊成员表]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

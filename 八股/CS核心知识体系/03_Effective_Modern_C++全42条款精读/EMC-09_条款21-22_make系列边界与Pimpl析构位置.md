@@ -60,7 +60,7 @@ tags:
 4. **超大对象 + 长期存活的 `weak_ptr`（最隐蔽的陷阱）**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph A["独立 new 分配 (2 次 malloc)"]
         A1["堆块 1 (32 B): Control Block\nstrong=0, weak=1"]
         A2["堆块 2 (500 MB): HugeObj\nstrong==0 时立即 free 归还 OS!"]
@@ -381,3 +381,13 @@ Widget::Widget(const Widget& rhs)
 - [ ] 能脱口而出 `std::make_shared` 的 4 大不适用边界，尤其是大对象 + 长寿 `weak_ptr` 的内存滞留原理。
 - [ ] 能完整默写出 Pimpl + `std::unique_ptr<Impl>` 在 `.h` 和 `.cpp` 中的特殊成员函数模板。
 - [ ] 已本地编译运行 `exp1_make_bounds.cpp` 与双文件 Pimpl 工程 `exp2_pimpl`，亲手触发并修复了不完整类型报错。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-08_条款18-20_unique_ptr_shared_ptr控制块与weak_ptr]]
+- **下一课**：[[EMC-10_条款23-25_move_forward本质万能引用与RVO禁move]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -83,7 +83,7 @@ flowchart TD
 ### 2.2 Item 42：`push_back` 与 `emplace_back` 底层执行路径对比
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph P["Path A: vec.push_back('hello_long_str')"]
         P1["1. 栈上构造临时 string (malloc + memcpy)"] --> P2["2. 移动构造进 vector 槽位 (交换指针)"]
         P2 --> P3["3. 销毁临时 string (dtor)"]
@@ -449,3 +449,13 @@ public:
 - [ ] 能脱口而出 Item 41 按值传参的 3 大前提与 2 大禁区（覆盖赋值复用内存、多态对象切片）。
 - [ ] 能向面试官讲清 `emplace_back` 的 3 大加速前提与 2 大安全红线（`shared_ptr` 异常泄漏、`explicit` 陷阱）。
 - [ ] 已在本地目录独立编译运行 `exp1`、`exp2`、`exp3`，亲眼验证堆地址复用与 `emplace_back("lit")` 的零移动构造（🎉 全 42 条款收官！）。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-15_条款35-40_async任务并发jthread与atomic_vs_volatile]]
+- **下一课**：[[CSAPP-01_整数补码位运算与溢出边界]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

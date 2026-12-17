@@ -82,7 +82,7 @@ flowchart TD
 ### 2.2 闭包类（Closure Class）底层内存布局对比
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Bad["Case A: [=] 访问成员 divisor_ (危险)"]
         C1["闭包成员: Widget* const __this (8 B)"] -. "指向已释放内存 (悬空!)" .-> W1["已销毁的 Widget::divisor_"]
     end
@@ -368,3 +368,13 @@ void submitJob(Fn&& job) {
 - [ ] 能脱口而出 `[=]` 暗藏的 2 大错觉（隐式捕 `this` 裸指针、不捕获 `static` 变量）。
 - [ ] 能用 C++14 `[p = std::move(p)]`、C++17 `[*this]` 以及 `[self = weak_from_this()]` 写出零悬空的异步回调。
 - [ ] 已在本地分步编译运行 `exp1`、`exp2`、`exp3` 三个独立实验，亲眼验证 `sizeof(fn)` 变化及 `static` 陷阱输出 `30` 而非 `6`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-12_条款28-30_引用折叠移动失效与完美转发失败边界]]
+- **下一课**：[[EMC-14_条款33-34_泛型Lambda转发与优先Lambda胜过bind]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
