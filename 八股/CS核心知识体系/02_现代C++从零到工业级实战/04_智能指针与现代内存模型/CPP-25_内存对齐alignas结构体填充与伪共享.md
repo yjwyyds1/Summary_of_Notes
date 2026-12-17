@@ -14,6 +14,8 @@ source_books:
   - "《C++ Concurrency in Action (2nd)》Ch.8.2.3"
   - "《C++ Primer (5th)》Ch.19"
 prerequisites:
+  - "[[CPP-08_std_array定长数组与C数组退化陷阱]]"
+  - "[[CPP-09_struct打包enum_class与结构化绑定]]"
   - "[[CPP-24_new_delete_placement_new与malloc区别]]"
 status: todo
 estimated_minutes: 35
@@ -26,131 +28,121 @@ tags:
   - interview-high-freq
 ---
 
-# CPP-25：内存对齐、alignas、结构体填充与伪共享
+# CPP-25　对象对齐、尾部填充与伪共享
 
-> [!abstract] 🧭 本课定位
-> 学完本课后，你能徒手算出任意含嵌套字段结构体的 `sizeof` 与偏移量、通过字段重排省下 30%+ 内存，并能用 `alignas(64)` 精准消除多核并发下的伪共享（False Sharing）性能暴跌。
-> - **上一课**：[[CPP-24_new_delete_placement_new与malloc区别]] ｜ **下一课**：[[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]]
-> - **跨学科联动**：[[CSAPP-06_Cache_Line组相联映射与局部性优化]]
+第 25 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-26](<CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)
 
----
+**学完要能做到**　用成员偏移推导一份候选布局，再用本机结果核对。
 
-## 一、为什么需要这个设计？（从痛点到直觉）
+**先修**　[CPP-08 三个固定档位应该怎样传给函数](<../02_复合类型、借用视图与内存生命周期/CPP-08_std_array定长数组与C数组退化陷阱.md>) · [CPP-09 把方向、价格和数量放在同一条记录里](<../02_复合类型、借用视图与内存生命周期/CPP-09_struct打包enum_class与结构化绑定.md>) · [CPP-24 存储分配和对象构造分开看](<CPP-24_new_delete_placement_new与malloc区别.md>)
 
-在人类眼里，内存像一条连续平滑的字节长河；但在 CPU 硬件眼里，内存是一块块按固定宽度切分好的格子。CPU 从来不是按“1 字节”零售读写，而是按 **4/8 字节字长** 和 **64 字节缓存行（Cache Line）** 整箱批发。
+## 先解决一个问题
 
-- **单核视角（为什么编译器要插填充字节 Padding）**：如果一个 8 字节的 `double` 没有从 8 的倍数地址开始，而是横跨在 `0x04..0x0B` 两个 8 字节内存块之间，CPU 必须发起两次总线读取再做移位拼装；部分嵌入式或 ARM 平台甚至直接触发硬件 `SIGBUS` 崩溃。因此编译器宁愿插入空白填充字节，也要保证每个成员站在自然边界上。
-- **多核视角（为什么无锁代码会越并发越慢）**：现代 CPU 多核之间通过 MESI 协议维护 L1 缓存一致性，而同步的最小粒度不是 1 个变量，而是一整条 **64 字节 Cache Line**。如果线程 1 只写 `a`、线程 2 只写 `b`，只要 `a` 和 `b` 挤在同一个 64 字节块里，两个核心的 L1 缓存就会像抢同一张办公桌一样反复把对方整条缓存行踢废，性能暴跌 5 倍以上。
+一条行情只保存一个字符标记、一个整数价格和另一个字符类型。把三项的尺寸相加得到六个字节，实际数组占用却可能远多于六乘条数。为什么把整数挪到前面有时能缩小对象？又为什么某些并发计数器反而需要故意把它们隔开？先明确哪一个量在当前场景里最重要。
 
-> [!summary] ⚡ 核心结论
-> 1. **结构体对齐两条铁律**：① 每个成员的起始偏移必须是其自身对齐值 `alignof(member)` 的整数倍；② 结构体总大小 `sizeof(S)` 必须是所有成员最大对齐值 `alignof(S)` 的整数倍。
-> 2. **字段降序排列省空间**：按对齐值从大到小声明成员（`double`/指针 $\rightarrow$ `int` $\rightarrow$ `char`），可以消灭中间空洞（如 `24B` 缩为 `16B`），提高缓存行密度。
-> 3. **伪共享本质**：多线程并发修改同一条 **64B Cache Line** 内的不同独立变量，没有数据竞争（结果全对），但会触发跨核缓存行乒乓失效（Cache Ping-Pong）。
-> 4. **精准隔离热点写字段**：仅对多核高频修改的共享热点（如无锁队列 `head_`/`tail_`、分片计数器）加 `alignas(64)`，切忌给普通业务结构体盲目加 `alignas(64)` 导致体积暴涨。
+### 从地址倍数推导内部空隙
 
----
+alignof(T) 表达类型 T 对存放地址的对齐要求。举一个具体的常见布局模型，假设 char 大小和对齐为一，int 大小和对齐为四，结构对齐为四。先放 char 在偏移零，接下来可用偏移为一。为让 int 从四的倍数开始，可能跳过偏移一到三。整数覆盖四到七，末尾 char 在八。如果下一条记录紧跟偏移九开始，下一个对象的整数位置未必满足要求，因此示例模型把整体尺寸补到十二。
 
-## 二、核心原理分步讲透
+### 重排字段与协议兼容
 
-### 2.1 结构体对齐两条铁律与手算实战
+若整数放在零到三，两项 char 放在四与五，示例布局的总大小补到八即可。本机应分别用 sizeof、alignof 以及标准布局类型的 offsetof 来核对。字段位置会影响聚合初始化、默认比较、二进制接口和共享文件布局。已经发布的类型不能只为减少几个字节就随意更换声明顺序。写外部持久化格式时显式定义每个字段的编码，不把填充和内存布局当作协议。
 
-记住这两条放之四海而皆准的编译期规则，任何结构体大小都能 10 秒心算出来：
-
-1. **成员起始偏移规则**：第 $i$ 个成员的起始偏移量，必须大于等于前一个成员的结束位置，且**必须是 `alignof(成员类型)` 的最小整数倍**；不够就往前垫空白字节（内部填充）。
-2. **整体尾对齐规则**：结构体的对齐值 `alignof(S)` 等于所有成员对齐值的最大值（若加了 `alignas(N)` 则取更大者）；总大小 `sizeof(S)` 必须是 `alignof(S)` 的整数倍（不足就在末尾补齐尾填充，确保结构体数组 `S arr[2]` 的第二个元素也同样对齐）。
-
-来看字段顺序改变带来的巨大差距：
+## 跟踪一次执行
 
 ```mermaid
-flowchart TD
-    subgraph Bad["BadOrder (char c, double d, int i) — sizeof = 24B, 浪费 11B 填充"]
-        direction LR
-        B1["0x00..0x00: char c (1B)"] --> B2["0x01..0x07: 内部填充 (7B)"]
-        B2 --> B3["0x08..0x0F: double d (8B)"]
-        B3 --> B4["0x10..0x13: int i (4B)"]
-        B4 --> B5["0x14..0x17: 尾部填充 (4B)"]
-    end
-    subgraph Good["GoodOrder (double d, int i, char c) — sizeof = 16B, 节省 33% 内存"]
-        direction LR
-        G1["0x00..0x07: double d (8B)"] --> G2["0x08..0x0B: int i (4B)"]
-        G2 --> G3["0x0C..0x0C: char c (1B)"]
-        G3 --> G4["0x0D..0x0F: 尾部填充 (3B)"]
-    end
+flowchart LR
+    N0["放入成员"] --> N1["补齐下一成员的起点"] --> N2["补齐数组步长"] --> N3["实测"]
 ```
 
-| 结构体 | 字节偏移范围 | 占用字节 | 字段 / 填充内容 | 对齐规则依据 |
-| :--- | :---: | :---: | :--- | :--- |
-| **`BadOrder` (`24B`)** | `0x00` | 1 B | `char c` | `alignof(char) = 1` |
-| | `0x01..0x07` | 7 B | *内部填充 (Padding)* | 为 `double d` 推进到 8 的倍数偏移 |
-| | `0x08..0x0F` | 8 B | `double d` | `alignof(double) = 8` |
-| | `0x10..0x13` | 4 B | `int i` | `alignof(int) = 4` |
-| | `0x14..0x17` | 4 B | *尾部填充 (Tail Pad)* | 总大小圆整为 `alignof(BadOrder) = 8` 的倍数 |
-| **`GoodOrder` (`16B`)** | `0x00..0x07` | 8 B | `double d` | `alignof(double) = 8` |
-| | `0x08..0x0B` | 4 B | `int i` | `alignof(int) = 4`（`0x08` 天然对齐，零空洞） |
-| | `0x0C` | 1 B | `char c` | `alignof(char) = 1` |
-| | `0x0D..0x0F` | 3 B | *尾部填充 (Tail Pad)* | 总大小圆整为 `alignof(GoodOrder) = 8` 的倍数 |
+| 示例模型 | 字段偏移 | 含尾部填充的尺寸 |
+| --- | --- | --- |
+| 标记价格类别 | 0、4、8 | 12 |
+| 价格标记类别 | 0、4、5 | 8 |
+| 两个第一种结构 | 起点0与12 | 24 |
+| 两个第二种结构 | 起点0与8 | 16 |
 
-#### 常见面试陷阱：嵌套结构体怎么算对齐？
+### 对照代码读懂每一步
 
+每行依次输出结构体总大小、对齐要求和两个成员的偏移。若 int 占四字节且对齐为四，A 在 flag 后留三字节，price 占四字节，kind 后再补三字节。B 把空隙集中到末尾。改变布局可能影响二进制接口。缓存行长度是硬件性质，不能仅凭 sizeof 推断两次写入是否产生伪共享。
+
+## 主实验
+
+<!-- lesson:main -->
 ```cpp
-struct Inner { int x; double y; }; // x@0(4B) + 4B pad + y@8(8B) -> sizeof=16, alignof=8
-struct Outer { char c; Inner in; short tail; };
+#include <cstddef>
+#include <iostream>
+struct A {
+    char flag;
+    int price;
+    char kind;
+};
+struct B {
+    int price;
+    char flag;
+    char kind;
+};
+int main() {
+    // 每行依次输出总大小、对齐值和后两个成员的偏移量。
+    // 只对标准布局类型用 offsetof，打印的是本机数据。
+    std::cout << sizeof(A) << ' ' << alignof(A) << ' ' << offsetof(A, price) << ' '
+              << offsetof(A, kind) << '\n';
+    std::cout << sizeof(B) << ' ' << alignof(B) << ' ' << offsetof(B, flag) << ' '
+              << offsetof(B, kind) << '\n';
+}
 ```
 
-很多同学会误以为 `in` 的大小是 16 就按 16 对齐，这是错的！**嵌套结构体成员按 `alignof(Inner)` 对齐（即 8），而不是 `sizeof(Inner)`（16）**：
+本机这一次的标准输出如下。
 
-- `c` 占 `0x00`（1 字节）；`in` 要求按 `alignof(Inner) == 8` 对齐，因此 `0x01..0x07` 补 7 字节，`in` 落在 `0x08..0x17`（16 字节）。
-- `tail`（2 字节，`alignof == 2`）紧跟在 `0x18..0x19`，当前总长 26 字节。
-- `alignof(Outer) = max(1, 8, 2) = 8`，26 向上圆整到 8 的倍数是 **32 字节**，因此 `sizeof(Outer) == 32`。
-
-底层手写内存池时，如何用 $O(1)$ 位运算把任意大小 `sz` 向上圆整到 2 的幂 `align` 的倍数？记住这个公式：
-
-```cpp
-std::size_t aligned_size = (sz + align - 1) & ~(align - 1);
+```text
+12 4 4 8
+8 4 4 5
 ```
 
-以 `sz = 9, align = 8` 为例：`9 + 7 = 16 (0b10000)`，`~(8 - 1) = ~0b00111 = ...11000`，按位与清掉低 3 位零头后精确得到 `16`。
+### 为什么并发场景可能主动拉开距离
 
-### 2.2 多核伪共享（False Sharing）的 MESI 乒乓风暴
+两个线程分别频繁写两个不同计数器，语义上没有共享同一个变量，但若这两个位置位于同一个缓存一致性粒度内，不同核心的写入可能反复争用同一缓存行的写权限。这个现象叫伪共享。使用对齐和间距可以改变邻接，但增加内存占用也可能降低其他访问的缓存效率。先用单线程和多线程对照，固定工作量并验证结果，再考虑调整。不要把某个常见缓存行长度当作所有机器的保证。
 
-假设结构体 `TightCounters` 里挨着放了两个 8 字节原子计数器 `a` 和 `b`。在代码逻辑上，线程 1 只碰 `a`，线程 2 只碰 `b`，两者没有任何共享变量和数据竞争。
+### alignas 是否能降低既有类型的对齐要求
 
-但在物理内存中，`a` 位于偏移 `0x00`，`b` 位于偏移 `0x08`，它们**共同落在了同一条 64 字节的 Cache Line #1 里**：
+不能用它把对象要求削弱到低于合法自然要求。强制紧凑布局的编译器扩展有另外的规则。即使某平台允许非对齐访存，也不能据此在通用代码中随意建立不满足对齐要求的类型化访问。对字节数据可先复制到满足要求的对象中再解码。
 
-```mermaid
-flowchart TD
-    A["Core 0 修改 counters.a (位于 Cache Line #1)"] --> B["MESI: Core 0 发 RFO 抢占 Cache Line #1 为 M 态"]
-    B --> C["Core 1 的整条 Cache Line #1 被迫标记为 Invalid!"]
-    C --> D["Core 1 修改同缓存行内的 counters.b"]
-    D --> E["Core 1 发生 L1 Cache Miss, 发 RFO 抢回整条 Line #1"]
-    E --> F["Core 0 的 Line #1 被刷回并标记为 Invalid!"]
-    F -.->|"高频循环 -> 缓存行在多核 L1 间剧烈乒乓, 性能暴跌 5~10x!"| A
-```
+### 哪些尺寸可以写进协议
 
-只要给 `a` 和 `b` 分别加上 `alignas(64)`，编译器就会把 `b` 强制推到偏移 `0x40`（第 64 字节），让两个变量各自独占一条完整的 64 字节缓存行，两个 CPU 核心从此各干各的、互不失效。
+| 测量 | 含义 | 局限 |
+| --- | --- | --- |
+| sizeof | 完整对象占用的字节数 | 可能含内部和尾部填充 |
+| alignof | 类型要求的对齐 | 不等同于缓存行大小 |
+| offsetof | 成员相对起点的偏移 | 优先用于标准布局类型 |
+| 显式序列化宽度 | 协议约定的字段大小 | 还须指定字节序与范围 |
 
-### 2.3 现代 C++ 对齐工具箱与 `[[no_unique_address]]`
+## 用同一条规则解释更多情况
 
-| 工具 / 关键字 | 引入标准 | 核心作用 | 使用边界与注意事项 |
-| :--- | :---: | :--- | :--- |
-| `alignof(T)` | C++11 | 编译期查询类型对齐字节数 | 结果必为 2 的正整数次幂 |
-| `alignas(N)` | C++11 | 强制**增大**变量或类型的最小对齐值 | 只能增大，不能强行改小到低于自然对齐 |
-| `offsetof(S, m)` | C/C++ | 编译期查询成员 `m` 相对结构体首地址的字节偏移 | 配合 `static_assert` 在编译期锁死缓存行隔离 |
-| `#pragma pack(1)` | 编译器扩展 | 取消填充，按 1 字节紧凑排列 | 极易触发未对齐惩罚；仅限网络协议收包后立刻 `memcpy` 拆包 |
-| `std::hardware_destructive_interference_size` | C++17 | 获取防伪共享的建议隔离字节数 | x86-64 通常为 64；跨编译器 ABI 稳定场景常直接写 `64` |
-| `[[no_unique_address]]` | C++20 | 允许空成员（如无状态策略/删除器）占 **0 字节** | 取代繁琐的空基类优化（EBO），是下一课智能指针零开销的关键 |
+先尝试回答“如何区分对象小与程序快？” 再挑下面的实验验证。
 
-> 补充说明：在 C++ 里，一个没有任何成员变量的空结构体 `struct Empty {};`，其 `sizeof(Empty)` 等于 **1**（为了保证 `Empty arr[2]` 两个元素地址不同）。但如果把它作为成员并加上 `[[no_unique_address]]`，编译器就可以把它压缩到 **0 字节**，不占任何空间。
+### 到其他章节验证
 
-> [!note]- 🔎 进阶拓展：过对齐堆分配、std::align 与 AoS vs SoA
-> - **C++17 原生支持过对齐（Over-aligned）堆分配**：在 C++11/14 时代，`new` 默认只保证 `max_align_t`（通常 16B）对齐，堆上 `new Aligned64` 并不可靠；C++17 起编译器会自动调用 `operator new(size, std::align_val_t{64})`，确保栈上与堆上 `alignas(64)` 全部严格对齐。
-> - **手写内存池游标对齐 `std::align`**：`<memory>` 中的 `std::align(align, size, ptr, space)` 可以自动把游标指针 `ptr` 往前推进到满足 `align` 对齐的位置并扣减剩余容量 `space`。
-> - **AoS vs SoA 缓存局部性**：如果粒子系统每次遍历只读取坐标 `x`，把 `std::vector<Particle>`（AoS，结构体数组）重构为 `struct Particles { std::vector<float> x, y, z; };`（SoA，数组结构体），能让一条 64 字节缓存行装满 16 个连续 `float x`，直接解锁 AVX2/AVX-512 SIMD 向量化。
-> - **`std::assume_aligned<64>(ptr)`（C++20）**：向编译器承诺某指针满足 64 字节对齐，消除自动向量化循环前后的边界对齐检查分支。
+以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
 
----
+- [P128 OpenCL工作项边界](<../08_第三方库实训/P128_OpenCL工作项边界.md#P128>)　用不能整除工作组大小的输入检查尾部边界。把全局索引和有效元素数分开记录。 完成主线后按项目需要选做。
 
-## 三、动手实践：分步拆解与可运行实验
+## 合上代码做一次复盘
+
+**面试问题**　如何区分对象小与程序快？
+
+> [!tip]- 回答与理由
+> 同一缓存容量能容纳更多记录可能有益，但若算法每次只访问价格，按字段分开的连续价格数组还可能更适合。设计三份等价输入，比较访问模式、校验和、耗时和内存。先把格式变化与算法变化分开测量。
+
+**独立练习**　按本机的 int 和 char 规格手算两种结构，输出全部偏移并解释差异。再增加一个八字节字段，对比成员顺序前后的数组总大小。。
+
+> [!success]- 验收与解法
+> 偏移预测必须先写明平台前提。不要在可移植测试里断言 sizeof 固定为 12。可以检查数组总大小等于元素数乘 sizeof，并在实验记录中附上下标一与零之间的步距。
+
+**下一步**　[CPP-26 用 unique_ptr 表达唯一释放责任](<CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)。下一课要解决的问题是如何从入口签名区分观察、转交、替换与放弃管理。
+
+## 第二遍精读与对照实验
+
+建议读完[CPP-39 给回放记录时间并定位输入文件](<../05_泛型模板、STL容器算法与C++20现代特性/CPP-39_chrono双时钟体系与std_filesystem.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
 
 下面拆成 **2 个独立代码实验 + 1 个 Linux `perf` 硬件指标验证**，把“静态布局计算”和“动态并发压测”彻底分开。
 
@@ -238,7 +230,7 @@ Aligned  : size=128, offset(b)=64
 
 ---
 
-### 实验 2：并发压测复现“伪共享” 5 倍性能暴跌
+### 实验 2：并发压测复现两种布局的计时差异
 
 在当前目录创建 `exp2_false_sharing.cpp`（36 行），用两个线程各自循环执行 5000 万次原子自增，对比紧挨着放与 `alignas(64)` 隔离的耗时：
 
@@ -250,12 +242,12 @@ Aligned  : size=128, offset(b)=64
 #include <thread>
 
 struct TightCounters {
-    std::atomic<std::uint64_t> a{0}; // 0x00: 与 b 挤在同一条 64B 缓存行!
+    std::atomic<std::uint64_t> a{0}; // 0x00: 可能和 b 共享缓存行
     std::atomic<std::uint64_t> b{0}; // 0x08
 };
 struct AlignedCounters {
-    alignas(64) std::atomic<std::uint64_t> a{0}; // 0x00: 独占第 1 条缓存行
-    alignas(64) std::atomic<std::uint64_t> b{0}; // 0x40: 独占第 2 条缓存行
+    alignas(64) std::atomic<std::uint64_t> a{0}; // 0x00: 按假定的 64 字节间隔分开
+    alignas(64) std::atomic<std::uint64_t> b{0}; // 0x40: 按假定的 64 字节间隔分开
 };
 
 template <typename Counters>
@@ -303,14 +295,14 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra exp2_false_sharing.cpp -o exp2_false_s
 ./exp2_false_sharing
 ```
 
-- **预期输出与关键字段解读**（毫秒数随多核 CPU 型号波动，但通常相差 3~8 倍）：
+- **预期输出与关键字段解读**（下面仅演示如何记录测量值）：
 
 ```text
 Tight   (False Sharing) : 582 ms
 Aligned (Cache Isolated): 118 ms
 ```
 
-两个循环做的原子加次数、指令完全一模一样，仅仅因为在 `TightCounters` 里少了两行 `alignas(64)`，耗时就暴涨了近 5 倍！
+计数次数相同，时间差还受线程落在哪些核心、对象实际地址和机器负载影响。记录多轮结果并交换测试顺序。即使本机没有明显差距，也不能据此排除其他布局中的伪共享。
 
 ---
 
@@ -337,72 +329,24 @@ perf stat -e L1-dcache-loads,L1-dcache-load-misses,cache-misses ./exp2_false_sha
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 学习记录
 
-### 4.1 踩坑 1：无锁环形队列把 `head_` 和 `tail_` 挨着定义
-
-```diff
- template <typename T>
- class SpscRingBuffer {
--    std::atomic<std::size_t> head_{0};
--    std::atomic<std::size_t> tail_{0}; // ❌ 落入同一条 64B Cache Line, 吞吐腰斩!
-+    alignas(64) std::atomic<std::size_t> head_{0}; // ✅ 消费者独占一条缓存行
-+    alignas(64) std::atomic<std::size_t> tail_{0}; // ✅ 生产者独占一条缓存行
- };
-```
-
-- **原因**：在单生产者单消费者（SPSC）无锁队列中，生产者高频写 `tail_`、消费者高频写 `head_`。不加 `alignas(64)` 就会让这两个热点在两个核之间不停互相踢出缓存。
-
-### 4.2 踩坑 2：用 `std::memcmp` 比较包含填充字节（Padding）的结构体
-
-```diff
- struct Key { char k; int v; }; // k 与 v 之间有 3 字节未初始化 padding!
- Key a; a.k = 'A'; a.v = 1;
- Key b{'A', 1};
--bool same = (std::memcmp(&a, &b, sizeof(Key)) == 0); // ❌ 极大概率返回 false!
-+// ✅ C++20 直接生成逐成员比较运算符：bool operator==(const Key&) const = default;
-+bool same = (a.k == b.k && a.v == b.v);
-```
-
-- **原因**：栈上按字段赋值的结构体，中间 3 字节填充区保留的是栈上残留的随机垃圾数据。`std::memcmp` 逐字节比较会把垃圾字节也算进去，导致语义完全相等的两个对象比出 `false`。
-
-### 4.3 踩坑 3：对网络协议包直接加 `#pragma pack(1)` 后强转指针就地读写
-
-```diff
--#pragma pack(push, 1)
--struct PacketHeader { std::uint8_t flag; std::uint64_t seq; };
--#pragma pack(pop)
--const auto* hdr = reinterpret_cast<const PacketHeader*>(recv_buf + 1);
--std::uint64_t s = hdr->seq; // ❌ 若 recv_buf+1 非 8 字节对齐，ARM 直接 SIGBUS 且违背严格别名!
-+// ✅ 正解：定义普通对齐结构体，再用 std::memcpy 从字节流安全拷出
-+std::uint64_t seq_net{};
-+std::memcpy(&seq_net, recv_buf + 1 + 1, sizeof(seq_net));
-```
-
-- **原因**：取消对齐不仅会触发严格别名（Strict Aliasing）未定义行为，在非 x86 架构上直接解引用未对齐的多字节整数指针更是会直接让进程崩溃。
-
----
-
-## 五、自测与面试追问
-
-1. **什么是伪共享（False Sharing）？它和数据竞争（Data Race）有什么本质区别？单核 CPU 会出现伪共享吗？**
-2. **既然 `alignas(64)` 能消灭伪共享，能给工程里所有结构体都加上 `alignas(64)` 吗？**
-3. **如果线程 A 全程只读字段 `x`、线程 B 高频写入同一条缓存行里的字段 `y`，会发生伪共享吗？**
-
-> [!tip]- 💡 点击查看解析
-> 1. **性能 Bug vs 正确性 Bug；单核不会出现**：
->    - **数据竞争**是多线程并发访问同一内存位置且至少有一方为写（无同步），属于未定义行为，会导致计算结果错乱或崩溃。
->    - **伪共享**修改的是同一条 64B Cache Line 内的**不同独立变量**，程序结果 100% 正确，只是因为硬件 MESI 缓存行反复失效导致吞吐量骤降。
->    - 单核只有一个物理 L1 Data Cache，线程切换复用同一份物理缓存，不会产生跨核缓存一致性抢占。
-> 2. **绝对不能！**
->    - 过度对齐会让原本只有 8 字节的对象硬生生膨胀到 64 字节（体积扩大 8 倍）。如果放进 `std::vector` 遍历，L1 Cache 能装下的有效对象数量缩水 8 倍，缓存命中率会严重恶化。它只能精准用在多线程高频修改的共享热点字段上。
-> 3. **会！而且在生产环境极为常见**：
->    - 只要有一方高频写入该缓存行，MESI 协议就会把只读核心 L1 中的整条缓存行置为 Invalid，迫使只读线程每次读 `x` 都发生 L1 Cache Miss 重新回主存或跨核拉取。因此**高频写字段不仅要和其他写字段隔离，也要和纯热读的配置字段隔离**。
-
----
-
-## 六、本课通关打卡
+下列打卡沿用原有进度。已勾选表示过去做过对应实验。
 
 - [ ] 能徒手算出任意含嵌套成员的结构体 `sizeof`、各字段偏移量，并能用位运算写出 $O(1)$ 对齐圆整公式。
 - [ ] 已在本地分步编译运行 `exp1_layout.cpp` 与 `exp2_false_sharing.cpp`，亲眼确认 `alignas(64)` 带来的偏移变化与并发耗时差距。
 - [ ] 牢记严禁用 `std::memcmp` 比较带 Padding 的结构体，且只在多核高频写热点上精准使用 `alignas(64)`。
+
+## 规则依据
+
+[C++20 工作草案 N4861 · basic.align](https://github.com/cplusplus/draft/blob/n4861/source/basic.tex#L4190)　核对要点为对象类型与地址对齐约束。2026-12-15 对照草案源文件。书单供延伸阅读。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**　[[CPP-24_new_delete_placement_new与malloc区别]]
+- **下一课**　[[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]]
+- **进度打勾**：[[00_学习总控台(MOC)#02. 现代 C++ 从零到工业级实战（40 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

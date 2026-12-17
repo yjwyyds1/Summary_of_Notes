@@ -13,6 +13,7 @@ source_books:
   - "《C++ Core Guidelines》R.20, R.21, I.27"
 prerequisites:
   - "[[CPP-15_RAII资源获取即初始化与异常栈展开]]"
+  - "[[CPP-18_左右值分类移动构造与std_move真相]]"
   - "[[CPP-24_new_delete_placement_new与malloc区别]]"
 status: todo
 estimated_minutes: 35
@@ -25,109 +26,396 @@ tags:
   - interview-high-freq
 ---
 
-# CPP-26：unique_ptr、自定义删除器与 Pimpl 惯用法
+# CPP-26　用 unique_ptr 表达唯一释放责任
 
-> [!abstract] 🧭 本课定位
-> 学完本课后，你能写出体积只有 8 字节的零开销自定义删除器托管任意 C 资源句柄，并能亲手搭建多文件分离的 Pimpl 编译防火墙，彻底看懂不完整类型报错的底层编译原因。
-> - **上一课**：[[CPP-25_内存对齐alignas结构体填充与伪共享]] ｜ **下一课**：[[CPP-27_shared_ptr控制块解剖与线程安全边界]]
-> - **跨学科联动**：[[CPP-15_RAII资源获取即初始化与异常栈展开]] · [[CPP-17_析构拷贝控制与三五零法则]]
+第 26 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-27](<CPP-27_shared_ptr控制块解剖与线程安全边界.md>)
 
----
+**学完要能做到**　从入口签名区分观察、转交、替换与放弃管理。
 
-## 一、为什么需要这个设计？（从痛点到直觉）
+**先修**　[CPP-15 用对象守住每条退出路径](<../03_RAII、面向对象与多态底层机制/CPP-15_RAII资源获取即初始化与异常栈展开.md>) · [CPP-18 std::move 到底改变了什么](<../03_RAII、面向对象与多态底层机制/CPP-18_左右值分类移动构造与std_move真相.md>) · [CPP-24 存储分配和对象构造分开看](<CPP-24_new_delete_placement_new与malloc区别.md>)
 
-在传统 C++ 工程里，裸指针 `Widget*` 永远带着两个无解的噩梦：第一是**所有权模糊**（拿到指针的函数不知道自己只是借用，还是有责任 `delete` 它）；第二是**资源释放手段单一**（`FILE*` 要用 `fclose`，`sqlite3*` 要用 `sqlite3_close`，难道每接一个 C 库就要手写一套重复的 RAII 包装类吗？）。
+## 先解决一个问题
 
-与此同时，大型 C++ 项目还有另一大工程痛点——**头文件级联重编译**。只要你在公共类 `Widget.hpp` 里偷偷加了一个私有成员 `std::unordered_map<int, std::string> cache_;`，工程里所有 `#include "Widget.hpp"` 的 500 个 `.cpp` 文件都必须被迫重新编译 20 分钟，甚至破坏动态库的 ABI 二进制布局。
+一份订单快照由解析器建立，校验器只想读，队列最终接管。若三个模块都接收相同的裸指针，调用点无法告诉你谁应当释放。把需要负责销毁的角色编码进类型，再让每次跨模块交接都在代码里清楚可见。
 
-`std::unique_ptr` 用零运行时代价同时治好了这两种病：
+### 所有权和可访问性是两条线
 
-- **自定义删除器**：把释放逻辑编码进 `unique_ptr` 的第二个模板参数中，利用空基类优化让 8 字节指针直接托管任何 C 句柄，离开作用域自动精准释放。
-- **Pimpl（Pointer to Implementation）**：在头文件里只放一根前向声明指针 `std::unique_ptr<Impl> pimpl_;`，把所有私有成员与重型第三方头文件全关进 `.cpp` 内部，立起一道坚固的“编译防火墙”。
+`unique_ptr<Order>` 表达当前这个包装器对资源承担独占的销毁责任。它允许别人通过指针或引用临时观察目标，因此独占不代表程序中只能存在一个地址值。`std::make_unique<Order>`(5) 创建并管理一个对象，星号取得目标引用，箭头访问成员，get 只取得观察地址。把 get 的结果交给另一个拥有者会产生重复回收风险。读者不需要延长寿命时，接受 const Order& 可以兼容栈对象与不同拥有策略。
 
-> [!summary] ⚡ 核心结论
-> 1. **零开销独占**：`std::unique_ptr` 没有控制块、没有原子计数，禁止拷贝只能 `std::move`；搭配默认或无状态仿函数删除器，体积和裸指针完全一样（**8 字节**）。
-> 2. **删除器决定大小与内联**：优先使用**无状态仿函数**或 **C++20 无捕获 Lambda**（保持 8B 且可内联）；直接传入**函数指针**会让体积翻倍到 **16B** 且阻止内联。
-> 3. **优先用 `std::make_unique`**：消除重复类型名并保证异常安全（只有在传入自定义删除器或大括号聚合初始化时直接构造）。
-> 4. **Pimpl 头分离铁律**：头文件里**只声明** `~Widget();` 和移动操作；必须把 `Widget::~Widget() = default;` 等定义写到 `.cpp` 中 **`struct Widget::Impl` 完整定义之后**。
+### 移动不会把订单搬到另一个地址
 
----
+创建 q 并以 std::move(p) 初始化，移动构造把管理职责交给 q。对标准 unique_ptr 的这次非自移动，p 变空，q 保存原先的地址。之前取得的观察地址如果目标仍活着可以继续使用，直到 q 释放或替换它。reset 让包装器管理新的指针并按删除策略清理旧目标。release 返回旧指针并让包装器不再负责它，接管责任落在调用者手中，后续若发生提前退出就可能泄漏。
 
-## 二、核心原理分步讲透
-
-### 2.1 自定义删除器的内存布局：8 字节 vs 16 字节
-
-`std::unique_ptr<T, Deleter>` 不仅要保存资源指针 `T* ptr_`，还要保存一份删除器 `Deleter` 实例。决定它占 8 字节还是 16 字节的分水岭，在于 `Deleter` **有没有运行时状态**。
-
-```mermaid
-flowchart TD
-    subgraph C1["Case 1: 无状态仿函数删除器 FileCloser — sizeof = 8B (与裸指针一致)"]
-        direction LR
-        P1["0x00..0x07: FILE* ptr_ (8B)"] --> D1["偏移重叠 (0B): FileCloser 空对象压缩"]
-        D1 -.->|"编译期静态绑定并内联"| F1["析构直接展开 fclose(ptr_)"]
-    end
-    subgraph C2["Case 2: 函数指针删除器 int(*)(FILE*) — sizeof = 16B (体积翻倍)"]
-        direction LR
-        P2["0x00..0x07: FILE* ptr_ (8B)"] --> D2["0x08..0x0F: 函数指针 deleter_ (8B)"]
-        D2 -.->|"运行时读取地址间接跳转"| F2["析构通过函数指针调用 (*deleter_)(ptr_)"]
-    end
-```
-
-| 实例类型 | 字节偏移 | 占用大小 | 内部存储字段 | 底层布局机制 |
-| :--- | :---: | :---: | :--- | :--- |
-| **`std::unique_ptr<FILE, FileCloser>`** | `0x00..0x07` | 8 B | `FILE* ptr_` | 资源句柄裸指针 |
-| | *(共享地址)* | **0 B** | `FileCloser` 实例 | EBO / `[[no_unique_address]]` 空对象压缩 |
-| **`std::unique_ptr<FILE, decltype(&std::fclose)>`** | `0x00..0x07` | 8 B | `FILE* ptr_` | 资源句柄裸指针 |
-| | `0x08..0x0F` | **8 B** | `int (*deleter_)(FILE*)` | 保存运行期目标函数入口地址 |
-
-- **无状态仿函数 / 无捕获 Lambda**：没有成员变量，借助上一课学过的空基类优化（EBO）或 C++20 `[[no_unique_address]]`，删除器成员被压缩到 **0 字节**，析构调用在编译期直接静态内联展开。
-- **函数指针（如 `decltype(&std::fclose)`）**：在类型系统眼里，“所有 `int (*)(FILE*)` 签名的函数指针”都是同一个类型，运行时具体指向哪个函数必须存进对象内部，导致 `sizeof` 膨胀为 **16 字节**；更危险的是，构造时如果忘了传入第二个参数 `&std::fclose`，函数指针会默认初始化为 `nullptr`！
-
-| 删除器写法 | `sizeof(unique_ptr)` | 能否编译期内联 | 推荐度 |
-| :--- | :---: | :---: | :--- |
-| **无状态仿函数** `struct Closer { void operator()(FILE* f) const; };` | **8 bytes** | ✅ 可以 | **⭐⭐⭐⭐⭐（工业首选，可跨模块复用）** |
-| **无捕获 Lambda** `decltype([](FILE* f){ std::fclose(f); })` | **8 bytes** | ✅ 可以 | **⭐⭐⭐⭐（C++20 局部一次性简洁写法）** |
-| **函数指针** `decltype(&std::fclose)` | 16 bytes | ❌ 间接跳转 | ⭐⭐（体积翻倍且构造必须显式传指针） |
-
-### 2.2 Pimpl 编译防火墙与“不完整类型报错”的完整推演
-
-在头文件 `widget.hpp` 里，我们不想让调用方 `client.cpp` 看到 `<unordered_map>` 等重型实现细节，于是只写前向声明 `struct Impl;`：
+## 跟踪一次执行
 
 ```mermaid
 flowchart LR
-    A["client.cpp (#include widget.hpp)"] --> B["widget.hpp (仅前向声明 struct Impl; 并声明 ~Widget();)"]
-    B -.->|"重型私有成员与头文件对 client.cpp 完全不可见!"| C["widget.cpp (定义完整 struct Widget::Impl + 重型头文件)"]
-    C --> D["Widget::~Widget() = default; (此时 Impl 完整, default_delete 编译通过!)"]
+    N0["创建资源"] --> N1["借用裸指针"] --> N2["移交给 q"] --> N3["reset 释放"]
 ```
 
-很多初学者踩过这个坑：在 `widget.hpp` 里偷懒不写 `~Widget();`，或者直接写成 `~Widget() = default;`，结果 `client.cpp` 一编译就炸出 `invalid application of 'sizeof' to incomplete type 'Widget::Impl'`。原因就在这三步链条里：
+| 动作 | 谁要释放 | 观察者能否读取 |
+| --- | --- | --- |
+| make_unique 后 | p | 可以 |
+| 取 get | 仍然是 p | 可以 |
+| 移动到 q | q | 目标位置未因转交改变 |
+| 调用 q.reset | 旧资源已释放 | 旧借用不能再用 |
 
-1. **隐式内联生成析构**：如果你在头文件里没声明 `~Widget();`（或写了 `= default`），编译器在编译 `client.cpp` 时，会在 `Widget` 离开作用域处就地隐式生成 `~Widget()` 的实现代码。
-2. **触发 `default_delete` 静态断言**：生成 `~Widget()` 必须调用成员 `pimpl_` 的析构函数，即实例化 `std::default_delete<Impl>::operator()`。而标准库源码第一行就是 `static_assert(sizeof(Impl) > 0, "can't delete an incomplete type")`。
-3. **不完整类型撞墙**：可 `client.cpp` 只读过 `widget.hpp`，里面只有一句前向声明 `struct Impl;`，编译器根本不知道 `Impl` 有多大，当场编译失败！
+### 对照代码读懂每一步
 
-只要你在 `widget.hpp` 里**仅声明 `~Widget();`**，再把 `Widget::~Widget() = default;` 写进 `widget.cpp` 中 `struct Widget::Impl { ... };` 的后面，问题就迎刃而解：`client.cpp` 只需要生成一条调用外部符号 `_ZN6WidgetD1Ev` 的指令，真正的 `default_delete<Impl>` 实例化被完美推迟到了已经看到完整 `Impl` 的 `widget.cpp` 中！
+地址和释放责任分开记录。get 返回的地址没有额外的释放权，移动后这个地址仍能指向同一份对象。reset 后不再访问它。release 则交出指针且不调用删除器，接收方必须明确承担释放职责。使用 Pimpl 时还要把需要完整实现类型的销毁操作放到实现文件。
 
-#### 为什么移动构造和移动赋值也必须搬到 `.cpp`？
+## 主实验
 
-- **移动构造**：一旦我们在头文件手动声明了 `~Widget();`，编译器就会取消自动生成移动构造与移动赋值（参见 [[CPP-17_析构拷贝控制与三五零法则]]）。
-- **移动赋值**：就算强行在头文件写 `Widget& operator=(Widget&&) = default;`，当执行 `w2 = std::move(w1);` 时，必须先销毁 `w2` 原先持有的旧 `pimpl_`，同样会瞬间实例化 `std::default_delete<Impl>` 并触发不完整类型报错！因此**析构、移动构造、移动赋值三者必须统一在 `.hpp` 声明，在 `.cpp` `= default`**。
+<!-- lesson:main -->
+```cpp
+#include <cassert>
+#include <memory>
+#include <utility>
+struct Order {
+    int qty;
+};
+int inspect(const Order &x) {
+    return x.qty;
+}
+int main() {
+    // 唯一拥有者从 p 变为 q，观察指针不能负责释放。
+    auto p = std::make_unique<Order>(Order{5});
+    auto *observed = p.get();
+    auto q = std::move(p); // 仅转交管理职责。
+    assert(!p && q.get() == observed && inspect(*q) == 5);
+    q.reset();
+    assert(!q); // 此后不再读取 observed。
+}
+```
 
-### 2.3 工厂契约与非所有权传参规范（R.30）
+本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
 
-`std::unique_ptr` 在接口设计上还有两条极有用的工程习惯：
+### 非内存资源和 Pimpl 的共同点
 
-- **工厂函数返回 `std::unique_ptr<Base>`**：它是一个**单向零成本升级契约**——调用方拿回去可以直接移动赋值给 `std::shared_ptr<Base> sp = make_widget();`；如果调用方只需独占使用，就完全不用付出控制块和原子计数的代价。反过来，如果工厂一开始就返回 `shared_ptr`，就再也退不回轻量级独占模式了。
-- **借用读取不传智能指针**：如果函数只是读取或修改对象内容而**不接管生命周期**，参数请直接写 `const Widget&` 或 `Widget*`，不要写 `const std::unique_ptr<Widget>&`，后者会强迫调用方必须把对象建在堆上并用 `unique_ptr` 包装。
+C 接口可能要求用 fclose 或特定的销毁函数收尾。删除器就是将这个动作与指针绑定的策略，类型和状态可能影响包装器大小。Pimpl 则让头文件只声明 Impl，公开类持有 unique_ptr<Impl>。在能看到完整定义的实现文件中再定义外层析构，确保默认删除器执行处具备所需信息。用户声明析构时要重新考虑是否需要显式提供移动操作。隐藏成员布局可以减小重编译范围，但一次间接访问和独立分配也有代价。
 
-> [!note]- 🔎 进阶拓展：Copyable Pimpl、Fast Pimpl 与不初始化大数组
-> - **需要值语义拷贝怎么办？（Copyable Pimpl）**：在头文件额外声明 `Widget(const Widget&);` 与 `Widget& operator=(const Widget&);`，在 `.cpp` 里写深拷贝构造：`pimpl_(rhs.pimpl_ ? std::make_unique<Impl>(*rhs.pimpl_) : nullptr)`。
-> - **追求零堆分配？（Fast Pimpl）**：在头文件直接预留 `alignas(64) std::byte storage_[kSize];`，在 `.cpp` 里用上一课学过的 placement new 原地构造 `Impl`，并用 `static_assert(sizeof(Impl) <= sizeof(storage_))` 守卫空间（代价是改动 `kSize` 会影响头文件 ABI 大小）。
-> - **C++20 大数组跳过清零开销**：分配 100MB 字节接收缓冲区时，用 `std::make_unique_for_overwrite<std::byte[]>(100'000'000)` 替代 `make_unique`，避免提前触发全量清零与大量 OS 缺页中断。
+### 怎样从参数签名判断调用方还能做什么
 
----
+按值接收 unique_ptr 通常表示接管，调用方要明确移动。传 unique_ptr& 允许替换拥有者。传 const unique_ptr& 限制包装器重新绑定，却不自动令所指对象只读。只读目标的契约最好直接写成 const Order& 或指向 const Order 的指针。
 
-## 三、动手实践：分步拆解与可运行实验
+### 四个相近的句子分别转移了什么
+
+| 操作 | 原拥有者 | 调用者责任 |
+| --- | --- | --- |
+| get | 不变 | 只借用，不重复删除 |
+| move 构造另一个 unique_ptr | 成功转移后为空 | 由新拥有者管理 |
+| release | 变空但不调用删除器 | 接收裸指针并安排匹配释放 |
+| reset | 替换或清空并处理旧资源 | 避免把自身仍在管理的裸指针传回 |
+
+## 用同一条规则解释更多情况
+
+先尝试回答“为什么把当前 get 的地址交给自己的 reset 是错误的？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
+
+<!-- roadmap135:begin -->
+### P029
+
+把查询、消费和替换订单写成三个函数，在签名上区分只观察、接管与修改调用方的拥有者。
+
+> [!example]- 所有权接口 · Smart Pointers
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 从释放责任倒推类型。仅借用传引用，唯一拥有用 unique_ptr，确有共同寿命才引入 shared_ptr。为对象加析构日志，核对最后一个所有者何时离开。
+>
+> 按值接收 unique_ptr 表达所有权转交，按值接收 shared_ptr 可以延长寿命。只读取内容时用引用可以让接口适配栈对象，调用方负责确保借用期。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["工厂独占创建"]
+>     N0 --> N1["临时借用"]
+>     N1 --> N2["转交共享"]
+>     N2 --> N3["最后释放"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <memory>
+>
+> // 按值接收 unique_ptr 表达所有权转交，按值接收 shared_ptr 可以延长寿命。
+> int observe(const int &x) {
+>     return x;
+> }
+>
+> int main() {
+>     // 观察接口只接收对象本身，不要求调用者改变所有权策略。
+>     auto a = std::make_unique<int>(6);
+>     // 预期结果　源为空，新拥有者能读到 6
+>     assert(observe(*a) == 6);
+>
+>     std::shared_ptr<int> b = std::move(a);
+>
+>     assert(!a && observe(*b) == 6);
+> }
+> ```
+>
+> **预期结果**　源为空，新拥有者能读到 6。
+>
+> **面试自测**
+>
+> **智能指针作为函数参数透露什么？**
+>
+> > [!answer]- 展开参考回答
+> > 按值接收 unique_ptr 表达所有权转交，按值接收 shared_ptr 可以延长寿命。结合程序说明时，观察接口只接收对象本身，不要求调用者改变所有权策略。
+>
+> **实战练习**
+>
+> 把观察函数用于栈上的 int，再让共享者提前释放，保证借用只发生在释放前。
+>
+> > [!tip]- 验收思路与错误定位
+> > 让 observe 接受普通局部变量与独占资源。两次都能取值，不应改变任何强引用计数。若接口改为 shared_ptr 按值，栈上对象就被迫考虑额外的所有权问题。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P032
+
+让删除动作同时记录释放次数。先移动再 reset，核对究竟哪个句柄触发删除器。
+
+> [!example]- 独占指针与删除器 · unique_ptr
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 移动转移释放责任，移动后源指针为空。get 只观察，release 放弃管理且不会释放对象。比较 reset 与 release 时写清后者的接管者。
+>
+> release 返回保存的指针并清空拥有者，调用者必须安排回收。reset 则让旧资源经删除器释放。删除器引用的外部状态必须比拥有者活得久。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["独占资源"]
+>     N0 --> N1["移动接管"]
+>     N1 --> N2["源为空"]
+>     N2 --> N3["reset触发删除器"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <memory>
+>
+> int main() {
+>     // 删除器捕获计数器引用，因此计数器必须覆盖指针的整个寿命。
+>     int freed = 0;
+>     auto del = [&](int *p) {
+>         ++freed;
+>         delete p;
+>     };
+>
+>     std::unique_ptr<int, decltype(del)> a(new int(1), del);
+>     auto b = std::move(a);
+>
+>     // 预期结果　删除器恰好执行一次
+>     assert(!a);
+>     b.reset();
+>     assert(freed == 1);
+> }
+> ```
+>
+> **预期结果**　删除器恰好执行一次。
+>
+> **面试自测**
+>
+> **release 与 reset 为什么不能互换？**
+>
+> > [!answer]- 展开参考回答
+> > release 返回保存的指针并清空拥有者，调用者必须安排回收。结合程序说明时，删除器捕获计数器引用，因此计数器必须覆盖指针的整个寿命。
+>
+> **实战练习**
+>
+> 将 release 的结果立刻交给同类型的新拥有者，仍要求只释放一次。
+>
+> > [!tip]- 验收思路与错误定位
+> > 删除器含外部计数器时，接管方不仅要获得裸地址，还要继承匹配的删除器。优先整体移动拥有者，避免 release 与重新包装之间出现抛异常的空档。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P084
+
+把实现细节移出头文件。将析构定义放回头文件试编译，定位删除器何时需要完整类型。
+
+> [!example]- 隐藏实现 · Pimpl
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 头文件只声明 Impl 并保存 unique_ptr&lt;Impl>。在实现可见的 cpp 定义析构。改动私有字段后检查依赖方是否仍需重新编译，并评估额外分配。
+>
+> 默认删除器执行删除时需要完整类型。类外定义析构可把实例化位置移到实现已知处。指针间接访问和分配有成本，隐藏布局也不能保证所有 ABI 改动都兼容。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["头文件持有指针"]
+>     N0 --> N1["实现文件补全Impl"]
+>     N1 --> N2["构造分配"]
+>     N2 --> N3["析构释放"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <memory>
+>
+> // 默认删除器执行删除时需要完整类型。
+> class Box {
+>     struct Impl;
+>     std::unique_ptr<Impl> p;
+>
+>   public:
+>     Box();
+>     ~Box();
+>     int get() const;
+> };
+> struct Box::Impl {
+>     int n = 5;
+> };
+> Box::Box() : p(std::make_unique<Impl>()) {
+> }
+> Box::~Box() = default;
+> int Box::get() const {
+>     return p->n;
+> }
+>
+> int main() {
+>     // 实现类型完整后才定义析构，消费侧只通过公开成员访问结果。
+>     Box b;
+>
+>     // 预期结果　接口读取隐藏值 5
+>     assert(b.get() == 5);
+> }
+> ```
+>
+> **预期结果**　接口读取隐藏值 5。
+>
+> **面试自测**
+>
+> **析构为什么放到实现文件？**
+>
+> > [!answer]- 展开参考回答
+> > 默认删除器执行删除时需要完整类型。结合程序说明时，实现类型完整后才定义析构，消费侧只通过公开成员访问结果。
+>
+> **实战练习**
+>
+> 在 Impl 定义之前分割头与源，单独编译消费方，改变私有字段后确认头内容未变。
+>
+> > [!tip]- 验收思路与错误定位
+> > 将公开声明和实现拆开后，让单独的 main 只包含公共头。若析构在消费方实例化时报不完整类型，核对析构及可能需要清理成员的构造定义是否已移到实现文件。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P091
+
+把本课的独占句柄放到不同语言模式对照，区分类型首次可用和便利工厂首次可用的版本。
+
+> [!example]- 历史草案兼容性 · C++ 0x
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 这是 C++11 制定期间的历史称呼。读旧构建脚本时记录旧编译器和启用的实验特性，迁移到明确的标准模式后重新验证，避免认作另一套后续标准。
+>
+> 标准定稿前的实现可能只提供部分草案功能。迁移需要把实际依赖的语法和库接口分别缩减为小程序，记录当前编译器能否支持，不能只根据开关名推断。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["历史编译开关"]
+>     N0 --> N1["确认实际模式"]
+>     N1 --> N2["探测移动语义"]
+>     N2 --> N3["测试资源转移"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <memory>
+> #include <utility>
+>
+> int main() {
+>     // 特意采用 C++11 写法，避免用后续版本的辅助函数模糊最低要求。
+>     std::unique_ptr<int> p(new int(3));
+>
+>     std::unique_ptr<int> q(std::move(p));
+>     // 预期结果　资源移到 q，值为 3
+>     assert(!p && *q == 3);
+> }
+> ```
+>
+> **预期结果**　资源移到 q，值为 3。
+>
+> **面试自测**
+>
+> **看到旧工程写 0x 能断定完整支持 C++11 吗？**
+>
+> > [!answer]- 展开参考回答
+> > 标准定稿前的实现可能只提供部分草案功能。结合程序说明时，特意采用 C++11 写法，避免用后续版本的辅助函数模糊最低要求。
+>
+> **实战练习**
+>
+> 用 -std=c++11 重编此例，另试 make_unique 观察它需要后续标准。
+>
+> > [!tip]- 验收思路与错误定位
+> > 将独占指针初始化替换成 make_unique 并以严格 C++11 模式编译。若扩展环境放行，核对标准模式和库宏，不能据此把后来的接口写入 C++11 可移植约定。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+### 到其他章节验证
+
+以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
+
+- [P106 构建依赖图](<../../01_Linux与工程工具链/03_Modern_CMake与自动化测试/ENG-06_Modern_CMake核心Target与属性传播.md#P106>)　把隐藏实现的三个文件画成目标依赖图。改动头文件和实现文件分别触发哪些重编译？
+- [P107 CMake目标传播](<../../01_Linux与工程工具链/03_Modern_CMake与自动化测试/ENG-06_Modern_CMake核心Target与属性传播.md#P107>)　把头文件路径和所需语言标准声明在正确的目标上。用单独的消费者验证传播。
+- [P108 Makefile增量规则](<../../01_Linux与工程工具链/03_Modern_CMake与自动化测试/ENG-06_Modern_CMake核心Target与属性传播.md#P108>)　只修改实现文件再构建。通过规则与时间戳解释哪些命令被跳过。
+- [P109 Ninja重建判断](<../../01_Linux与工程工具链/03_Modern_CMake与自动化测试/ENG-06_Modern_CMake核心Target与属性传播.md#P109>)　在相同依赖图下观察一次增量构建，定位使目标重新生成的具体输入。
+
+## 合上代码做一次复盘
+
+**面试问题**　为什么把当前 get 的地址交给自己的 reset 是错误的？
+
+> [!tip]- 回答与理由
+> reset 不负责识别这种错误自重置。旧指针会被交给删除器，包装器可能留下已经失效的同一地址。后面再解引用或销毁会出错。不要靠运行这种反例验证；用资源计数器观察正确的跨对象转交即可。
+
+**独立练习**　让生产函数返回一个拥有订单的对象，校验函数只接收 const 引用，消费函数按值取得拥有者。给删除器加入计数，并验证成功与拒绝路径都只释放一次。。
+
+> [!success]- 验收与解法
+> 若校验失败应由原拥有者在退出时清理，成功则由消费端清理。计数器必须比所有删除器实例活得久。不要为记录日志误夺所有权，也不要让释放函数把异常传播到析构边界之外。
+
+**下一步**　[CPP-27 把共享对象与控制块分开追踪](<CPP-27_shared_ptr控制块解剖与线程安全边界.md>)。下一课要解决的问题是如何解释别名构造、最后一次释放与并发访问的三个边界。
+
+## 第二遍精读与对照实验
+
+建议读完[CPP-30 让类型和长度成为编译期参数](<../05_泛型模板、STL容器算法与C++20现代特性/CPP-30_类模板特化偏特化与非类型模板参数.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
 
 本节拆成 **2 个独立实验**：实验 1 单文件验证删除器体积（8B vs 16B）；实验 2 真正拆成 `widget.hpp`、`widget.cpp`、`client.cpp` 三个独立文件分步编译，亲手验证编译防火墙与经典报错。
 
@@ -337,63 +625,24 @@ g++ -std=c++20 -c client.cpp -o client.o
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 学习记录
 
-### 4.1 踩坑 1：同一裸指针交给两个 `unique_ptr`，或用 `unique_ptr<T>` 接管 `new T[]`
-
-```diff
--int* raw = new int(5);
--std::unique_ptr<int> p1(raw), p2(raw);   // ❌ Double Free 必爆!
--std::unique_ptr<int> arr(new int[10]);   // ❌ 析构误调 delete 而非 delete[], 堆损坏!
-+auto p1 = std::make_unique<int>(5);      // ✅ 裸指针不落地，所有权唯一受控
-+auto arr = std::make_unique<int[]>(10);  // ✅ 数组特化版 (业务层首选 std::vector<int>)
-```
-
-- **原因**：`unique_ptr` 默认使用 `delete`；把同一裸指针塞给两个独立 `unique_ptr` 必定重复释放；接管数组时必须使用 `unique_ptr<T[]>` 特化版才会调用 `delete[]`。
-
-### 4.2 踩坑 2：只因“函数接收智能指针看着更现代”就写 `const std::unique_ptr<Widget>&`
-
-```diff
--void render(const std::unique_ptr<Widget>& w); // ❌ 强迫调用方必须堆分配且包成 unique_ptr
-+void render(const Widget& w);                  // ✅ 只借用读取时，传引用或裸指针即可
-```
-
-- **原因**：根据 `C++ Core Guidelines R.30`，只有当函数要**夺走所有权**（Sink）时才按值传 `std::unique_ptr<Widget>`；只是读取或操作对象状态，传 `const Widget&` 或 `Widget*` 能同时兼容栈对象、`unique_ptr` 和 `shared_ptr`。
-
-### 4.3 踩坑 3：Pimpl 移动后忘记判空 `pimpl_`
-
-```diff
- void Widget::greet() const {
--    std::cout << pimpl_->name << "\n";     // ❌ 若当前对象刚被 std::move 走，空指针解引用崩溃!
-+    if (pimpl_) std::cout << pimpl_->name << "\n"; // ✅ moved-from 状态 pimpl_ 为 nullptr
- }
-```
-
-- **原因**：`Widget w2 = std::move(w1);` 执行后，`w1.pimpl_` 会被合法置空。所有公开成员函数如果允许被 moved-from 对象调用，必须先判空或声明前置条件。
-
----
-
-## 五、自测与面试追问
-
-1. **`p.release()` 和 `p.reset()` 有什么本质区别？哪一个丢弃返回值会立刻内存泄漏？**
-2. **为什么工厂函数（Factory）最推荐返回 `std::unique_ptr<Base>` 而不是 `std::shared_ptr<Base>`？**
-3. **为什么用 `std::unique_ptr` 实现 Pimpl 时析构函数必须放 `.cpp` 定义，而 `std::shared_ptr` 却不需要？**
-
-> [!tip]- 💡 点击查看解析
-> 1. **“交出控制权” vs “销毁旧对象”**：
->    - `p.release()` 仅仅把内部指针置为 `nullptr` 并返回原裸指针，**绝不释放内存**；如果调用方没接住返回值就丢弃，当场内存泄漏。
->    - `p.reset(new_ptr)` 会先用删除器**销毁当前托管的旧对象**，再去接管新指针（无参 `p.reset()` 等价于 `p = nullptr;`）。
-> 2. **单向零成本升级契约**：
->    - `std::unique_ptr` 可以通过移动构造无缝隐式升级为 `std::shared_ptr`（`std::shared_ptr<Base> sp = factory();`），反之无法降级。
->    - 返回 `unique_ptr` 把主动权留给调用方：需要独占就享受零控制块开销，需要共享时再由调用方按需升级。
-> 3. **编译期静态绑定 vs 构造期类型擦除**：
->    - `unique_ptr` 把删除器 `default_delete<Impl>` 作为类型的一部分静态绑定在析构点展开，因此析构所在编译单元必须看到完整的 `Impl` 定义（`sizeof(Impl) > 0`）。
->    - `shared_ptr` 在**构造函数**（在 `widget.cpp` 中执行）里就已经把调用 `delete` 的类型擦除函数指针存进了控制块；到 `client.cpp` 析构时只需通过控制块指针间接调用，无需知道 `Impl` 的布局。但 `shared_ptr` 多出控制块堆分配与原子计数开销，因此 Pimpl 首选仍是 `unique_ptr`。
-
----
-
-## 六、本课通关打卡
+下列打卡沿用原有进度。已勾选表示过去做过对应实验。
 
 - [ ] 能画出无状态仿函数删除器（8B）与函数指针删除器（16B）的内存布局差异，并解释 EBO / `[[no_unique_address]]` 的作用。
 - [ ] 已在本地用三文件（`widget.hpp`、`widget.cpp`、`client.cpp`）分步编译运行过 Pimpl，并亲手复现过 `sizeof incomplete type` 经典报错。
 - [ ] 牢记 `release()` 与 `reset()` 的区别、工厂函数优先返回 `std::unique_ptr`，以及借用传参优先用 `T&` / `T*`。
+
+## 规则依据
+
+[C++20 工作草案 N4861 · unique.ptr.single.modifiers](https://github.com/cplusplus/draft/blob/n4861/source/utilities.tex#L9006)　核对要点为release 与 reset 对原有资源的不同效果。2026-12-15 对照草案源文件。书单供延伸阅读。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**　[[CPP-25_内存对齐alignas结构体填充与伪共享]]
+- **下一课**　[[CPP-27_shared_ptr控制块解剖与线程安全边界]]
+- **进度打勾**：[[00_学习总控台(MOC)#02. 现代 C++ 从零到工业级实战（40 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
