@@ -106,7 +106,7 @@ struct pollfd {
 ```mermaid
 flowchart TD
     subgraph Before["删除前: pfds.size() == 4 (当前循环正在处理下标 i = 1)"]
-        direction LR
+        direction TB
         B0["下标 [0]: fd=3 (lfd)"]
         B1["下标 [1]: fd=5 (已断开, 当前 i=1)"]
         B2["下标 [2]: fd=7"]
@@ -117,7 +117,7 @@ flowchart TD
     end
 
     subgraph After["删除后: pfds.size() == 3 (保持 i = 1 不变!)"]
-        direction LR
+        direction TB
         A0["下标 [0]: fd=3 (lfd)"]
         A1["下标 [1]: fd=9 (原队尾元素, 下轮原地检查)"]
         A2["下标 [2]: fd=7"]
@@ -521,3 +521,13 @@ int nready = poll(pfds.data(), pfds.size(), 5000);
 - [ ] 能清晰说出 `struct pollfd` 三个字段的职责，以及 `poll()` 相比 `select()` 解决的三大痛点。
 - [ ] 已在本地按步骤 1~4 编译运行 `net06_pollserver.cpp`，看懂了输出中 `fd=7` 断开时队尾 `fd=9` 覆盖到 `index [1]` 的 Swap-and-Pop 过程。
 - [ ] 完成 3.3 节的两个小改动实验，理解为什么遍历动态扩容的 `pfds` 必须用下标驱动 `while` 循环且删除分支绝不能递增 `i`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-05_非阻塞IO_select与多人广播聊天室]]
+- **下一课**：[[NET-07_TCP短写sendall分帧与pack754序列化]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

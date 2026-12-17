@@ -59,7 +59,7 @@ Linux 2.5.44 引入的 `epoll` 彻底颠覆了这个模式——它把“每天�
 当你在代码中调用 `int epfd = epoll_create1(EPOLL_CLOEXEC)` 时，Linux 内核在内部创建了一个核心结构体 `struct eventpoll`，它内部装着两件核心容器：
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["1. epoll_ctl(ADD / MOD / DEL)"] --> B["内核红黑树 rbr: O(log N) 存放所有被监控的 epitem"]
     C["2. 网卡收包触发软中断"] --> D["触发 Socket 等待队列回调 ep_poll_callback"]
     D --> E["将就绪的 epitem 链入双向链表 rdllist: O(1)"]
@@ -425,3 +425,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 - [ ] 能脱口而出 `epoll` 内核红黑树 `rbr`、中断回调 `ep_poll_callback` 与就绪双链表 `rdllist` 的协作流程
 - [ ] 已在本地分步编译运行 `net08_epoll_et.cpp`，确认 16B 小缓冲分 3 次循环排干 43B 载荷，并亲手测试去掉 `while` 后的 ET 卡死现象
 - [ ] 牢记 ET 强制 `O_NONBLOCK` 循环至 `EAGAIN`、`EPOLLOUT` 按需启停、先 `DEL` 后 `close` 以及主从 Reactor 架构分工
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-07_TCP短写sendall分帧与pack754序列化]]
+- **下一课**：[[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

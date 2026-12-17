@@ -58,7 +58,7 @@ tags:
 ### 2.1 TCP 异步收发流水线与优雅半关闭（`shutdown` vs `close`）
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["App A: send(fd, buf, len)"] -->|"1. 仅内存拷贝"| B["Kernel A: 发送缓冲区 (SO_SNDBUF)"]
     B -->|"2. 协议栈异步切片发送"| C["Kernel B: 接收缓冲区 (SO_RCVBUF)"]
     C -->|"3. 拷贝到用户态"| D["App B: recv(fd, buf, cap)"]
@@ -446,3 +446,13 @@ if (n > 0) {
 - [ ] 能向他人解释清楚为什么 `send()` 返回正数不代表对端已收到，以及两跳触发 `SIGPIPE` 杀进程的完整过程。
 - [ ] 已在本地按步骤 1~4 编译运行 `net04_udp_demo.cpp`，亲眼看到第 2 轮 9B 小缓冲区截断丢弃 13B 数据并被 `MSG_TRUNC` 捕获的输出。
 - [ ] 清晰掌握 TCP 与 UDP 在 `recv/recvfrom` 返回 `0` 时的完全相反含义，以及 `shutdown(SHUT_WR)` 与 `close()` 的本质区别。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-03_Socket全链路调用与SO_REUSEADDR复用]]
+- **下一课**：[[NET-05_非阻塞IO_select与多人广播聊天室]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

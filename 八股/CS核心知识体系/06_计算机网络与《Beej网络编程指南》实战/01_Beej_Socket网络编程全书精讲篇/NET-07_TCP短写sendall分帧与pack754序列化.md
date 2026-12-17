@@ -95,7 +95,7 @@ stateDiagram-v2
 ```mermaid
 flowchart TB
     subgraph RawStruct["危险方案: 裸发 C++ struct (小端序 + 含 3B 编译器对齐填充)"]
-        direction LR
+        direction TB
         R1["+0 (1B): type (uint8_t)"]
         R2["+1..+3 (3B): PAD (未初始化栈内存垃圾!)"]
         R3["+4..+7 (4B): len (Little-Endian, 若含 std::string 则发走野指针!)"]
@@ -104,7 +104,7 @@ flowchart TB
     end
 
     subgraph CompactFrame["标准方案: 本课紧凑序列化帧 (4B 大端长度头 + 18B 显式载荷 = 共 22B)"]
-        direction LR
+        direction TB
         W1["+0..+3 (4B 帧头): body_len (uint32_t, htonl)"]
         W2["+4..+5 (2B Body): id (uint16_t, htons)"]
         W3["+6..+13 (8B Body): price (IEEE 754, bit_cast + htobe64)"]
@@ -423,3 +423,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
 - [ ] 彻底摒弃“一次 `send` 对应一次 `recv`”的错觉，能独立手写带 `EINTR` 重试与 `MSG_NOSIGNAL` 保护的 `send_all` / `recv_all`
 - [ ] 已在本地分步编译运行 `net07_framing.cpp`，验证“第一帧 4B 头部被拆成 3B+1B 且两帧粘连”下的 100% 精确还原
 - [ ] 牢记 `std::memcpy` + `std::bit_cast` + `kMinBodySize/kMaxFrameSize` 防未对齐崩溃、防严格别名 UB、防 OOM 的二进制编解码铁律
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-06_poll事件驱动与pollserver动态扩容]]
+- **下一课**：[[NET-08_Linux_epoll_LT与ET及Reactor架构]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

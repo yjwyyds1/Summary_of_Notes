@@ -96,7 +96,7 @@ int getaddrinfo(const char *node,          // 域名("example.com")、数字IP("
 2. **协议无关连接循环**：客户端拿到 `res` 链表后，用 `for (auto* p = res; p != nullptr; p = p->ai_next)` 依次尝试 `socket(p->ai_family, p->ai_socktype, p->ai_protocol)` 和 `connect(fd, p->ai_addr, p->ai_addrlen)`，连上任意一个就跳出循环——**你的连接代码从此一行 `if (IPv4/IPv6)` 都不用写**！
 
 ```mermaid
-flowchart LR
+flowchart TD
     H["输入 hints\nai_family = AF_UNSPEC\nai_socktype = SOCK_STREAM"] --> G["调用 getaddrinfo(\n'localhost', '80', &hints, &res)"]
     G --> N1["链表节点 1 (addrinfo)\nai_family = AF_INET6\nai_addrlen = 28\nai_addr -> sockaddr_in6 (::1:80)"]
     N1 -->|"ai_next"| N2["链表节点 2 (addrinfo)\nai_family = AF_INET\nai_addrlen = 16\nai_addr -> sockaddr_in (127.0.0.1:80)"]
@@ -421,3 +421,13 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip
 - [ ] 已跑通 `exp1_sockaddr_layout.cpp`，能准确说出 `sockaddr`（16B）、`sockaddr_in`（16B）、`sockaddr_in6`（28B）、`sockaddr_storage`（128B）的大小及首字段 2B `family` 多态原理。
 - [ ] 已跑通 `exp2_showip.cpp` 的三种模式（`localhost https`、`--passive 8080`、`--numeric`），并掌握用 `std::unique_ptr` 托管 `freeaddrinfo`。
 - [ ] 牢记三大防坑铁律：`hints{}` 必须零初始化、`accept` 循环内每轮重置 `addr_len = sizeof(sockaddr_storage)`、报错必须用 `gai_strerror(rc)`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]]
+- **下一课**：[[NET-03_Socket全链路调用与SO_REUSEADDR复用]]
+- **进度打勾**：[[00_学习总控台(MOC)#06. 计算机网络与《Beej 网络编程指南》（11 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
