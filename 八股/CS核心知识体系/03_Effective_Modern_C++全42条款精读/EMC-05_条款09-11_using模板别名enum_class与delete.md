@@ -67,15 +67,17 @@ C++98 留下的三个老旧习惯，长期在大型项目里制造大量可读�
 ```mermaid
 flowchart TB
     subgraph Item9["Item 9: 依赖类型 vs using 别名模板"]
-        direction LR
+        direction TB
         I9A["struct LegacyList { typedef ... type; }"] -->|"可能被特化为成员变量, 必须加 typename"| I9B["typename LegacyList&lt;T&gt;::type"]
         I9C["template using MyVec = vector&lt;T&gt;"] -->|"语法锁定必为类型且不可特化"| I9D["MyVec&lt;T&gt; (零噪音)"]
     end
     subgraph Item10["Item 10: enum vs enum class"]
-        direction LR
+        direction TB
         I10A["enum Color { red }"] -->|"污染外层 + 隐式转 int + 大小不固定"| I10B["高耦合与误比较风险"]
         I10C["enum class Color : uint8_t"] -->|"仅 Color::red 可见 + 大小固定 1B"| I10D["强类型 + 支持前置声明"]
     end
+
+    Item9 ~~~ Item10
 ```
 
 ### 2.3 `= delete` 参与重载打分与 `public` 声明铁律（Item 11）
@@ -414,3 +416,13 @@ auto red = 10; // 互不干扰，与 Color::red 严格隔离
 - [ ] 能用 1 分钟讲清 `std::remove_const_t<T>` 省掉 `typename` 的两阶段查找原理
 - [ ] 能手写出零开销的 `toUType` 泛型函数，并说明 `enum class` 支持前置声明的底层条件
 - [ ] 已在 `~/cs-lab/emc05` 下依次编译运行 `exp1`、`exp2`、`exp3`，并触发验证 `isLucky(3.5f)` 被 `double = delete` 拦截的编译错误
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-04_条款07-08_括号花括号劫持与nullptr转发]]
+- **下一课**：[[EMC-06_条款12-14_override引用限定cbegin与noexcept]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

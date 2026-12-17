@@ -109,7 +109,7 @@ flowchart TD
 2. **按值返回局部变量绝不加 `std::move`**：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph T1["陷阱 1: 对 const 对象调用 std::move"]
         C1["const string text"] --> C2["std::move(text) 产出 const string&&"]
         C2 --> C3["string(string&&) 拒绝绑定 const"]
@@ -406,3 +406,13 @@ std::vector<int> buildData() {
 - [ ] 能闭眼手写出 `std::move` 的 4 行模板实现，并推演对 `const` 对象调用 `std::move` 退化为深拷贝的全过程。
 - [ ] 能准确区分 `vector<T>::push_back(T&&)` 与 `vector<T>::emplace_back(Args&&...)` 的引用类别。
 - [ ] 已本地依次编译运行 `exp1_move_const.cpp`、`exp2_forward_vs_move.cpp`、`exp3_rvo_no_move.cpp`，亲眼验证 `return w` 的 `0 copy, 0 move` 与 `return std::move(w)` 的 `1 move` 差异。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-09_条款21-22_make系列边界与Pimpl析构位置]]
+- **下一课**：[[EMC-11_条款26-27_万能引用重载黑洞与5大替代方案]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

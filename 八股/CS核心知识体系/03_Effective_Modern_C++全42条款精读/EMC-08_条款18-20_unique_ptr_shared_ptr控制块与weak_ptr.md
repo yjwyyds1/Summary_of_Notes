@@ -97,7 +97,7 @@ flowchart TD
 把其中一个方向（如父指针或 `prev` 指针）改为 `std::weak_ptr` 即可破局：它只观察不拥有，不增加强引用计数。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph S1["栈上: std::shared_ptr"]
         SP_OBJ["obj_ptr (T*)"]
         SP_CB["cb_ptr (ControlBlock*)"]
@@ -416,3 +416,13 @@ static std::shared_ptr<Session> create() {
 - [ ] 能画出 `shared_ptr`、`weak_ptr`、控制块（强/弱计数 + 删除器）和托管对象的完整内存拓扑图。
 - [ ] 能说出 `enable_shared_from_this` 避免双重释放的底层机制及其构造期禁区。
 - [ ] 已本地依次编译运行 `exp1_unique.cpp`、`exp2_shared_this.cpp`、`exp3_weak_cycle.cpp`，亲眼验证删除器体积、控制块复用与 `weak_ptr` 打破循环引用。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-07_条款15-17_constexpr线程安全const与特殊成员表]]
+- **下一课**：[[EMC-09_条款21-22_make系列边界与Pimpl析构位置]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

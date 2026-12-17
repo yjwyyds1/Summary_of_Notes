@@ -97,14 +97,14 @@ C++14 引入 `decltype(auto)` 时，很多人被名字搞晕。记住一句口�
 为什么新手最爱用的 `std::cout << typeid(crx).name()` 不可靠？因为 C++ 标准明确规定：**`typeid(expr)` 在处理操作数时，行为等同于“模板按值传参”——会强行剥离引用性（`&` / `&&`）以及顶层 `const` / `volatile`**！
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Bad["Path A: typeid(rx).name() [失真]"]
-        direction LR
+        direction TB
         A1["原变量: const int& rx"] -->|"剥离引用 &"| A2["const int"]
         A2 -->|"剥离顶层 const"| A3["int -> 输出缩写 i"]
     end
     subgraph Good["Path B: exact_type_name&lt;decltype(rx)&gt;() [保真]"]
-        direction LR
+        direction TB
         B1["显式模板实参 T = const int&"] -->|"不走实参按值推导"| B2["编译器签名 [with T = const int&]"]
         B2 --> B3["100% 原样输出 const int&"]
     end
@@ -388,3 +388,13 @@ decltype(auto) val = expr;
 - [ ] 能脱口而出 `decltype` 对标识符、左值表达式、将亡值、纯右值的四条推导规则
 - [ ] 能解释为什么 `authAndAccess` 需要 `decltype(auto)` + `Container&&` 而不是 `auto`，以及 `return (x);` 的悬空风险
 - [ ] 已分步运行 `exp1_decltype_rules.cpp`、`exp2_diagnose.cpp` 与 `exp3_auth_access.cpp`，亲眼确认 `typeid` 失真与 `exact_type_name` 的保真输出
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-01_条款01-02_模板与auto类型推导三大分支]]
+- **下一课**：[[EMC-03_条款05-06_auto优势与vector_bool代理悬空]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -415,3 +415,13 @@ constexpr int computeSize() noexcept { return 64; }
 - [ ] 能闭眼推导出 Howard Hinnant 特殊成员函数生成规则表的规律（写析构/拷贝禁移动；写移动删拷贝）
 - [ ] 能说清为什么两个独立 `std::atomic` 无法保护 `const` 缓存的联合不变量，必须使用 `mutable std::mutex`
 - [ ] 已在 `~/cs-lab/emc07` 下依次编译运行 `exp1`、`exp2`、`exp3`，亲眼验证 `WithEmptyDtor` 下 `std::move` 退化为 `copies=1`
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-06_条款12-14_override引用限定cbegin与noexcept]]
+- **下一课**：[[EMC-08_条款18-20_unique_ptr_shared_ptr控制块与weak_ptr]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -91,14 +91,14 @@ flowchart TD
 - **模板转发彻底失效**：假设你写了一个转发函数 `template<typename F, typename Ptr> auto forwardCall(F f, Ptr ptr)`。当你调用 `forwardCall(acceptShared, 0)` 时，模板参数 `Ptr` 会被推导为 `int`，形参 `ptr` 沦为一个**普通运行期 `int` 局部变量**——C++ 严禁把运行期 `int` 变量隐式转为指针或 `std::shared_ptr`。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Bad["Case A: 传入 0 或 NULL"]
-        direction LR
+        direction TB
         A1["Caller: forwardCall(f_ptr, 0)"] -->|"模板推导 Ptr = int"| A2["形参 int ptr (普通变量)"]
         A2 -->|"int 变量丧失空指针常量资格"| A3["编译报错: 无法转成指针!"]
     end
     subgraph Good["Case B: 传入 nullptr"]
-        direction LR
+        direction TB
         B1["Caller: forwardCall(f_ptr, nullptr)"] -->|"模板推导 Ptr = std::nullptr_t"| B2["形参 std::nullptr_t ptr"]
         B2 -->|"std::nullptr_t 可隐式转任意指针"| B3["完美转发成功!"]
     end
@@ -418,3 +418,13 @@ Item it(10, 5.0);
 - [ ] 能完整复述 `std::initializer_list` 劫持 `{}` 的两阶段流程、窄化报错不回退现象以及空 `{}` 特例
 - [ ] 能从模板类型推导角度解释为什么 `forwardCall(f, 0)` 编译失败而 `forwardCall(f, nullptr)` 编译成功
 - [ ] 已在 `~/cs-lab/emc04` 下依次编译运行 `exp1`、`exp2`、`exp3`，并亲自取消注释触发过 `forwardCall(acceptShared, 0)` 的报错
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-03_条款05-06_auto优势与vector_bool代理悬空]]
+- **下一课**：[[EMC-05_条款09-11_using模板别名enum_class与delete]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

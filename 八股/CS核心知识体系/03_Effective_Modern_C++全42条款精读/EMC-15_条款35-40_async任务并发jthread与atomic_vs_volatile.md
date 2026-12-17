@@ -83,7 +83,7 @@ flowchart TD
 ### 2.2 `std::atomic`（并发同步）vs `volatile`（MMIO 特种内存）（Item 40）
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph At["std::atomic (多线程并发同步)"]
         A1["a++ 编译为单条硬件原子指令 (x86: lock add)"] --> A2["Memory Order (release/acquire) 禁止跨屏障乱序"]
     end
@@ -401,3 +401,13 @@ std::atomic<bool> ready{false};
 - [ ] 能一口气讲清 Item 35~40 六大并发条款核心结论（尤其 `launch::async`、`jthread`、`future` 析构阻塞 3 条件与 `atomic` vs `volatile`）。
 - [ ] 能从汇编指令和内存屏障两个层面驳倒“用 `volatile` 做线程同步”的错误观点。
 - [ ] 已在本地分步编译运行 `exp1`、`exp2`、`exp3`、`exp4` 四个独立实验，亲眼验证 `future` 析构阻塞耗时与 `atomic` 10 万次精确累加。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-14_条款33-34_泛型Lambda转发与优先Lambda胜过bind]]
+- **下一课**：[[EMC-16_条款41-42_按值传参条件与emplace原地构造边界]]
+- **进度打勾**：[[00_学习总控台(MOC)#03. 《Effective Modern C++》全 42 条款精读（16 课进阶选读；本轮未逐条核验）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
