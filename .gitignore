@@ -3,12 +3,17 @@
 .vscode/
 *.swp
 
-# Obsidian 工作区状态（笔记和配置照常提交，只忽略频繁变动的）
+# 本机工具配置与 Obsidian 工作区（含各子目录的独立配置）
 .claude/
 .obsidian/
 .learnings/
+.trash/
+
+# 本地参考资料与独立项目
+/cpp.pdf
 Obsidian展示素材/
 Projects & Internships/
+Study_Site/
 
 # 编译产物
 *.exe
@@ -19,10 +24,14 @@ Projects & Internships/
 *.ilk
 build/
 out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CMakeUserPresets.json
 
 # 临时与系统文件
 *.bak
 *.tmp
 Thumbs.db
 desktop.ini
-Study_Site/
