@@ -61,7 +61,7 @@ tags:
 我们先看队列从“初始空状态”到“插入 1 个元素”时，内存里的指针究竟发生了什么变化：
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph S1["状态 A: 初始空队列 (head.get() == tail)"]
         H1["head_ / tail_"] --> D0["Dummy 0 (data=null, next=null)"]
     end
@@ -94,7 +94,7 @@ flowchart LR
 ### 2.3 双锁并发 `push()` 与 `wait_and_pop()` 完整交互流
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Push["生产者 push(val) — 全程仅锁 tail_mutex_"]
         P1["1. 锁外分配 new_data 与新虚节点 p"] --> P2["2. 加锁 tail_mutex_"]
         P2 --> P3["3. 旧虚节点填入 new_data 并挂接 p"]
@@ -500,3 +500,13 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_t
 - [ ] 能不看笔记徒手画出“初始空队列 → `push(10)` 后 `head_` 与 `tail_` 被虚节点物理隔离”的指针演进图。
 - [ ] 能向面试官讲清 `pop()` 中“必须先锁 `head_mutex_` 再调 `get_tail()`”的原因，以及手写 `while (head_)` 迭代析构防爆栈的原理。
 - [ ] 已在本地按步骤 1~5 独立编译运行 `con08` 与 `con08_tsan`，验证 2 生产 + 2 消费合计精确等于 `1250025000` 且 TSan 零竞态警告。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-07_六大内存序与Happens-Before同步图解]]
+- **下一课**：[[CON-09_无锁栈Lock-Free与ABA问题拆解]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

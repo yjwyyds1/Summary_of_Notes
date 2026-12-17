@@ -49,7 +49,7 @@ tags:
 ## 二、先看生命周期，再看代码
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[创建全部队列] --> B[启动读取 stop_token 的线程]
     B --> C[接受任务并先增加 pending]
     C --> D[本地 / 全局 / 窃取后执行]
@@ -256,3 +256,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic con12_work_stealing_pool.cp
 
 - [C++ 工作草案：thread.jthread.cons](https://eel.is/c++draft/thread.jthread.cons)：jthread 启动异常及析构的 request_stop/join 语义；是工作草案，不冒充已核验的某一版 ISO 成文文本。
 - [C++ 工作草案：futures.unique.future](https://eel.is/c++draft/futures.unique.future)：get/wait 等待共享状态，不自动调度线程池任务。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-11_Cache伪共享对齐与并发性能剖析]]
+- **下一课**：[[ALGO-01_复杂度均摊分析与循环不变量]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

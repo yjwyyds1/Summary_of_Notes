@@ -424,3 +424,13 @@ struct OrderGood {
 - [ ] 能脱稿讲清 MESI 的 `M / E / S / I` 四态含义，以及相邻变量并发写引发 `RFO -> Invalidate` 缓存行乒乓的完整过程。
 - [ ] 已在本地编译跑通 `exp1_false_sharing.cpp` 与 `exp2_sharded_counter.cpp`，实测验证 `alignas(64)` 与分片计数器带来的 5~9 倍吞吐跃升。
 - [ ] 掌握 `perf stat` 与 `perf c2c` 排查 `HITM` 热点的参数用法，并能在手写环形队列或分片结构时正确实施缓存行隔离且不滥用对齐。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CON-10_Hazard_Pointers风险指针与无锁内存回收]]
+- **下一课**：[[CON-12_工作窃取线程池完整工程实现]]
+- **进度打勾**：[[00_学习总控台(MOC)#07. C++ 并发编程实战（CCIA 全书细拆 12 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
