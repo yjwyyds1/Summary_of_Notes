@@ -8,10 +8,11 @@ const errors=[];let mirrors=0,links=0,diagrams=0,inlineCodes=0;
 if(j.units.length!==40)errors.push('课表必须覆盖40个连续单元');
 function read(rel) {const p=path.join(root,rel);if(!fs.existsSync(p)){errors.push(`缺文件 ${rel}`);return '';}return fs.readFileSync(p,'utf8').replace(/^\uFEFF/,'').replaceAll('\r\n','\n');}
 const markdown=[];
+const ym=d=>d.slice(0,7);
 for(const [i,u] of j.units.entries()) {
  const expected=new Date(Date.UTC(2026,9,20+i)).toISOString().slice(0,10);
  if(u.date!==expected||u.day!==i+1)errors.push(`${u.id} 日期不连续`);
- const base=`学习/${u.date}/`;
+ const base=`学习/${ym(u.date)}/${u.date}/`;
  let unit;try{unit=JSON.parse(read(base+'unit.json'));}catch(e){errors.push(`${u.id} JSON错误 ${e.message}`);continue;}
  if(unit.date!==u.date||unit.questions?.length!==6) errors.push(`${u.id} 日期或题数错误`);
  for(const q of unit.questions??[])if(!['新学','巩固','复习'].includes(q.kind)||!q.question||q.answer?.length<25)errors.push(`${u.id} 检查题字段不足`);
@@ -23,15 +24,16 @@ for(const [i,u] of j.units.entries()) {
  const cpp=read(base+'示例代码/demo.cpp'),md=read(base+'示例代码/demo.md');
  const blocks=[...md.matchAll(/```(?:cpp|c\+\+)\n([\s\S]*?)\n```/g)].map(m=>m[1].trimEnd());
  if(!blocks.includes(cpp.trimEnd()))errors.push(`${u.id} 源码与阅读版不一致`);else mirrors++;
- const test=read(`八股测试/${u.date}.md`);
+ const testRel=`八股测试/${ym(u.date)}/${u.date}.md`;
+ const test=read(testRel);
  for(const q of unit.questions??[])if(!test.includes(q.question)||!test.includes(q.answer.split('\n')[0]))errors.push(`${u.id} unit.json 与测试题内容不一致；需人工同步并保留成绩`);
  if((test.match(/^## D\d+-Q\d+ · /gm)??[]).length!==6) errors.push(`${u.id} 测试页不是六题`);
  if((test.match(/^## D\d+-EX · /gm)??[]).length!==1) errors.push(`${u.id} 测试页练习数量错误`);
  read(base+'示例验证.md');
- markdown.push([path.join(root,base+'01-学习任务.md'),body],[path.join(root,base+'示例代码/demo.md'),md],[path.join(root,`八股测试/${u.date}.md`),test]);
- const nav=`学习/学习导航/${u.date}-学习导航.md`;markdown.push([path.join(root,nav),read(nav)]);
+ markdown.push([path.join(root,base+'01-学习任务.md'),body],[path.join(root,base+'示例代码/demo.md'),md],[path.join(root,testRel),test]);
+ const nav=`学习/学习导航/${ym(u.date)}/${u.date}-学习导航.md`;markdown.push([path.join(root,nav),read(nav)]);
 }
-for(const rel of ['README.md','课程路线.md','题目索引.md','知识点台账.md','工具/面经核验-2026-11-28.md','工具/验证报告.md','学习/学习导航/README.md'])markdown.push([path.join(root,rel),read(rel)]);
+for(const rel of ['README.md','课程路线.md','题目索引.md','知识点台账.md','工具/面经核验-2026-11-28.md','工具/验证报告.md','学习/学习导航/README.md','学习/00_学习进度总控台(MOC).md','八股测试/00_测试进度总控台(MOC).md'])markdown.push([path.join(root,rel),read(rel)]);
 const exists=p=>fs.existsSync(p)||fs.existsSync(p+'.md');
 for(const [f,raw]of markdown){
  const md=raw.replace(/```[\s\S]*?```/g,'').replace(/`[^`\n]*`/g,'');

@@ -12,8 +12,9 @@ const version=(spawnSync(compiler,['--version'],{encoding:'utf8'}).stdout?.split
 const repo=path.dirname(root);
 const prjDir=path.join(root,'CS核心知识体系/10_项目开发与工程闭环/实验工程');
 const results=[];
+const ym=d=>d.slice(0,7);
 for(const u of j.units){
- const base=path.join(root,'学习',u.date),file=path.join(base,'示例代码/demo.cpp');
+ const base=path.join(root,'学习',ym(u.date),u.date),file=path.join(base,'示例代码/demo.cpp');
  if(!fs.existsSync(file)){results.push({id:u.id,status:'缺文件'});continue;}
  const unit=JSON.parse(fs.readFileSync(path.join(base,'unit.json'),'utf8').replace(/^\uFEFF/,''));
  const standard=unit.cpp_standard??'c++17';
