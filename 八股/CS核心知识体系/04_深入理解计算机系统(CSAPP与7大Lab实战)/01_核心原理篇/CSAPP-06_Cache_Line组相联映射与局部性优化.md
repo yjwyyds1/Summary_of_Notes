@@ -81,9 +81,9 @@ flowchart TD
 3. **Tag（标记位）**：剩下的高位 $64 - 6 - 6 = \mathbf{52}$ 位作为 `Tag`，用于区分映射到同一组的不同主存地址。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Addr["64-bit 物理/虚拟地址切分 (32KB L1D, 8 路组相联, 64B 行)"]
-        direction LR
+        direction TB
         T["Bit 63..12: Tag 标记位 (52 bits)"] --> S["Bit 11..6: Set Index 组索引 (6 bits -> 定位 0..63 组)"]
         S --> O["Bit 5..0: Block Offset 块内偏移 (6 bits -> 定位 0..63 字节)"]
     end
@@ -116,9 +116,9 @@ flowchart LR
 ### 2.4 多核 MESI 协议与伪共享（False Sharing）
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph CL["同一条 64B Cache Line (伪共享现场)"]
-        direction LR
+        direction TB
         CA["0x00..0x07: counter_A (8B)"] --- CB["0x08..0x0F: counter_B (8B)"] --- PAD["0x10..0x3F: 剩余 48B"]
     end
     C0["Core 0 高频写 counter_A"] <-->|"MESI RFO 广播使对方整行 Invalid (乒乓风暴, 慢 5~10x)"| C1["Core 1 高频写 counter_B"]
@@ -400,3 +400,13 @@ perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048
 - [ ] 能不查表算出给定 `(C, E, B)` 参数的 `(t, s, b)` 切分位数，并讲清 `2048x2048` 冲突抖动的数学原因。
 - [ ] 已本地运行 `exp1_locality.cpp` 和 `exp2_false_sharing.cpp`，亲测行优先 vs 列优先的 10x+ 差距及 `alignas(64)` 消除伪共享的加速效果。
 - [ ] 能向面试官讲清 VIPT 原理、MESI 伪共享乒乓效应及 SoA 热冷分离的设计思路。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-05_CPU五级流水线分支预测与SIMD]]
+- **下一课**：[[CSAPP-07_ELF目标文件符号重定位与PLT_GOT]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

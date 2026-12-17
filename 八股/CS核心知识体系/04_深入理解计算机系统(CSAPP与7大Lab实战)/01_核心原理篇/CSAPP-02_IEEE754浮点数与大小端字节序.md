@@ -102,14 +102,14 @@ flowchart TD
     REG["32-bit 整数 0x12345678 (高字节 MSB = 0x12, 低字节 LSB = 0x78)"]
 
     subgraph LE["Little-Endian 小端序 (x86-64 / ARM64 主流主机: 低字节存低地址)"]
-        direction LR
+        direction TB
         LE0["0x1000: 0x78 (LSB)"] --> LE1["0x1001: 0x56"]
         LE1 --> LE2["0x1002: 0x34"]
         LE2 --> LE3["0x1003: 0x12 (MSB)"]
     end
 
     subgraph BE["Big-Endian 大端序 (TCP/IP 网络字节序: 高字节存低地址)"]
-        direction LR
+        direction TB
         BE0["0x1000: 0x12 (MSB)"] --> BE1["0x1001: 0x34"]
         BE1 --> BE2["0x1002: 0x56"]
         BE2 --> BE3["0x1003: 0x78 (LSB)"]
@@ -388,3 +388,13 @@ bool is_nan_bitwise(float x) {
 - [ ] 能不查表把 `-6.5` 手算编码成 `0xC0D00000`，并解释阶码为何用移码以及非规格化数指数为何是 $1 - \text{Bias}$。
 - [ ] 已在本地独立编译运行 `exp1`、`exp2`、`exp3`，亲眼验证 `16777216.0f + 1.0f` 卡死、`16777218.0f + 1.0f` 进位以及小端字节排布。
 - [ ] 熟练掌握 `std::bit_cast`、`std::endian`、`htonl`/`ntohl` 及绝对+相对混合容差判等的工业级写法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-01_整数补码位运算与溢出边界]]
+- **下一课**：[[CSAPP-03_x86-64寄存器寻址与Godbolt汇编对照]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

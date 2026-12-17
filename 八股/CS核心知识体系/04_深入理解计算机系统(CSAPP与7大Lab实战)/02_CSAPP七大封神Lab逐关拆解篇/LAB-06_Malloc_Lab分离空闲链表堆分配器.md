@@ -71,7 +71,7 @@ flowchart TD
 ### 2.2 堆全景骨架与哨兵（Sentinel）设计动机
 
 ```mermaid
-flowchart LR
+flowchart TD
     P0["Pad (4B, 偏移 0..3)"] --> P1["Prologue Hdr (4B, size=8, alloc=1)"]
     P1 --> P2["Prologue Ftr (4B, size=8, alloc=1)"]
     P2 --> R["Regular Blocks (已分配块与空闲块交替)"]
@@ -486,3 +486,13 @@ g++ -std=c++20 -O2 -Wall -Wextra lab06_seg_malloc.cpp -o lab06
 - [ ] 已分步创建并运行 `~/cs-lab/lab-06/lab06_seg_malloc.cpp`，亲眼验证 `p4 == p1` 与 `heap=4112 B`（16B 哨兵 + 4096B 页）。
 - [ ] 完成“取消 `coalesce` 合并”与“触发 4000B 扩堆”两个小实验，观察假碎片制造与扩堆至 `8208 B` 的现象。
 - [ ] 能脱稿画出带 `Prologue/Epilogue` 哨兵的堆布局、去脚部优化的位复用方式，以及 `realloc` 原地扩容策略。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LAB-05_Shell_Lab作业控制与信号回收]]
+- **下一课**：[[LAB-07_Proxy_Lab多线程HTTP缓存代理]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

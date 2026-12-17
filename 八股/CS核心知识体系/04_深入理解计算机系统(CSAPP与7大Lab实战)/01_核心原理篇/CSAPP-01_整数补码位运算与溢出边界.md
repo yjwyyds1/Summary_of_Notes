@@ -417,3 +417,13 @@ if (offset < 0 || len < 0 || offset > cap || len > cap - offset) return false;
 - [ ] 能写出 $w$ 位补码的位权公式，并说清 CPU 如何用一套 ALU 同时更新 `CF` 与 `OF` 标志位。
 - [ ] 已在本地分别用 `-O0` 和 `-O2` 编译运行 `exp2_overflow_ub.cpp`，并用 `objdump` 亲眼看到 `bad_overflow_check` 被折叠成 `xor %eax, %eax`。
 - [ ] 能写出防 UB 的移项边界校验、`__builtin_add_overflow`、`std::cmp_less` 以及防回绕的对齐检查。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[EMC-16_条款41-42_按值传参条件与emplace原地构造边界]]
+- **下一课**：[[CSAPP-02_IEEE754浮点数与大小端字节序]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

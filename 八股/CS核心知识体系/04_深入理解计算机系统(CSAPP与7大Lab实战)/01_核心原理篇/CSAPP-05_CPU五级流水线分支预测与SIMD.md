@@ -55,7 +55,7 @@ tags:
 ### 2.1 从五级流水线到超标量乱序核心（Out-of-Order Core）
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["取指与分支预测 (Fetch & BPU)"] --> B["译码为微操作 (Decode -> uOps)"]
     B --> C["寄存器重命名 (消除 WAR/WAW 假依赖)"]
     C --> D["发射队列 / 保留站 (乱序发射)"]
@@ -76,13 +76,13 @@ flowchart LR
    - 若拆成 **8 路独立累加器**（恰好匹配甜点值 $L / I = 4 / 0.5 = 8$ 个在途槽位），8 条无依赖加法轮流填满两条发射通道，性能直接暴涨 4–6 倍。
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Fwd["情况 A: ALU 算术指令旁路直传 (0 周期气泡)"]
-        direction LR
+        direction TB
         A1["add: IF -> ID -> EX (T3 算出结果)"] -->|"旁路直传 EX 入口"| A2["sub: T4 直接进入 EX (零停顿)"]
     end
     subgraph Stall["情况 B: Load-Use 访存数据冒险 (必插 1 个气泡)"]
-        direction LR
+        direction TB
         B1["ld: IF -> ID -> EX -> MEM (T6 末尾才读出数据)"] -->|"来不及赶上 T6 EX"| B2["use: ID 后插入 1 周期 STALL，T7 才进 EX"]
     end
 ```
@@ -448,3 +448,13 @@ g++ -std=c++20 -O3 -march=native -fopt-info-vec-optimized exp3_simd_restrict.cpp
 - [ ] 能算清给定 `(L, I)` 下的并发甜点路数，并讲清 `4x1` 展开与 `4x4` 多路累加器的本质区别。
 - [ ] 已本地分别运行 `exp1_ilp_accum.cpp`、`exp2_branchless.cpp` 和 `exp3_simd_restrict.cpp`，亲测多路加速比、随机分支惩罚与向量化报告。
 - [ ] 掌握流水线三大冒险、寄存器重命名原理、无分支改写，以及 `__restrict` 释放自动向量化的工程用法。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-04_函数调用栈帧ABI与缓冲区溢出]]
+- **下一课**：[[CSAPP-06_Cache_Line组相联映射与局部性优化]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

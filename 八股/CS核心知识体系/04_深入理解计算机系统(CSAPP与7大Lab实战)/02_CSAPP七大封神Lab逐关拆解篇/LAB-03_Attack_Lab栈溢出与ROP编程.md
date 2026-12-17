@@ -409,3 +409,13 @@ objdump -d -M intel lab03 | grep -B 2 -A 2 -w "ret" | head -n 18
 - [ ] 能清晰区分 CTARGET（代码注入）与 RTARGET（ROP 链）的 Payload 结构，以及 x86-64 变长指令错位解码原理。
 - [ ] 已分步运行 `lab03_rop_sim.cpp` 并用 `objdump -d -M intel` 查看反汇编，理解 `%rsp` 如何驱动 ROP 链及 `0x0a` 坏字符限制。
 - [ ] 掌握现代 C/C++ 纵深加固选项（Canary + NX + ASLR/PIE + Full RELRO + Intel CET）的各自防线。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LAB-02_Bomb_Lab汇编逆向拆弹实战]]
+- **下一课**：[[LAB-04_Cache_Lab手写LRU与矩阵分块]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

@@ -322,3 +322,13 @@ Segmentation fault (core dumped)
 - [ ] 能脱稿画出 MMU + TLB + 四级页表 + `#PF` 缺页异常的完整流程，并算清 `9+9+9+9+12` 每级 512 项与单级 512GB 的数学由来。
 - [ ] 已在本地分步编译运行 `exp1_demand_paging.cpp` 与 `exp2_guard_page.cpp`，观测到 2048 次按需缺页、去 `volatile` 优化消失以及 `PROT_NONE` 哨兵页 `SIGSEGV`。
 - [ ] 能向面试官讲清 `brk` vs `mmap` 分界、TLB Shootdown 风暴、HugePages 提速原因以及 `mmap` 读文件相比 `read()` 的阻塞与 `SIGBUS` 风险。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-08_异常控制流中断进程与Linux信号安全]]
+- **下一课**：[[LAB-01_Data_Lab位运算通关套路]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

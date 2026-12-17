@@ -420,3 +420,13 @@ g++ -std=c++20 -O2 -Wall -Wextra lab05_mini_tsh.cpp -o lab05
 - [ ] 已分步创建并运行 `~/cs-lab/lab-05/lab05_mini_tsh.cpp`，观察到 `PGID == pid`、状态切换为 `ST(3)` 以及 `SIGCONT` 后安全回收。
 - [ ] 完成“删掉 `WUNTRACED`”与“注释 `setpgid(0, 0)`”两个改一行实验，理解各自触发的卡死与隔离失效现象。
 - [ ] 能脱稿写出消灭 `fork`/`addjob` 竞态的 `sigprocmask` 三步曲，并解释子进程为何必须恢复掩码及为何使用 `_exit`。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[LAB-04_Cache_Lab手写LRU与矩阵分块]]
+- **下一课**：[[LAB-06_Malloc_Lab分离空闲链表堆分配器]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

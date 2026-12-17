@@ -379,3 +379,13 @@ C/C++ 标准明确规定移位量必须严格在 `[0, 31]` 范围内。在 x86 �
 - [ ] 能脱稿推导出 `conditional` 掩码公式、`isLessOrEqual` 同号防溢出逻辑、`logicalNeg` 符号位真理表与 `howManyBits` 五步二分过程。
 - [ ] 已在本地分步编译运行 `exp1_branchless_cmp.cpp`、`exp2_bits_count.cpp`、`exp3_ieee754_bits.cpp`，验证通过 `TMIN` 边界与 `0x007FFFFF` 非规格化进位。
 - [ ] 牢记提交 `dlc -e bits.c` 前的 C89 三条铁律，并能讲清无分支位运算在恒定时间密码学比对和 `std::bit_width` 分桶中的工程应用。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**：[[CSAPP-09_虚拟内存多级页表TLB与mmap分配器]]
+- **下一课**：[[LAB-02_Bomb_Lab汇编逆向拆弹实战]]
+- **进度打勾**：[[00_学习总控台(MOC)#04. 深入理解计算机系统（CS:APP 第 3 版 + 7 大 Lab：16 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
