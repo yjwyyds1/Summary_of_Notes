@@ -14,8 +14,10 @@ source_books:
   - "Effective C++ Item 29"
   - "ISO/IEC 14882:2020 (C++20) [optional], [variant]"
 prerequisites:
-  - "[[CPP-32_变参模板折叠表达式与if_constexpr]]"
-  - "[[CPP-36_Lambda闭包匿名类与std_function成本]]"
+  - "[[CPP-15_RAII资源获取即初始化与异常栈展开]]"
+  - "[[CPP-18_左右值分类移动构造与std_move真相]]"
+  - "[[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]]"
+  - "[[CPP-35_STL三大容器内存布局与迭代器失效全表]]"
 status: todo
 estimated_minutes: 40
 tags:
@@ -27,94 +29,402 @@ tags:
   - cpp17
 ---
 
-# CPP-37：现代错误处理：异常安全、std::optional 与 std::variant
+# CPP-37　缺失、失败与一次完整提交
 
-> [!abstract] 🧭 本课定位
-> 学完本课，你能按失败频率精准分层设计现代 C++ 错误处理体系，用零堆分配的 `optional` / `variant` 取代脆弱魔法值，并用 Copy-and-Swap 守住强异常安全。
-> - **上一课**：[[CPP-36_Lambda闭包匿名类与std_function成本]] ｜ **下一课**：[[CPP-38_C++20_Ranges惰性视图投影与dangling]]
-> - **跨学科联动**：[[CPP-15_RAII资源获取即初始化与异常栈展开]]
+第 37 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-38](<CPP-38_C++20_Ranges惰性视图投影与dangling.md>)
 
----
+**学完要能做到**　区分 optional、variant 与异常，证明失败时原状态保持不变。
 
-## 一、为什么需要这个设计？（从痛点到直觉）
+**先修**　[CPP-15 用对象守住每条退出路径](<../03_RAII、面向对象与多态底层机制/CPP-15_RAII资源获取即初始化与异常栈展开.md>) · [CPP-18 std::move 到底改变了什么](<../03_RAII、面向对象与多态底层机制/CPP-18_左右值分类移动构造与std_move真相.md>) · [CPP-26 用 unique_ptr 表达唯一释放责任](<../04_智能指针与现代内存模型/CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>) · [CPP-35 选择容器之后，哪些位置还能用](<CPP-35_STL三大容器内存布局与迭代器失效全表.md>)
 
-在传统 C/C++ 代码里，函数表达“可能失败”常见两种极端错误做法：
+## 先解决一个问题
 
-- **痛点 1：用 `-1`、`""`、`nullptr` 等魔法哨兵值（Sentinel）表达失败**。返回值和正常数据挤在同一个 `int` 里，调用方一旦忘记写 `if (port == -1)`，后续逻辑就会把 `-1` 当成合法端口号继续往下算，引发隐蔽灾难。
-- **痛点 2：把 C++ 异常用于高频常规错误**。正常执行路径虽然几乎零指令，但一旦 `throw`，运行时必须在 `.eh_frame` 表里逐帧查表展开调用栈，单次耗时达微秒级。拿它处理用户输入错误或缓存未命中，就像“拿大炮打蚊子”，高并发下直接拖垮延迟。
+行情文件可能只有表头，也可能写了合法的 0，或者把价格写成了字母。给三者都返回 0，调用方再也无法还原发生了什么。先列出业务上需要区分的情况，再决定用什么类型跨过函数边界。
 
-现代 C++ 的核心直觉是**按失败频率和语义分层**：预期内高频的“有或无”用 `std::optional`，需要携带具体错误原因的“多选一”用 `std::variant`（栈上零堆分配），极罕见且需跨多层传递的灾难才交给异常并用 RAII 与 Copy-and-Swap 兜底。
+### 从一位状态到多个分支
 
-> [!summary] ⚡ 核心结论
-> 1. **Zero-Cost 异常真相**：正常路径零额外分支开销，但 `throw` 触发栈展开查 `.eh_frame` 极慢，异常只用于**罕见非预期灾难**。
-> 2. **异常安全三级阶梯**：① **基本保证**（不漏资源、对象合法）；② **强保证**（成功或完美回滚，靠 **Copy-and-Swap**）；③ **Nothrow 保证**（析构/移动/`swap` 必守 `noexcept`）。
-> 3. **`std::optional<T>`**：栈上 `T` 存储区 + 1 字节 `bool` 标志，**零堆分配**；为空时不调用 `T` 的构造函数，类型系统强迫解包。
-> 4. **`std::variant<Ts...>`**：类型安全标记联合体，配合 `std::visit` + `overloaded` 在编译期生成 `O(1)` 跳转表，强制穷举所有分支。
+`optional<int>` 表达“有一个整数”或“没有整数”。可把它想成一块能容纳 int 的位置加一个是否已构造的标记，具体布局由实现决定。有值且值为 0 时，条件判断仍为真。无值时直接解引用不满足前提，value() 会抛 bad_optional_access。需要携带错误原因时，可让 `variant<int,Error>` 的活动分支区分价格和错误枚举，get_if 用指针表达是否命中。更复杂的替换遇到异常时 variant 还可能处于无值状态。
 
----
+### 异常经过哪条路
 
-## 二、核心原理分步讲透
+解析失败是预期内结果，可以返回分支。底层操作无法完成且需要越过多层时也可以抛异常。执行从抛出点转交到匹配处理器，沿途离开作用域的已构造自动对象按规则清理。按 const 引用捕获可避免复制和切片。异常逃出 noexcept 函数会终止程序，不能靠外层 catch 补救。资源能释放并不等于业务数据会自动恢复。
 
-### 2.1 错误处理选型决策流与 Zero-Cost 异常真相
-
-面对一个可能失败的函数，如何决定返回值设计？顺着下面这张决策流判断就不会选错：
+## 跟踪一次执行
 
 ```mermaid
-flowchart TD
-    A["函数可能失败或返回多态结果"] --> B{"失败是否为预期内高频事件?"}
-    B -- "是 (高频/预期内)" --> C{"需要携带具体错误原因吗?"}
-    C -- "不需要 (仅有/无)" --> D["返回 std::optional<T> (栈上零堆分配)"]
-    C -- "需要 (值或错误/多状态)" --> E["返回 std::variant<T, Error> (或 C++23 std::expected)"]
-    B -- "否 (极罕见/跨多层栈)" --> F{"项目是否开启异常?"}
-    F -- "允许异常" --> G["throw 异常 + RAII / Copy-and-Swap 强保证"]
-    F -- "禁用 (-fno-exceptions)" --> E
+flowchart LR
+    N0["空状态"] --> N1["提交 7"] --> N2["提交合法的零"] --> N3["拒绝负值"]
 ```
 
-所谓 **Zero-Cost Exception（零成本异常）**，指的是编译器采用“表驱动模型”：在正常代码路径上**不插任何 `if (error)` 判断指令**，而是把栈展开所需的恢复指令偏移表存进 ELF 可执行文件的只读段 `.eh_frame` 中。只有在真正发生 `throw` 时，运行时才会在异常区分配对象并二分查找 `.eh_frame`，逐帧调用局部对象的析构函数。
+| 过程 | 已发布价格 | 候选价格 |
+| --- | --- | --- |
+| 初始 | 7 | 尚未创建 |
+| 读取8 | 7 | 8 |
+| 校验失败 | 7 | 候选被丢弃 |
+| 重新读取9且通过 | 9 | 提交完成 |
 
-### 2.2 异常安全三级阶梯与 Copy-and-Swap 事务模型
+### 对照代码读懂每一步
 
-一旦允许异常传播，函数在任何一句可能抛异常的操作处都可能突然中断退出。为了保证系统状态不崩溃，C++ 将函数的异常安全分为三个严格递进的等级：
+判断 last 和判断 *last 分别询问是否有值和该整数是否非零。get_if 成功时即使指向 0，指针本身仍非空。第 5 课要求正价，本课故意把零定义成合法结算值，借此检验缺失和值为零有没有混淆。项目仍使用正价规则。
 
-1. **基本保证（Basic Guarantee）**：即使抛出异常，也不会发生内存或文件句柄泄漏（靠 RAII 守护），且所有对象仍处于“合法可析构状态”（但内容可能已被改了一半）。
-2. **强保证（Strong Guarantee / Commit-or-Rollback）**：要么完全成功，要么抛出异常且**所有状态 100% 恢复到调用前的样子**。实现它的标准工业手法就是 **Copy-and-Swap 三步事务**：
-   - **准备期（可抛异常）**：在局部临时对象 `temp` 上完成所有堆内存分配、数据拷贝与校验计算。哪怕中途抛出异常，`this` 内部成员纹丝不动。
-   - **提交期（绝对 `noexcept`）**：调用 `this->data_.swap(temp)`。交换两个 `vector` 或智能指针仅仅是交换几个内部指针，永不失败。
-   - **清理期**：局部 `temp` 带着旧数据离开作用域，自动析构释放。
-3. **不抛异常保证（Nothrow Guarantee）**：承诺函数绝对不向外抛异常，标记为 `noexcept`。**析构函数、移动构造函数、`swap` 函数**必须死守这一级别（比如 `std::vector` 扩容时，只有元素的移动构造标了 `noexcept`，才敢放心移动而不是退化为慢速拷贝）。
+## 主实验
 
-### 2.3 `std::optional` 与 `std::variant` 内存布局与 `O(1)` 调度
+<!-- lesson:main -->
+```cpp
+#include <cassert>
+#include <optional>
+#include <variant>
+enum class Error { Negative };
+using Result = std::variant<int, Error>;
+Result check(int n) {
+    if (n < 0)
+        return Error::Negative;
+    return n;
+}
+int main() {
+    // 可选状态最初无值。零是有效输入，负数必须保留上一次结果。
+    std::optional<int> last;
+    assert(!last);
+    for (int n : {7, 0, -1}) {
+        auto r = check(n);
+        // 先确认成功分支，错误不覆盖上一笔。
+        if (auto p = std::get_if<int>(&r))
+            last = *p;
+    }
+    assert(last && *last == 0);
+}
+```
 
-这两个 C++17 核心类型**完全驻留在栈上（0 次 `malloc`）**，它们的内存大小由内部存储区与对齐字节共同决定：
+本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
 
-| 类型示例 | 64 位典型内存布局 | 典型 `sizeof` | 关键特性 |
-| :--- | :--- | :--- | :--- |
-| `std::optional<int>` | `[aligned_storage<int> 4B]` + `[bool engaged 1B]` + `[padding 3B]` | **8 B** | `engaged=false` 时绝不调用 `T` 的构造函数，省去默认初始化成本 |
-| `std::variant<int, double, std::string>` | `[union{int, double, string} 32B]` + `[index 1B]` + `[padding 7B]` | **40 B** | 体积由最大成员 `std::string` 决定，`index` 记录当前活跃类型下标 |
+### 怎样证明强异常保证
 
-使用 `std::variant` 时，如何做到既不漏掉任何一种状态、又写得像模式匹配一样干净？标准写法是 **`std::visit` + `overloaded` 辅助器**：
+基本保证要求异常后对象仍满足不变量且没有资源泄漏。强保证进一步要求失败时受保护状态保持原样。把可能失败的解析、分配与检查都放到候选对象上，最后用确知不会抛出的操作提交。例中只给 int 赋值。推广到容器时要重新核对交换的分配器前提，写出的日志、发走的消息也不会随栈展开自动撤回。
 
-1. **聚合继承汇入重载集**：`template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; };` 利用 C++17 变参 `using` 声明，把多个互不相干的 Lambda 的 `operator()` 合并到同一个结构体里。
-2. **编译期强制穷举**：如果 `variant` 有 3 种类型而你的 `overloaded` 只写了 2 个 Lambda，**编译阶段直接报错**，杜绝上线后漏处理某个错误分支。
-3. **`std::monostate` 挽救无默认构造类型**：`std::variant` 默认构造时会尝试构造**第 0 个备选类型**。如果首位类型删除了默认构造函数（如 `Socket() = delete;`），必须把空占位符 `std::monostate` 放在首位，让它可以安全地默认初始化为空状态。
+### 空值默认成零带来的统计偏差
 
-### 2.4 三大错误处理范式对比表
+两天记录分别是无数据和 10。若先 value_or(0) 再按两天取均值就得到 5，若只统计有观测的天数则得到 10。两种业务规则都能编码，关键在于把选择推迟到知道规则的地方，同时单测全空输入。
 
-| 对比维度 | C++ 异常 (`try/throw`) | `std::optional<T>` | `std::variant<T, Err>` |
-| :--- | :--- | :--- | :--- |
-| **正常路径开销** | 几乎 0（表驱动模型） | 仅多 1B 标志 + 判空 | 仅多 1B 下标 + 查表 |
-| **失败路径开销** | **极高**（查 `.eh_frame` 栈展开） | 极低（栈值返回） | 极低（栈值返回） |
-| **强制调用方处理** | 否（可静默跨多层冒泡） | 是（必须判空或解包） | 是（`std::visit` 强制穷举） |
-| **堆内存分配** | 抛异常时需在异常区分配 | **零堆分配** | **零堆分配** |
+### 把本课用在回放程序里
 
-> [!note]- 🔎 进阶拓展：`std::visit` 跳转表汇编、无值异常态与 C++23 `expected`
-> - **`std::visit` 的 `O(1)` 汇编跳转表**：GCC `-O2` 下，编译器为所有类型组合生成静态函数指针表，运行时只需 `movzx eax, BYTE PTR [rdi+32]` 读取 `index`，再执行 `jmp QWORD PTR [.L_jump_table + rax*8]` 直达目标分支，没有任何 `if-else` 分支预测惩罚。
-> - **罕见状态 `valueless_by_exception`**：对 `variant` 赋新值时，必须**先析构旧对象，再在原址构造新对象**。如果新对象的构造函数中途抛了异常，就会出现“旧的没了、新的没成”的中间态，此时 `var.index()` 变成 `std::variant_npos`（`-1`）。
-> - **C++23 `std::expected<T, E>` 与 `-fno-exceptions`**：C++23 引入了专为“成功值/错误”设计的 `std::expected`，即使 `T` 和 `E` 同为 `int` 也不会冲突，还支持 `.and_then()`、`.transform()` 链式调用。注意在开启 `-fno-exceptions` 时，调用 `opt.value()` 或 `std::get<T>(var)` 失败会直接触发 **`abort()` 强杀进程**，必须改用 `if (opt)`、`std::get_if` 或 `std::visit`。
+保留拒绝的原因，验证坏行不会创建空分组。 [查看分步任务与验收样本](<../行情回放实践.md>)
 
----
+### 失败后调用者能依赖什么
 
-## 三、动手实践：分步拆解与可运行实验
+| 承诺 | 需要验证 | 反例 |
+| --- | --- | --- |
+| 基本保证 | 资源不泄漏，不变量仍成立 | 状态可能合法但内容已有变化 |
+| 强保证 | 失败时受保护的状态不变 | 提前写日志无法靠交换撤销 |
+| 不抛出保证 | 操作不会用异常报告失败 | noexcept 函数内部若让异常逃出会终止程序 |
+| 可选值 | 有值和无值两个状态 | 无法单独区分多种错误原因 |
+
+## 用同一条规则解释更多情况
+
+先尝试回答“接口返回 bool 再写输出参数有什么不足？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
+
+<!-- roadmap135:begin -->
+### P023
+
+同一位置先放价格再放说明文字。比较 any 在取值时检查类型与 variant 预列备选项的差别。
+
+> [!example]- 运行时类型容器 · Dynamic Typing
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 对照动态语言可把同一名字重新绑定到不同类型。C++ 的 std::any 可以更换所存类型，外层对象类型固定。存入 int 后用指针版 any_cast&lt;double> 取值会得到空指针，不会自动转数值。
+>
+> any 擦除具体类型并提供运行期类型匹配，调用者需要知道可能存入什么。variant 的候选集合写在类型中，使用 visit 可以让编译器检查访问者是否支持所有候选。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["any存int"]
+>     N0 --> N1["请求double失败"]
+>     N1 --> N2["替换成string"]
+>     N2 --> N3["按原类型取回"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <any>
+> #include <cassert>
+> #include <string>
+>
+> int main() {
+>     // 指针版 any_cast 失败不抛出异常，可直接测试空返回。
+>     std::any v = 7;
+>     // 预期结果　第一次提取为空，第二次得到 ok
+>     assert(std::any_cast<double>(&v) == nullptr);
+>
+>     v = std::string("ok");
+>
+>     assert(std::any_cast<std::string>(v) == "ok");
+> }
+> ```
+>
+> **预期结果**　第一次提取为空，第二次得到 ok。
+>
+> **面试自测**
+>
+> **any 和 variant 如何选择？**
+>
+> > [!answer]- 展开参考回答
+> > any 擦除具体类型并提供运行期类型匹配，调用者需要知道可能存入什么。结合程序说明时，指针版 any_cast 失败不抛出异常，可直接测试空返回。
+>
+> **实战练习**
+>
+> 分别试指针版和按值版错误提取，核对空指针与 bad_any_cast。
+>
+> > [!tip]- 验收思路与错误定位
+> > 同一份 any 先存 int 再存字符串。旧的指针版提取结果在替换后不能继续使用。每次读取应重新提取，并在指针为空时停止访问。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P049
+
+在候选构造和状态提交之间注入失败。查验旧值、临时资源和外部输出是否都满足各自的保证。
+
+> [!example]- 异常提交点 · Exception Handling
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 给操作定义失败承诺。基本保证要求不泄漏且不变量成立，强保证还要求失败后状态不变。用复制阶段抛异常测试提交点。
+>
+> 在可抛阶段只修改局部副本，最后通过不抛的交换发布。如果还伴随数据库写入或外部通知，单纯交换内存不能回滚外部副作用，要单独设计事务。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["准备新状态"]
+>     N0 --> N1["验证失败则丢弃"]
+>     N1 --> N2["成功交换"]
+>     N2 --> N3["回收旧状态"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <stdexcept>
+> #include <string>
+>
+> // 在可抛阶段只修改局部副本，最后通过不抛的交换发布。
+> void change(std::string &dst, std::string next) {
+>     if (next.empty())
+>         throw std::invalid_argument("empty");
+>     dst.swap(next);
+> }
+>
+> int main() {
+>     // 空字符串触发准备阶段失败，随后用成功路径确认对象仍可继续使用。
+>     std::string s = "old";
+>     try {
+>         change(s, "");
+>     } catch (const std::invalid_argument &) {
+>     }
+>
+>     // 预期结果　第一次失败保留 old，第二次成功写入 ok
+>     assert(s == "old");
+>     change(s, "ok");
+>     assert(s == "ok");
+> }
+> ```
+>
+> **预期结果**　第一次失败保留 old，第二次成功写入 ok。
+>
+> **面试自测**
+>
+> **怎样识别强异常保证的提交点？**
+>
+> > [!answer]- 展开参考回答
+> > 在可抛阶段只修改局部副本，最后通过不抛的交换发布。结合程序说明时，空字符串触发准备阶段失败，随后用成功路径确认对象仍可继续使用。
+>
+> **实战练习**
+>
+> 加入最大长度限制，长度刚好达标时成功，多一字符时保留旧值。
+>
+> > [!tip]- 验收思路与错误定位
+> > 先保存旧内容，再分别提交恰好达到上限和多一字符的输入。失败分支要比较全部旧字段，而非只比较字符串长度；部分改写可能恰好保持原长度。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P088
+
+将查到的记录拆成多个字段之前先确认 optional 有值，测试缺失记录与值为零的差别。
+
+> [!example]- 结构化绑定与可选值 · C++ 17
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 用 optional 表达正常缺值。optional&lt;int>{0} 有值，默认构造的 optional&lt;int> 无值。再用结构化绑定接收 map 插入结果，区分插入与已存在。
+>
+> optional 额外记录是否含值。默认值只适合业务允许合并缺失和零的情况。依赖键存在性时应先判断状态，再读取有效值。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["map插入"]
+>     N0 --> N1["结构化绑定"]
+>     N1 --> N2["查找"]
+>     N2 --> N3["optional区分零和缺失"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <map>
+> #include <optional>
+>
+> // optional 额外记录是否含值。
+> std::optional<int> lookup(const std::map<int, int> &m, int k) {
+>     auto it = m.find(k);
+>     if (it == m.end())
+>         return {};
+>     return it->second;
+> }
+>
+> int main() {
+>     // 插入零是有效业务值，不能用该数值本身表达查找失败。
+>     std::map<int, int> m;
+>     auto [it, ok] = m.emplace(1, 0);
+>
+>     // 预期结果　键 1 对应有效零，键 2 缺失
+>     assert(ok && it->second == 0);
+>
+>     assert(lookup(m, 1).has_value() && !lookup(m, 2));
+> }
+> ```
+>
+> **预期结果**　键 1 对应有效零，键 2 缺失。
+>
+> **面试自测**
+>
+> **为什么 value_or(0) 可能掩盖错误？**
+>
+> > [!answer]- 展开参考回答
+> > optional 额外记录是否含值。结合程序说明时，插入零是有效业务值，不能用该数值本身表达查找失败。
+>
+> **实战练习**
+>
+> 重复插入同一键，验证插入标志为假且查得旧值。
+>
+> > [!tip]- 验收思路与错误定位
+> > 第二次 emplace 同一键并提供新值 9，插入标志为假，返回迭代器仍指向旧值 0。若需要覆盖语义，应选 insert_or_assign 并重写断言。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P090
+
+用单独的后续标准构建目标试验新接口。主线仍能以 C++20 构建，防止误把新功能当作默认能力。
+
+> [!example]- 新标准迁移实验 · Newest
+> C++23 · 已编译运行
+>
+> **机制与边界**
+>
+> 这是随时间变化的节点。以 C++23 的 expected 为迁移练习，检测 __cpp_lib_expected，成功返回值，失败携带原因。为不支持的环境保留独立结果类型并复用测试。
+>
+> 缺失本身已足够表达结果时 optional 更简单。需要区分多个失败原因时 expected 把错误类型纳入签名。本例只处理固定分子 12，避免一般整数除法还需处理的最小值溢出。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["输入分母"]
+>     N0 --> N1["非零返回值"]
+>     N1 --> N2["零返回错误枚举"]
+>     N2 --> N3["调用方处理"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++23 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <expected>
+>
+> // 缺失本身已足够表达结果时 optional 更简单。
+> enum class Err { zero };
+> std::expected<int, Err> divide(int n) {
+>     if (!n)
+>         return std::unexpected(Err::zero);
+>     return 12 / n;
+> }
+>
+> int main() {
+>     // 错误对象只在确认失败后读取，成功对象则从值分支解引用。
+>     auto a = divide(3), b = divide(0);
+>
+>     // 预期结果　正常商为 4，零分母有单独错误
+>     assert(a && *a == 4 && !b && b.error() == Err::zero);
+> }
+> ```
+>
+> **预期结果**　正常商为 4，零分母有单独错误。
+>
+> **面试自测**
+>
+> **expected 与 optional 的选择依据是什么？**
+>
+> > [!answer]- 展开参考回答
+> > 缺失本身已足够表达结果时 optional 更简单。结合程序说明时，错误对象只在确认失败后读取，成功对象则从值分支解引用。
+>
+> **实战练习**
+>
+> 新增错误类型拒绝负分母，测试零与负数能被分别识别。
+>
+> > [!tip]- 验收思路与错误定位
+> > 把错误枚举增为 zero 和 negative。对 0、−3、3 分别验证具体原因及值 4。即使两个失败都表现为无值，也不能只检查一个布尔标记。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++23，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+### 到其他章节验证
+
+以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
+
+- [P121 POCO配置错误](<../08_第三方库实训/P121_POCO配置错误.md#P121>)　把配置缺项与配置格式错误分别送到调用方，确认哪一种允许使用默认值。 完成主线后按项目需要选做。
+- [P131 GoogleMock行为验证](<../../01_Linux与工程工具链/03_Modern_CMake与自动化测试/ENG-08_GoogleTest单元测试与CTest回归锁死.md#P131>)　为失败分支设置调用次数预期，确认校验未通过时没有触发提交动作。 完成主线后按项目需要选做。
+- [P133 Catch2测试隔离](<../08_第三方库实训/P133_Catch2测试隔离.md#P133>)　让两个失败样本分别运行再交换顺序，检查夹具是否携带了上一轮的状态。 完成主线后按项目需要选做。
+
+## 合上代码做一次复盘
+
+**面试问题**　接口返回 bool 再写输出参数有什么不足？
+
+> [!tip]- 回答与理由
+> 调用者容易漏查返回值并继续使用旧数据。把结果和分支放在同一个返回对象里，可以让访问动作紧邻检查。若仍用输出参数，应明确失败是否保持原值，并编写验证。
+
+**独立练习**　把负数和超过 100 的价格区分开，并检查恰好等于 100。
+
+> [!success]- 验收与解法
+> 增加两个 Error 枚举项。对 −1、0、100、101 依次断言负数错误、成功、成功、超限错误。提交失败后最后价格仍是 100。再检查从未提交过的初始状态。
+
+**下一步**　[CPP-38 跟着一个元素走过惰性流水线](<CPP-38_C++20_Ranges惰性视图投影与dangling.md>)。下一课要解决的问题是如何预测何时筛选、何时变换，辨别迭代器能否逃出调用。
+
+## 第二遍精读与对照实验
+
+建议读完[CPP-40 给程序的每一次访问和计算写出依据](<CPP-40_未定义行为UB三级边界与O2优化真相.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
 
 下面把三个核心知识点拆成 **3 个最小独立可运行程序**，逐个编译、运行并核对输出。
 
@@ -243,7 +553,7 @@ int main() {
     std::variant<std::monostate, StrictSocket> sock_state;
     std::cout << std::boolalpha << "Empty monostate? "
               << std::holds_alternative<std::monostate>(sock_state) << "\n";
-    sock_state.emplace<StrictSocket>(9); // 在栈联合体内原地构造，零堆分配
+    sock_state.emplace<StrictSocket>(9); // 在 variant 自身存储内构造，成员内部仍可能分配
     std::cout << "StrictSocket fd = " << std::get<StrictSocket>(sock_state).fd << "\n";
     return 0;
 }
@@ -349,79 +659,24 @@ Caught: negative rule rejected | rollback check -> size=3, first=1
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 学习记录
 
-### 4.1 踩坑 1：对空 `std::optional` 直接解引用 `*opt` 或 `opt->`
-
-**原因解析**：为了追求与裸指针一致的零开销，`std::optional::operator*` **不做任何判空检查**，也不会抛异常；解引用空 `optional` 会直接读取未构造的联合体内存，属于未定义行为（UB）。
-
-```cpp
-// ❌ 错误写法：未判空直接解引用
-std::optional<int> opt = parse_port("bad");
-int x = *opt; // 致命 UB！直接读取未构造内存或崩溃
-```
-
-```cpp
-// ✅ 正确写法：先判空、用 value_or 给默认值、或用 value() 触发异常兜底
-std::optional<int> opt = parse_port("bad");
-int x = opt.value_or(80);        // 方式 1：无值时给出安全默认值 80
-if (opt) { use(*opt); }          // 方式 2：显式判空后再解引用
-// int y = opt.value();          // 方式 3：为空时明确抛 std::bad_optional_access
-```
-
-### 4.2 踩坑 2：让异常逃出析构函数，引发 `std::terminate()` 强杀进程
-
-**原因解析**：自 C++11 起，所有类的析构函数**默认隐式带有 `noexcept(true)`**。一旦异常从析构函数体逃出（或者在栈展开清理局部对象时再抛出第二个异常），C++ 运行时别无选择，只能立刻调用 `std::terminate()` 强行杀掉整个进程。
-
-```cpp
-// ❌ 错误写法：析构函数内直接 throw 异常
-~FileGuard() {
-    if (close(fd_) != 0) {
-        throw std::runtime_error("close failed"); // 直接触发 std::terminate 崩溃！
-    }
-}
-```
-
-```cpp
-// ✅ 正确写法：析构内自己消化错误并记日志；额外提供显式 close_checked() 给关心错误的人
-~FileGuard() noexcept {
-    if (fd_ >= 0 && close(fd_) != 0) {
-        log_error("close failed in destructor"); // 吞掉并记录，绝不向外抛出
-    }
-}
-```
-
-### 4.3 踩坑 3：把不可默认构造的类型放进 `std::variant` 首位
-
-**原因解析**：`std::variant` 的默认构造函数会去默认构造它的**第 0 个备选类型**。若第 0 个类型 `StrictSocket` 删除了默认构造函数，直接声明 `std::variant<StrictSocket, int> v;` 会导致编译直接失败。
-
-```cpp
-// ❌ 错误写法：首位类型无默认构造函数，无法默认初始化 variant
-std::variant<StrictSocket, ParseError> conn; // 编译报错！
-```
-
-```cpp
-// ✅ 正确写法：把 std::monostate 放在第 0 位作为安全空状态占位符
-std::variant<std::monostate, StrictSocket, ParseError> conn; // 第 0 位可默认构造
-```
-
----
-
-## 五、自测与面试追问
-
-1. `std::optional<T&>` 在 C++17/20 中合法吗？工程上“可能为空的引用”应该怎么表达？
-2. `std::variant` 相比传统虚函数继承多态有什么优缺点？C++23 `std::expected` 又专门解决什么痛点？
-3. 执行 `auto opt2 = std::move(opt1);` 之后，`opt1.has_value()` 是 `true` 还是 `false`？为什么？
-
-> [!tip]- 💡 点击查看解析
-> 1. **C++17/20 非法**：因为标准委员会在“赋值给一个已有引用的 `optional<T&>` 时，究竟应该重绑定引用还是透传修改原对象”问题上长期未达成一致，故标准暂时禁用（C++26 已确定采用 rebind 语义重新引入）。工程上的替代方案是直接返回非拥有裸指针 `T*`（空即 `nullptr`），或者使用 `std::optional<std::reference_wrapper<T>>`。
-> 2. **封闭高效 vs 开放扩展**：`std::variant` 平铺在栈上、零堆分配无虚表开销、`std::visit` 编译为 `O(1)` 跳转表，非常适合**集合固定封闭**的返回值/状态机；缺点是每新增一个备选类型都得改公共头文件并重编译所有 `visit` 调用点，开放式插件架构仍应选虚函数多态。C++23 `std::expected<T, E>` 专精“成功值 vs 错误”，即使 `T` 和 `E` 同为 `int` 也不会歧义（`variant<int, int>` 必须用下标区分），且原生支持单子式链式调用。
-> 3. **依然是 `true`！** 移动构造 `opt2` 只是把 `opt1` 内部装着的 `T` 对象移动走，留下一个处于 moved-from 状态的 `T` 壳子，并不会自动把 `opt1` 的 `engaged` 标志重置为 `false`（因为 `T` 的析构尚未执行）。如需彻底清空 `opt1`，必须显式调用 `opt1.reset()`。
-
----
-
-## 六、本课通关打卡
+下列打卡沿用原有进度。已勾选表示过去做过对应实验。
 
 - [ ] 能清晰复述 Zero-Cost 异常模型、异常安全三个等级，以及 Copy-and-Swap 事务模型三步法
 - [ ] 能不查资料默写 `overloaded` 结构体并用 `std::visit` 穷举 `std::variant`，了解 `std::visit` 跳转表原理
 - [ ] 牢记 `std::monostate` 占位用法、禁止对空 `optional` 直接解引用 `*opt`，以及绝不让异常逃出析构函数
+
+## 规则依据
+
+[C++20 工作草案 N4861 · optional.general](https://github.com/cplusplus/draft/blob/n4861/source/utilities.tex#L2349)　核对要点为可选对象的包含状态与内部对象寿命。2026-12-15 对照草案源文件。书单供延伸阅读。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**　[[CPP-36_Lambda闭包匿名类与std_function成本]]
+- **下一课**　[[CPP-38_C++20_Ranges惰性视图投影与dangling]]
+- **进度打勾**：[[00_学习总控台(MOC)#02. 现代 C++ 从零到工业级实战（40 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->

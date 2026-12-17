@@ -24,102 +24,257 @@ tags:
   - sfinae
 ---
 
-# CPP-33：C++20 Concepts 与 requires 编译期约束
+# CPP-33　让模板在接口处拒绝错误类型
 
-> [!abstract] 🧭 本课定位
-> 学完本课，你能用 C++20 `concept` 与 `requires` 替代晦涩的 `std::enable_if`，把几百行模板报错压缩成 3 行精准提示，并实现自动分派的重载集合。
-> - **上一课**：[[CPP-32_变参模板折叠表达式与if_constexpr]] ｜ **下一课**：[[CPP-34_constexpr_consteval与constinit体系]]
-> - **跨学科联动**：[[CPP-38_C++20_Ranges惰性视图投影与dangling]]
+第 33 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-34](<CPP-34_constexpr_consteval与constinit体系.md>)
 
----
+**学完要能做到**　把函数体中的隐含要求改写为 Concepts，理解与 SFINAE 的关系。
 
-## 一、为什么需要这个设计？（从痛点到直觉）
+**先修**　[CPP-30 让类型和长度成为编译期参数](<CPP-30_类模板特化偏特化与非类型模板参数.md>) · [CPP-32 用参数包一次处理多种字段](<CPP-32_变参模板折叠表达式与if_constexpr.md>)
 
-在 C++20 之前，模板参数是“无约束的鸭子类型”：只要传错了类型，编译器会一路钻进几层 STL 源码内部才报错，带来两个工程噩梦：
+## 先解决一个问题
 
-- **痛点 1：报错信息爆炸**。把不可排序的结构体传给 `std::sort`，错误往往直到模板展开第 5 层比较函数时才触发，终端瞬间刷出上百行嵌套堆栈，新人根本找不到真正的调用位置。
-- **痛点 2：`std::enable_if`（SFINAE）签名可读性极差且互斥地狱**。为了限制类型，必须在返回类型或默认模板参数里塞满尖括号；更糟的是，想为特殊类型加一个“加速版重载”，就必须回头修改所有“通用版重载”，手动加上 `&& !is_fast_type` 来避免二义性。
+上一课的模板如果传入 double，会试图执行 x.size()，诊断可能指向一串模板展开。我们真正想告诉调用者的是：这个接口需要一个可以在只读对象上查询长度并返回指定类型的操作。把要求写在接口附近，既方便阅读，也能让错误候选在重载选择阶段退出。
 
-C++20 引入的 **Concepts** 就像立在模板门口的**静态安检门**：
+### 把一句话翻译成 requires 表达式
 
-- 调用者在门口就要先过约束检查，不合格的类型当场用 3~5 行话指出“缺了哪个能力”，根本不进入函数体实例化。
-- 检查完全在编译期完成，通过后约束信息彻底擦除，生成零额外开销的机器码。
+`template<class T>` concept Sized 为要求取名。requires(const T& x) 中的 x 是用于检查表达式的局部参数，不会为此创建一份真实行情。花括号中的 x.size() 表示要检查这个表达式能否成立，箭头后的 `std::same_as<std::size_t>` 还检查表达式结果的类型约束。用 const T& 很重要，只有非常量成员的类型无法满足实际的只读调用。若只写 x.size(); 则仅检查可用性。
 
-> [!summary] ⚡ 核心结论
-> 1. **Concept 是命名的编译期布尔谓词**：求值结果为 `true` 或 `false`，编译期校验通过后零运行时开销。
-> 2. **分清两个 `requires`**：`requires` **子句**放在函数声明上，决定模板能否参与重载；`requires` **表达式**带花括号，用来探测一组语法、类型或条件是否成立。
-> 3. **约束包含（Subsumption）**：若 `ConceptB = ConceptA && Extra`，满足 `B` 的重载严格强于 `A`，编译器自动选中 `B`，无需手写互斥否定条件。
-> 4. **适用边界（何时不该用）**：Concepts 只能验证**语法合法性与编译期常量**，无法验证运行期语义（例如 `<` 是否真的满足严格弱序）；日常业务优先复用 `<concepts>` 标准库概念，避免满地写一次性 `requires requires`。
+### 从替换失败过渡到约束
 
----
+早期模板常把可能无效的表达式放在声明的返回类型或模板参数中。代入某种类型时，直接上下文中的某些替换失败可以让该候选退出，这就是 SFINAE。若声明没有检测而选中后才在函数体里遇到错误，就不能期待自动换一个重载。C++20 可以将长度要求命名，并在参数列表或尾部 requires 子句中明确表达。函数体内部仍需正确实现，没有写入约束的要求仍可能在实例化时失败。
 
-## 二、核心原理分步讲透
-
-### 2.1 Concepts 约束检查与 Subsumption 裁决流水线
+## 跟踪一次执行
 
 ```mermaid
-flowchart TD
-    A["调用 func(x)"] --> B["收集同名函数模板候选集"]
-    B --> C["计算每个候选的关联约束"]
-    C --> D{"约束求值为 true?"}
-    D -- "false" --> E["立即剔除候选 (不进入函数体实例化)"]
-    D -- "true" --> F["进入可行重载集"]
-    F --> G{"多个候选匹配度难分伯仲?"}
-    G -- "否" --> H["直接选中唯一最佳候选"]
-    G -- "是" --> I["展开为原子约束比较包含关系 (Subsumption)"]
-    I --> J{"候选 A 严格包含候选 B?"}
-    J -- "是" --> K["选中更强约束候选 A"]
-    J -- "否" --> L["编译报错: ambiguous overload"]
+flowchart LR
+    N0["检查 const 接口"] --> N1["检查表达式类型"] --> N2["筛选候选"] --> N3["测试真实行为"]
 ```
 
-当函数被调用时，编译器按以上流程分三步裁决：先过滤约束为 `false` 的候选；再对剩余候选做普通参数匹配；若出现平局，则比较约束的**包含关系（Subsumption）**，约束更具体的版本自动胜出。
+| 候选类型 | 接口检查 | 是否接受 |
+| --- | --- | --- |
+| `vector<int>` | 只读 size 返回 size_t | 通过 |
+| int | 没有成员操作 | 拒绝 |
+| Mutable | 只有非常量 size | 拒绝 |
+| Odd | 返回 int 而非精确类型 | 拒绝 |
+| Fake | 返回类型正确但恒为42 | 通过语法检查 |
 
-### 2.2 分清 `requires` 子句与 `requires` 表达式的 4 类需求
+### 对照代码读懂每一步
 
-初学者最容易晕在 `requires requires (...) { ... }` 这种“双 `requires`”写法上，其实两者职责完全不同：
+先用 int 验证完全没有 size 的情况，再用 Mutable 验证只有非 const 成员的情况。Fake 表明签名完全符合也可以返回错误数字。约束中的 same_as 要求精确类型，若换成可转换要求就会放行更多实现，还要考虑转换时会不会丢值。
 
-- **第一个 `requires`（子句）**：开关门卫，后面必须接一个**编译期 `bool` 表达式**（比如 `std::integral<T>` 或一个 `requires` 表达式）。
-- **第二个 `requires`（表达式）**：探测工具箱，写成 `requires(形参列表) { 需求1; 需求2; }`。括号里的形参**永远不会被真正构造或求值**，仅用于假设“如果有这样一个对象，下列写法合不合法”。
+## 主实验
 
-花括号内部支持 4 种截然不同的检查语法：
+<!-- lesson:main -->
+```cpp
+#include <cassert>
+#include <concepts>
+#include <cstddef>
+#include <vector>
+template <class T>
+concept Sized = requires(const T &x) {
+    { x.size() } -> std::same_as<std::size_t>;
+};
+template <Sized T> auto length(const T &x) {
+    return x.size();
+}
+struct Mutable {
+    std::size_t size() {
+        return 0;
+    }
+};
+struct Fake {
+    std::size_t size() const {
+        return 42;
+    }
+};
+int main() {
+    // 先测试约束拒绝哪些类型，再执行一次满足约束的真实调用。
+    static_assert(!Sized<int> && !Sized<Mutable>);
+    static_assert(Sized<Fake>); // 可调用不等于含义正确。
+    assert(length(std::vector<int>{1, 2}) == 2);
+}
+```
 
-| 需求类别 | 语法示例 | 编译器到底检查什么？ |
-| :--- | :--- | :--- |
-| **1. 简单需求（Simple）** | `a + b;` | **只检查语法是否合法**，绝不计算表达式的真假值 |
-| **2. 类型需求（Type）** | `typename T::value_type;` | 检查嵌套类型或模板特化 `Vec<T>` 是否存在且合法 |
-| **3. 复合需求（Compound）** | `{ a + b } noexcept -> std::same_as<T>;` | 同时检查：表达式合法 + `noexcept` + 返回类型满足右侧 Concept |
-| **4. 嵌套需求（Nested）** | `requires sizeof(T) >= 4;` | **必须再写一次 `requires`**，才会真正判断后面的布尔值是否为 `true` |
+本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
 
-### 2.3 同一约束的 4 种书写位置与简写模板细节
+### 为什么更长的条件不一定优先
 
-C++20 允许把约束放在模板声明的 4 个不同位置，工程中按场景选用：
+重载中约束的偏序依赖标准规定的规范化和原子约束关系。若一种接口要比另一种更具体，优先用已有的命名概念组合附加要求，例如 Sized<T> 再要求能取 data。把两个看似相同的表达式分别抄在不同位置，不一定形成编译器能识别的包含关系。遇到歧义先比较候选的参数匹配，再检查约束是否真正复用了同一个基础条件。
 
-1. **前置 `requires` 子句**：`template <class T> requires std::integral<T> T add(T a, T b);`（适合多参数联合约束，如 `sizeof(T) == sizeof(U)`）。
-2. **模板形参直接绑定**：`template <std::integral T> T add(T a, T b);`（最简洁清晰，替代 `typename T`）。
-3. **尾置 `requires` 子句**：`template <class T> T add(T a, T b) requires std::integral<T>;`（最大威力是**约束类的普通非模板成员函数**）。
-4. **简写函数模板**：`auto add(std::integral auto a, std::integral auto b);`（注意：**每个 `auto` 各自独立推导类型**，因此 `a` 为 `int`、`b` 为 `long` 也能编过！）。
+### 返回类型允许转换是否更友好
 
-### 2.4 约束包含（Subsumption）与原子约束同一性
+convertible_to 可以接受更多类型，也可能让带负数的有符号长度转换成巨大的无符号数。same_as 控制得更严格，但可能拒绝有合理自定义计数类型的容器。先从业务定义是要精确类型、可安全表示的值还是仅需遍历能力，再选对应约束。
 
-为什么 `HashablePrintable` 能压过 `Printable`，而手写两次相同的 `std::is_integral_v<T>` 却会报二义性？
+### 四种需求检查的对象
 
-- **原因在于“原子约束同一性（Identity）”**：编译器判断两个条件是不是同一颗约束原子，**不看数学逻辑是否等价，只看它们在源码中的词法定义位置（AST 节点地址）是否相同**。
-- **正确姿势**：把基础条件抽成命名 `concept Printable = ...;`，再让 `HashablePrintable = Printable<T> && ...;` 复用它。展开后两者指向同一颗原子节点，Subsumption 立即生效。
+| 需求 | 询问的内容 | 测试 |
+| --- | --- | --- |
+| 简单需求 | 表达式能否形成 | 对 const 对象调用 size |
+| 类型需求 | 嵌套类型是否存在 | 检查 value_type |
+| 复合需求 | 表达式合法性、可选的不抛出与返回约束 | 检查结果是否恰为 size_t |
+| 嵌套需求 | 一个约束表达式是否满足 | 要求固定长度大于零 |
 
-| 对比维度 | C++17 `std::enable_if` (SFINAE) | C++20 `Concepts` + `requires` |
-| :--- | :--- | :--- |
-| **代码可读性** | 污染返回类型或默认模板参数 | 独立语义契约，清晰直观 |
-| **报错长度** | 数十至数百行模板实例化堆栈 | 3~5 行直指未满足的原子约束 |
-| **重载优先级** | 无包含推导，必须手写互斥 `!` | 支持 **Subsumption**，强约束自动胜出 |
-| **适用范围** | 函数模板、类模板特化 | 函数模板、类模板、**普通成员函数**、`auto` |
+## 用同一条规则解释更多情况
 
-> [!note]- 🔎 进阶拓展：与 Java/Go 接口的区别及标准库条件特殊成员函数
-> - **与 Java/Go Interface 的本质区别**：Interface 依赖虚表或 `itable` 实现**运行时动态多态**，不同实现类可以放进同一个容器；C++ Concepts 是**纯编译期静态契约**，无间接寻址开销，但也因此无法把不同具体类型混装进同一个 `std::vector<Printable>`（运行时多态仍需虚函数或 `std::variant`）。
-> - **大幅简化类模板特殊成员函数**：在 C++20 前，要让 `Optional<T>` 只在 `T` 可拷贝时才保留拷贝构造，必须拆分 4 层复杂继承基类；现在只需一行 `Optional(const Optional&) requires std::copy_constructible<T> = default;`。
+先尝试回答“约束可以证明 size 的复杂度或准确性吗？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
 
----
+<!-- roadmap135:begin -->
+### P073
 
-## 三、动手实践：分步拆解与可运行实验
+把缺少成员的类型交给两种探测接口。区分候选替换阶段退出与函数体实例化报错。
+
+> [!example]- 替换失败与候选回退 · SFINAE
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 将成员访问放入替换直接上下文，表达式不成立时该候选退出。移到已选中函数体时会产生硬错误，对比两种诊断。
+>
+> 尾置返回类型参与函数模板替换。若候选所需表达式无效且失败属于直接上下文，候选被移除，其他重载仍可用。函数体实例化失败则可能直接报错。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["替换size表达式"]
+>     N0 --> N1["成功选择精确参数"]
+>     N1 --> N2["失败回退省略号"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <cstddef>
+> #include <vector>
+>
+> // 尾置返回类型参与函数模板替换。
+> template <class T> auto count(const T &v, int) -> decltype(v.size()) {
+>     return v.size();
+> }
+> template <class T> std::size_t count(const T &, ...) {
+>     return 1;
+> }
+>
+> int main() {
+>     // 第二实参 0 优先匹配 int，只有首选模板不可用时才走省略号。
+>     std::vector<int> v(3);
+>
+>     // 预期结果　容器返回 3，标量回退到 1
+>     assert(count(v, 0) == 3 && count(42, 0) == 1);
+> }
+> ```
+>
+> **预期结果**　容器返回 3，标量回退到 1。
+>
+> **面试自测**
+>
+> **替换失败为何只淘汰部分候选？**
+>
+> > [!answer]- 展开参考回答
+> > 尾置返回类型参与函数模板替换。结合程序说明时，第二实参 0 优先匹配 int，只有首选模板不可用时才走省略号。
+>
+> **实战练习**
+>
+> 添加只有非常量 size 的类，核对 const 引用检测走回退路径。
+>
+> > [!tip]- 验收思路与错误定位
+> > 将 size 改成非常量成员后，const T& 上的表达式无效，精确重载被排除。若把探测对象误写成 T&，候选可能先被接受，再在真正调用处发生硬错误。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+<!-- roadmap135:begin -->
+### P089
+
+同一个接口分别在要求满足和缺失成员时实例化。把诊断位置和无约束模板作比较。
+
+> [!example]- 约束与接口检查 · C++ 20
+> C++20 · 已编译运行
+>
+> **机制与边界**
+>
+> 给模板添加 requires 后，不满足接口的类型在候选阶段被排除。对比 C++17 检测写法，保留同一组正反例。标准库功能另查特性宏。
+>
+> 表达式约束可以验证所需调用及返回类型，不会证明返回值真实、复杂度达标或线程安全。语义条件仍需文档与测试。
+>
+> **执行图解**
+>
+> ```mermaid
+> flowchart LR
+>     N0["requires检测"]
+>     N0 --> N1["约束成立"]
+>     N1 --> N2["重载可用"]
+>     N2 --> N3["读到长度"]
+> ```
+>
+> **完整实验**
+>
+> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
+>
+> ```cpp
+> #include <cassert>
+> #include <concepts>
+> #include <cstddef>
+> #include <vector>
+>
+> // 表达式约束可以验证所需调用及返回类型，不会证明返回值真实、复杂度达标或线程安全。
+> template <class T>
+> concept Sized = requires(const T &x) {
+>     { x.size() } -> std::same_as<std::size_t>;
+> };
+> template <Sized T> auto len(const T &x) {
+>     return x.size();
+> }
+>
+> int main() {
+>     // 先在编译期排除 int，再核对符合约束的容器得到正确大小。
+>     // 预期结果　int 被排除，容器长度为 2
+>     static_assert(!Sized<int>);
+>
+>     assert(len(std::vector<int>{1, 2}) == 2);
+> }
+> ```
+>
+> **预期结果**　int 被排除，容器长度为 2。
+>
+> **面试自测**
+>
+> **requires 能证明 size 符合业务语义吗？**
+>
+> > [!answer]- 展开参考回答
+> > 表达式约束可以验证所需调用及返回类型，不会证明返回值真实、复杂度达标或线程安全。结合程序说明时，先在编译期排除 int，再核对符合约束的容器得到正确大小。
+>
+> **实战练习**
+>
+> 构造永远返回 42 的假容器，证明它通过语法检测却不满足空容器语义。
+>
+> > [!tip]- 验收思路与错误定位
+> > 给空对象的 size 返回固定 42，编译器仍认可返回类型。添加空对象长度应为零的行为测试，区分形式上的约束满足与实际语义。
+>
+> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
+<!-- roadmap135:end -->
+
+## 合上代码做一次复盘
+
+**面试问题**　约束可以证明 size 的复杂度或准确性吗？
+
+> [!tip]- 回答与理由
+> 不能。一个固定返回四十二的函数同样能通过类型检查。需要设计空输入、追加元素后更新、跨操作保持一致等行为测试。如果还要验证复杂度，就需要实现说明与规模实验，单个返回类型无从给出这些结论。
+
+**独立练习**　在 Sized 基础上定义可读首元素的接口，为空容器设计失败返回。测试空 vector、正常 vector、没有下标访问的容器，以及只有非常量 size 的对象。。
+
+> [!success]- 验收与解法
+> 仅检查下标表达式存在无法证明运行时下标合法。先写编译期约束拒绝缺少访问能力的类型，再用运行期 size 判断是否可读。若返回引用还要规定源容器寿命。可以按值复制一个小整数简化接口。
+
+**下一步**　[CPP-34 区分编译时计算与静态初始化](<CPP-34_constexpr_consteval与constinit体系.md>)。下一课要解决的问题是如何分别用 constexpr、consteval、constinit 描述三类约束。
+
+## 第二遍精读与对照实验
+
+建议读完[CPP-38 跟着一个元素走过惰性流水线](<CPP-38_C++20_Ranges惰性视图投影与dangling.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
 
 本节把核心机制拆成 **3 个独立小实验**，每个实验代码仅 20 行左右，聚焦一个知识点。
 
@@ -349,59 +504,24 @@ add_mixed    = 12.5
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 学习记录
 
-### 4.1 踩坑 1：在 `requires` 表达式里漏写嵌套 `requires`
-
-- **原因**：`requires { expr; }` 默认是“简单需求”，仅检验语法是否成立，绝不判断表达式返回的布尔值是 `true` 还是 `false`。
-
-```cpp
-// ❌ 错误写法：对 char 和 short 同样返回 true，完全没起到拦截作用
-template <typename T>
-concept BadLarge = requires { sizeof(T) >= 4; };
-
-// ✅ 正确写法：加上嵌套 requires，才真正校验布尔表达式是否为 true
-template <typename T>
-concept GoodLarge = requires { requires sizeof(T) >= 4; };
-```
-
-### 4.2 踩坑 2：重复手写匿名布尔表达式，导致 Subsumption 失效报二义性
-
-- **原因**：编译器仅通过 AST 词法定义位置判定原子约束同一性，手写两遍一模一样的 `std::is_integral_v<T>` 仍算两颗不同的原子。
-
-```cpp
-// ❌ 错误写法：两颗不同原子约束，传入 int 时报 ambiguous overload
-template <typename T> requires std::is_integral_v<T> void f(T);
-template <typename T> requires std::is_integral_v<T> && (sizeof(T) >= 4) void f(T);
-
-// ✅ 正确写法：提取为命名 concept 并合取，共享同一原子节点 MyInt<T>
-template <typename T> concept MyInt = std::is_integral_v<T>;
-template <typename T> concept BigInt = MyInt<T> && (sizeof(T) >= 4);
-template <MyInt T>  void f(T);
-template <BigInt T> void f(T);
-```
-
-### 4.3 踩坑 3：误以为简写模板里的多个 `auto` 会强制推导成同一个类型
-
-- **原因**：`void add(std::integral auto a, std::integral auto b)` 等价于声明了两个独立的模板参数 `T1` 与 `T2`，允许传入 `(int, long long)`。若要求参数类型必须完全相同，应显式写成 `template <std::integral T> void add(T a, T b)`。
-
----
-
-## 五、自测与面试追问
-
-1. **代码里偶尔看到的 `requires requires (...) { ... }` 两个 `requires` 分别代表什么？为什么不建议直接这么写？**
-2. **C++20 Concepts 和 Java/Go 的 Interface（接口）有什么本质区别？**
-3. **Concepts 能用来约束类的普通非模板成员函数吗？这在 STL（如 `std::optional`）里解决了什么历史难题？**
-
-> [!tip]- 💡 点击查看解析
-> 1. **第一个是约束子句，第二个是匿名约束表达式**：第一个 `requires-clause` 期待后接编译期布尔值；第二个 `requires-expression` 原地构造一个匿名的编译期检查块。工程上应提取为命名 `concept`，否则既难读又无法触发 Subsumption。
-> 2. **纯编译期静态契约 vs 运行时动态多态**：Java/Go Interface 依赖虚表或 `itable` 实现运行时多态；C++20 Concepts 完全在编译期检查，通过后彻底擦除，生成零间接开销机器码，但也因此不能把不同具体类型混装进同一个 `std::vector`。
-> 3. **可以，且极大简化了条件特殊成员函数**：在 C++20 前，想让 `Optional<T>` 仅在 `T` 可拷贝时才保留拷贝构造，必须拆分 4 层复杂继承基类；现在只需一行 `Optional(const Optional&) requires std::copy_constructible<T> = default;`。
-
----
-
-## 六、本课通关打卡
+下列打卡沿用原有进度。已勾选表示过去做过对应实验。
 
 - [ ] 能清晰分辨 `requires` 子句、4 类 `requires` 表达式内部需求，以及 `requires requires` 的含义。
 - [ ] 已独立编译运行 `exp1_subsumption.cpp`、`exp2_nested.cpp` 与 `exp3_member.cpp`，并完成“删掉嵌套 `requires` 触发 `static_assert` 失败”验证实验。
 - [ ] 能用命名 Concept 合取构建带有 Subsumption 包含关系的双重载，并解释原子约束同一性原理。
+
+## 规则依据
+
+[C++20 工作草案 N4861 · expr.prim.req](https://github.com/cplusplus/draft/blob/n4861/source/expressions.tex#L2473)　核对要点为requires 表达式中的有效性检查。2026-12-15 对照草案源文件。书单供延伸阅读。
+
+<!-- cs-navigation-start -->
+---
+
+## 学习进度与跳转
+
+- **上一课**　[[CPP-32_变参模板折叠表达式与if_constexpr]]
+- **下一课**　[[CPP-34_constexpr_consteval与constinit体系]]
+- **进度打勾**：[[00_学习总控台(MOC)#02. 现代 C++ 从零到工业级实战（40 课）|返回学习总控台打勾（本模块）]] · [[00_学习总控台(MOC)|全局总控台]] · [[04_分层学习路线与阶段成果|分层路线]]
+<!-- cs-navigation-end -->
