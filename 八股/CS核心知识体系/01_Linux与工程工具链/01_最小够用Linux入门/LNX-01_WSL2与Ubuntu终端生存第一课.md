@@ -153,6 +153,38 @@ WSL2 访问 Windows 的 C 盘（`/mnt/c`）时，Linux 内核必须把每次 `op
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` | GNU coreutils `mkdir` | 创建目录；`-p`（`--parents`）自动递归补齐缺失父目录，目录已存在时不报错（幂等） | 不加 `-p` 时上层目录缺失或目标已存在都会报错退出 |
+| `cd` | Bash 内置命令 (`builtin`) | 切换当前 Shell 进程的工作目录；无参数默认回 `~` | 必须是 builtin，不能做成外部程序；`cd -` 可切回上次目录 |
+| `~` / `$HOME` / `$SHELL` / `$PATH` | Bash 展开与环境变量 | `~` 展开为家目录路径；`HOME` 家目录、`SHELL` 默认 Shell、`PATH` 冒号分隔的命令搜索目录列表 | 修改 `PATH` 必须保留 `:$PATH`；`~` 仅由 Shell 展开，C/C++ `fopen` 不认识 |
+| `&&` | Bash 控制操作符 | 逻辑与：仅当前一条命令返回退出码 `0`（成功）时，才执行下一条命令 | 切勿与单个 `&`（后台运行）混淆 |
+| `uname -srm` | GNU coreutils `uname` | 打印内核信息：`-s` 内核名、`-r` 发行版本号、`-m` CPU 架构（如 `x86_64`/`aarch64`） | `-a` 显示全部字段；短选项 `-s` `-r` `-m` 可合并写成 `-srm` |
+| `printf "格式" 参数...` | Bash builtin / `coreutils` | 按格式化模板输出：`%s` 字符串占位符、`\n` 换行符；跨系统行为稳定 | 不会自动补换行，需手写 `\n`；比 `echo` 更适合脚本格式化输出 |
+| `$(cmd)` | Bash 命令替换 | 先在子进程执行 `cmd`，捕获其 `stdout` 并去掉末尾换行后嵌入当前命令行 | 外层务必加双引号 `"$(cmd)"`，防止结果含空格或通配符时被拆词 |
+| `whoami` / `id -u` / `tty` | GNU coreutils | `whoami` 打印当前用户名；`id -u` 打印数字 UID（`root` 为 `0`）；`tty` 打印当前伪终端设备路径 | `id` 无参数显示 UID/GID 与附加组；`id -g` 查主组 ID |
+| `type -a` | Bash 内置命令 (`builtin`) | 按 5 级查找顺序定位命令来源（`alias`/`keyword`/`function`/`builtin`/`$PATH`）；`-a` 列出**全部**匹配项 | 比 `which` 可靠，`which` 看不到 `alias` 与 `builtin` |
+| `env` | GNU coreutils `env` | 作为外部二进制在指定环境下启动命令，可跳过 Bash 的 `alias`/`function`/`builtin` | `env` 无参数打印全部环境变量；常用 `#!/usr/bin/env bash` 找解释器 |
+| `df -Th` | GNU coreutils `df` | 查看磁盘挂载空间：`-T` 显示文件系统类型（如 `ext4`/`9p`），`-h` 以人类可读单位（`G`/`M`）显示 | `df -i` 查 inode 配额；`/mnt/c` 类型为 `9p`，勿在其中编译大项目 |
+| `echo` | Bash builtin / `coreutils` | 将参数原样输出到 `stdout` 并默认换行 | 变量必须加双引号 `"$PATH"`，否则连续空格会被折叠 |
+| `\|` | Shell 管道操作符 | 将左侧命令的 `stdout`（FD 1）直接接到右侧命令的 `stdin`（FD 0） | 默认不转发 `stderr`（FD 2） |
+| `tr ':' '\n'` | GNU coreutils `tr` | 字符逐个替换（Translate）：把所有冒号 `:` 替换成换行符 `\n` | `tr -d '\r'` 可删除字符；`tr` 只读 `stdin`，不直接接收文件名参数 |
+| `nl -w2 -s'. '` | GNU coreutils `nl` | 给输入行编号：`-w2` 序号占 2 字符宽，`-s'. '` 序号与正文间的分隔符为点加空格 | 默认跳过空行，`-ba` 可给空行也编号 |
+| `head -n 5` | GNU coreutils `head` | 只输出输入的前 5 行 | 同族 `tail -n 5` 看末尾 5 行；`head -c 16` 按字节截取 |
+| `whatis` / `man <卷> <名>` | `man-db` 文档工具 | `whatis` 查关键词所在手册卷号与一行简介；`man 1/2/3` 分别查命令 / 系统调用 / C 库函数 | 若提示 `nothing appropriate` 先跑 `sudo mandb`；`man` 内按 `q` 退出 |
+| `git clone` / `code .` | Git / VS Code CLI | `git clone` 克隆远程仓库；`code .` 在当前 WSL 目录唤起 Windows 端 VS Code Remote | 应在原生 `~`（`ext4`）目录下执行 `git clone` |
+| `export KEY=VAL` | Bash 内置命令 (`builtin`) | 设置或导出环境变量，使其对后续子进程可见 | 若不小心覆盖 `PATH`，可用绝对路径 `/usr/bin/nano ~/.bashrc` 修复 |
+| `fg` / `kill %1` | Bash 作业控制 | `fg` 将 `Ctrl+Z` 挂起的后台作业拉回前台；`kill %1` 终止 1 号作业 | `%1` 是 Shell 作业号（`jobs` 查看），不是系统 PID |
+| `wsl --shutdown` | Windows 宿主机命令 | 在 PowerShell 中立即关闭所有 WSL2 虚拟机实例，使 `.wslconfig` 生效 | 该命令在 **Windows PowerShell** 执行，不在 Ubuntu 终端执行 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 请打开你的 Ubuntu (WSL2) 终端，按照以下 **8 个独立步骤**逐条输入并观察输出。**不要把它们一次全粘贴执行**，重点看清每个参数和输出字段的含义。

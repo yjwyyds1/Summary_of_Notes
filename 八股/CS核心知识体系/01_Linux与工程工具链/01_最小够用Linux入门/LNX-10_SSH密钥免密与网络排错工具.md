@@ -111,6 +111,35 @@ flowchart TB
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 递归建隔离目录并切入 | 实验密钥放在 `~/cs-lab/lnx-10`，勿污染真实 `~/.ssh` |
+| `ssh-keygen -t ed25519 -C "..." -N "" -f ./key` | OpenSSH `ssh-keygen` | 生成密钥对：`-t ed25519` 椭圆曲线算法；`-C` 公钥注释；`-N ""` 私钥空口令（测试用）；`-f` 输出文件前缀（自动产私钥与 `.pub` 公钥） | 生产个人电脑私钥建议设口令并配合 `ssh-agent` |
+| `stat -c "%n -> mode:%a"` | GNU coreutils `stat` | 核对文件八进制权限数字 | 私钥/配置/`authorized_keys` 必须 **`600`**、`~/.ssh` 必须 **`700`**、公钥 **`644`** |
+| `chmod 700/600/644` | GNU coreutils `chmod` | 锁死 SSH 目录与密钥权限 | 权限过宽会触发 OpenSSH `StrictModes` **静默拒绝免密** |
+| `ssh-copy-id -i ~/.ssh/id_ed25519.pub user@srv` | OpenSSH | 自动把指定公钥追加到远端 `~/.ssh/authorized_keys` 并修好权限 | 需先能用密码登录一次（或由运维预置公钥） |
+| `ssh -vvv user@srv` | OpenSSH `ssh` | 开启最高级别（3 个 `v`）调试输出，逐行打印密钥协商与被拒原因 | 免密失效排查第 1 步必加 `-vvv` |
+| `ssh -N -L 13306:127.0.0.1:3306 host` | OpenSSH 本地转发 | `-N` 不开远端 Shell 仅建隧道；`-L 本地端口:远端目标IP:远端端口` 将内网服务加密映射到本地端口 | 安全连线网内 `127.0.0.1:3306` 数据库的神器 |
+| `ip -br a` / `ip route get 8.8.8.8` | `iproute2` `ip` | `-br` 极简表格；`a`（`addr`）查网卡状态（`UP`）与 IP；`route get` 模拟内核路由查询（看出口网卡 `dev`、网关 `via` 与源 IP `src`） | 替代老式 `ifconfig`/`route` |
+| `getent hosts localhost` / `dig +short` | glibc / `bind-utils` | `getent hosts` 按 `/etc/nsswitch.conf` 顺序解析（先 `/etc/hosts` 再 DNS），与应用程序 100% 一致 | `dig` **跳过 `/etc/hosts`**，只直询 DNS |
+| `python3 -m http.server 18080 --bind 127.0.0.1` | Python 标准库模块 | 临时拉起静态 HTTP 服务；`--bind` 指定监听 IP（`127.0.0.1` 仅本机可达，`0.0.0.0` 全网卡可达） | 后面配 `>/dev/null 2>&1 &` 静默丢后台；测试完记得 `pkill` |
+| `ss -tlnp` / `ss -tulpn` / `ss -tan` | `iproute2` `ss` | 查套接字：`-t` TCP、`-u` UDP、`-l` 监听态、`-n` 纯数字不反解、`-p` 显示进程 PID、`-a` 所有状态 | 走内核 Netlink 秒出，替代慢吞吞的 `netstat`；看他人进程加 `sudo` |
+| `nc -zv -w 2 <IP> <PORT>` | `netcat` (`nc`) | TCP 连通性探测：`-z` 零 I/O 仅做握手、`-v` 打印结果、`-w 2` 设 2 秒超时 | 秒回 **`Connection refused`**=端口没开/绑了 `127.0.0.1`；干等 **`timed out`**=防火墙/安全组 DROP |
+| `curl -fsS -o /dev/null -w "..." URL` | `curl` | `-f` HTTP 4xx/5xx 返回非零错误码；`-sS` 隐进度条但保留错误；`-o /dev/null` 丢正文；`-w` 输出状态码与各阶段累计耗时（`time_namelookup`/`time_connect`/`time_appconnect`/`time_starttransfer`/`time_total`） | CI/健康检查必加 `-f` 与 `--connect-timeout 3 --max-time 10`；`curl -w` 时间是**累计值**，算各阶段须相邻相减 |
+| `\|\| true` | Shell 逻辑或 | 当测试探测命令（如 `nc` 测未开端口）预期失败时，保证整条命令退出码仍为 `0` | 仅用于教学演示或刻意忽略错误处 |
+| `pkill -f "http.server 18080"` | `procps` `pkill` | 按完整命令行匹配并发送 `SIGTERM` 终止刚才的临时 HTTP 服务 | 关键词写具体些，避免误杀其他 Python 进程 |
+| `rsync -avzP src dst` | `rsync` | `-a` 归档保留属性、`-v` 详细、`-z` 压缩传输、`-P` 断点续传+进度条 | 大文件跨机同步首选，全面优于 `scp` |
+| `sudo tcpdump -i any -nn -S port 8080` | `tcpdump` | `-i any` 全网卡抓包、`-nn` 不解析域名端口、`-S` 绝对 TCP 序列号、`port 8080` 过滤条件 | 甩锅定责终极武器：没见到 `[S]`（SYN）包即上游拦截 |
+| `sudo journalctl -u ssh -n 30` / `sudo ufw status` | `systemd` / `ufw` | 查 SSH 服务最近 30 行认证日志 / 查 Ubuntu 防火墙放行规则 | 排查免密失败与端口超时必看 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面将实践拆成 **2 个独立小实验**，每一步只执行一条核心命令，并逐一解释参数和输出字段。

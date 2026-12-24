@@ -128,6 +128,36 @@ Shell 在真正启动你的命令之前，会先对命令行参数做一轮“�
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` | GNU coreutils `mkdir` | 递归创建目录；已存在时不报错 | 搭配花括号 `app/{src,logs}` 一次建多个平级/子目录 |
+| `{a,b,c}` / `{,.bak}` | Bash 花括号展开 | 纯文本笛卡尔积展开（如 `cp a.conf{,.bak}` → `cp a.conf a.conf.bak`），**不要求文件已存在** | 逗号两边**绝对不能加空格**，否则花括号失效变成字面字符 |
+| `&&` | Bash 控制操作符 | 前一条命令成功（退出码 `0`）才执行后一条 | 清理沙盒前常用 `cd ~ && rm -rf /tmp/xxx` |
+| `touch` | GNU coreutils `touch` | 文件不存在则创建 0 字节空文件；已存在则刷新访问/修改时间戳 | 不修改已有文件内容，只更新元数据时间 |
+| `findmnt -rn -o ...` | `util-linux` `findmnt` | 查看当前挂载树：`-r` 纯文本平铺（无树线）、`-n` 隐藏表头、`-o TARGET,FSTYPE,SOURCE` 只输出指定三列 | 比老式 `mount` 输出清晰得多；`-t ext4,9p` 可按文件系统类型过滤 |
+| `\|` | Shell 管道操作符 | 将左侧命令 `stdout` 接到右侧命令 `stdin` | 可串联多级过滤命令，零临时文件落盘 |
+| `grep -E '...'` | GNU `grep` | 按扩展正则（ERE）筛选行，使 `(` `)` `\|` `^` 无需反斜杠转义 | 模式务必用单引号 `'...'` 包住，防 Shell 提前做 Glob 展开或变量替换 |
+| `realpath` | GNU coreutils `realpath` | 消除 `.`、`..` 和软链接，输出目标的规范化绝对路径 | `readlink -f` 功能类似；`realpath --relative-to=A B` 算相对路径 |
+| `.` / `..` / `/` | POSIX 路径特殊项 | `/` 根目录（`.` 与 `..` 指向同一 inode）；`.` 当前目录；`..` 父目录 | `~` 不是内核路径符号，C/C++ API 中不会被自动展开 |
+| `ls -id` / `ls -la` / `ls -lhrt` | GNU coreutils `ls` | `-i` 显示 inode 号；`-d` 只看目录**自身**不展开子项；`-l` 长格式；`-a` 含隐藏文件；`-h` 人类可读大小；`-t` 按修改时间排；`-r` 逆序 | 查目录自身属性必加 `-d`；`ls -lhrt` 让最新改动贴在屏幕最底端 |
+| `*.log` / `.*.log` | Bash 通配符 (Globbing) | 在命令执行前匹配**已存在**的文件名：`*` 匹配任意长度字符，**默认跳过 `.` 开头的隐藏文件** | 通配符 ≠ 正则；大目录 `rm *.log` 可能撑爆 `ARG_MAX`，改用 `find` |
+| `echo` | Bash builtin / `coreutils` | 原样打印参数；置于 `rm`/`mv` 前可零风险预览通配符展开结果 | `echo rm -rf /etc/*.conf` 只打印文字，绝不执行删除 |
+| `cd -` / `$PWD` / `$OLDPWD` | Bash 内置与环境变量 | `PWD` 当前目录、`OLDPWD` 上次目录；`cd -` 等价 `cd "$OLDPWD"` 并回显路径 | 在两个深层目录间往返切换的高频利器 |
+| `rm -rf` | GNU coreutils `rm` | `-r` 递归删除目录及内容；`-f` 忽略不存在文件且不交互确认 | 高危不可逆，配合变量使用时应写 `"${VAR:?}"` 判空护栏 |
+| `cp -a` / `cp -r` / `old_dir/.` | GNU coreutils `cp` | `-a` 归档复制（保留权限/软链/时间，等价 `-dR --preserve=all`）；`old_dir/.` 含隐藏文件在内的全部内容 | `cp -r old_dir/* new_dir/` 会漏掉 `.env`、`.git` 等隐藏文件 |
+| `du -xh --max-depth=1 /var` | GNU coreutils `du` | 统计目录磁盘占用：`-x` 不跨挂载点、`-h` 人类可读单位、`--max-depth=1` 只汇总一级子目录 | 查磁盘爆满目录时的标准起手式 |
+| `cmd > /dev/null 2>&1` | Shell 重定向与黑洞设备 | 把 `stdout`（FD 1）丢进 `/dev/null`，再让 `stderr`（FD 2）跟随 FD 1 一并丢弃 | `2>&1` 必须写在 `> /dev/null` **之后**，顺序反了报错仍打到屏幕 |
+| `dirname` / `${BASH_SOURCE[0]}` / `pwd -P` | `coreutils` / Bash 内置 | 动态获取脚本所在目录绝对路径：`dirname` 取父目录、`BASH_SOURCE[0]` 脚本路径、`pwd -P` 解析软链得物理路径 | 避免脚本里硬编码 `./config.yaml` 因调用者 `PWD` 不同而找不到文件 |
+| `"$VAR"` | Bash 双引号引用 | 禁止对变量值做空格拆词（Word Splitting）和通配符展开 | 路径变量不加双引号时，遇 `/mnt/c/Program Files` 会被拆成两个参数 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 请打开终端，按以下 **9 个独立步骤**依次运行，每跑一步就核对一次输出字段，彻底吃透目录树、挂载点与路径展开。

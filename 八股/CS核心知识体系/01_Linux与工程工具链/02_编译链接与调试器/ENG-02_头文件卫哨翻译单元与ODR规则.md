@@ -28,6 +28,7 @@ tags:
 > 学完本课你将彻底搞懂“为什么明明加了 `#pragma once` 还会报 `multiple definition`”，掌握翻译单元（TU）隔离模型、`inline` 弱符号 `COMDAT` 去重机制，以及前置声明解耦技巧。
 > - **上一课**：[[ENG-01_编译链接四阶段与nm_objdump符号透视|ENG-01]] ｜ **下一课**：[[ENG-03_静态库与动态库制作及链接排错|ENG-03 静态库与动态库制作及链接排错]]
 > - **跨学科联动**：[[CPP-01_C++20环境搭建与首程序解剖|C++ 内存分区与对象模型]] · [[ENG-06_Modern_CMake核心Target与属性传播|ENG-06 Modern CMake]]
+> - **最低通关**：能把声明、调用和定义分别放对文件（`.hpp` 声明、单个 `.cpp` 定义且自己包含 `.hpp` 校对签名），遇到报错能判断是漏了头文件还是漏了链接输入；符号修饰和模板显式实例化可暂缓。
 
 ---
 
@@ -123,6 +124,37 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：最凶险的“静默 ODR 违背”与标准库禁区
 > - **比链接报错更可怕的“静默 ODR 违背”**：假设 `user.hpp` 依据 `#ifdef ENABLE_AUDIT` 决定结构体里多加一个 8 字节的 `long audit_id;`。如果 `a.cpp` 在 `#include "user.hpp"` 之前写了 `#define ENABLE_AUDIT`（结构体 16 字节），而 `b.cpp` 没写（结构体 8 字节），**编译器和链接器全程一个警告都不会报**！运行期 `a.cpp` 把 16 字节对象传给 `b.cpp`，直接引发越界踩内存。因此**条件编译宏严禁写在单个 `.cpp` 里，必须由 CMake `target_compile_definitions` 全局统一传递**。
 > - **禁止对 `std::` 标准库类型自己手写前置声明**：例如自己写 `namespace std { class string; }` 属于未定义行为（`std::string` 实际是复杂的模板别名 `basic_string<char, ...>`）。需要前置声明标准流时应使用官方提供的 `<iosfwd>`，其余类型老实 `#include` 对应头文件。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `cat <<'EOF' >` / `echo ... >` / `>>` | `coreutils` / Bash | 建目录、串联、切目录、多行写入、覆盖写（`>`）、追加写（`>>`） | 单引号 `'EOF'` 保护文本内容不被 Bash 展开 |
+| `g++ -std=c++17 -c` / `-o` | GCC C++ 驱动 | 启用 C++17（支持 `inline` 变量）；`-c` 仅产出 `.o` 目标文件不链接 | `-std=c++17` / `-std=c++20` 按需切换；`-E` 可查看宏展开结果（`.ii`） |
+| `g++ -Wall -Wextra -pedantic-errors` | GCC 警告门禁 | 开启常用与额外警告，把非标准扩展直接报为编译错误 | 适合单文件/教学实验严格排雷 |
+| `nm -C worker.o` | GNU Binutils `nm` | 列出目标文件符号表并反修饰 C++ 签名（`-C`） | 关键字母：小写 **`d`**=内部私有 `static` 数据、大写 **`V`**=全局弱数据对象（`inline` 变量）、大写 **`W`**=弱函数、大写 **`T`**=强函数 |
+| `readelf -g worker.o` | GNU Binutils `readelf` | 查看 ELF 节区组（Section Groups），用于确认 `COMDAT` 去重标记 | 同名 `COMDAT` 组链接时只保留第 1 份，其余静默丢弃 |
+| `grep -E "a\|b\|c"` / `head -n 4` | GNU `grep` / `coreutils` | 扩展正则多关键词匹配（`\|` 表示或）；截取前 4 行 | 与管道 `\|` 配合快速筛选工具输出 |
+| `2>&1 \|\| true` | Shell 重定向 / 逻辑或 | 把 `ld` 的报错信息合并到 `stdout`，并防止预期失败命令中止脚本 | 演示 `multiple definition` 报错时常用 |
+
+### 2. 头文件与 C++ 语言机制速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `#pragma once` / `#ifndef ... #define ... #endif` | 预处理器指令 | 头文件卫哨：防止**单个翻译单元（单个 `.cpp`）内**重复粘贴同一头文件 | **无法防止跨多个 `.cpp` 的 `multiple definition`**；分布式/硬链接多路径下 `#ifndef` 更稳 |
+| `inline` 函数 / `inline` 变量 | C++98 / **C++17+** | 授予跨 TU 的 ODR 豁免权，在 ELF 中生成 `W`/`V` 弱符号 + `COMDAT` 组，全程序合并为唯一地址 | **严禁在头文件写 `static int g = 0;`**（会让每个 `.cpp` 各自克隆独立内存导致状态撕裂） |
+| `extern` / `class T;` 前置声明 | C++ 声明语法 | `extern` 声明实体定义在别处；`class T;` 仅声明类型名而不给出成员布局 | 仅存 `T*`/`T&`/声明参数返回值时可用前置声明；按值成员/继承/求 `sizeof(T)` 必须 `#include`；**禁止手写 `std::` 前置声明**（标准流用 `<iosfwd>`） |
+| `std::cout` | `<iostream>` (C++98+) | 打印变量地址 `&var` 与值，验证是否指向同一实体 | 对比 `&g_shared` 与 `&g_per_tu` 可直接验证 `inline` vs `static` |
+| `std::optional<int>` / `std::nullopt` | `<optional>` (C++17+) | 显式表达“可能没有值”的返回类型（合法 `0` vs 非法空值 `nullopt`） | 取值前必须先判空（`if (opt)` 或 `opt.has_value()`），直接解引用空 `optional` 是未定义行为 |
+| `assert(...)` | `<cassert>` (C++98+) | 运行期调试断言 | 若定义 `NDEBUG` 会被移除 |
+| `namespace` / `using a::parse;` / `using namespace` | C++ 作用域 | 隔离同名符号避免冲突 | 头文件里**禁止**写 `using namespace`，会污染所有包含该头文件的 `.cpp` |
+| `#define TWICE(x)` 宏 | 预处理器 | 纯文本记号替换，**不会只求值一次实参** | 即使加满括号也防不了 `TWICE(++n)` 副作用重复求值；优先改用 `inline` 函数或 `constexpr` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -290,6 +322,14 @@ collect2: error: ld returned 1 exit status
 
 ## 四、高频踩坑逐个排雷
 
+> [!tip] 单步预测：金额与 `std::optional` 边界（C++17 教学示例）
+> 设 `discounted_price(int count, int cents)` 限制 `count` 与 `cents` 均在 `[0, 10000]` 内（本课 32 位 `int` 环境最大乘积 `1e8` 不溢出），满 3 件九折（`total / 10 * 9 + total % 10 * 9 / 10`），非法返回 `std::nullopt`；再设 `delivery_fee(int count)` 在 `1..2` 件收 `20` 分、`3..10000` 件免费（`0` 分）、`0` 或非法返回 `std::nullopt`。
+>
+> **预测**：买 `0` 件时，原价款函数和新运费函数分别应返回什么？买 `2` 件和 `3` 件（各 `100` 分）的应付合计分别是多少？
+>
+> > [!question]- 核对两个函数的有效范围
+> > 原价款函数允许 `0` 件，返回有值的 `0`；运费要求至少 `1` 件，返回 `std::nullopt`，因此不能直接相加。`2` 件合计 `200 + 20 = 220` 分，`3` 件合计 `270 + 0 = 270` 分。免费运费仍有值，必须先用 `if (price && fee)` 判空再解引用相加。
+
 ### 4.1 踩坑 1：在头文件写 `static` 全局变量试图“绕过重定义报错”
 
 ```diff
@@ -360,6 +400,126 @@ collect2: error: ld returned 1 exit status
 - [ ] 我已在 `~/cs-lab/eng-02` 分步跑通实验 1 和实验 2，亲眼用 `nm -C`、`readelf -g` 和内存地址对比看透了 `inline`（真共享）与 `static`（状态撕裂）的本质区别。
 - [ ] 我掌握了前置声明打破循环包含的适用边界，以及统一通过构建系统传递宏以避免静默 ODR 违背的工程规范。
 
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道多文件改写练习用于检验翻译单元、ODR、`-E/-S/-c` 与模板组织规则（C++17 教学示例；Windows MinGW 生成 `.exe`，Linux/WSL 用 `nm -C` 查看符号格式随工具链版本而异）。打分表口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### Q01 · 新学
+
+> [!question] 检查 1/6
+> 只有函数声明没有定义，为什么编译可能成功但链接失败？
+
+> [!tip]- 回答后核对
+> 声明足够让调用翻译单元检查签名并生成待解析引用；链接需要找到对应外部定义。遗漏实现目标文件、库或签名不一致都可能导致 `undefined reference`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> 头文件卫哨能防止两个 `.cpp` 造成普通函数重复定义吗？
+
+> [!tip]- 回答后核对
+> 不能。卫哨只作用于每个翻译单元的预处理，两个 `.cpp` 各有独立宏状态。普通外部函数通常在头文件声明、在单个 `.cpp` 定义；模板和 `inline` 另有跨单元规则。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 按上方 `discounted_price` 规则，3 件各 100 分得到多少？零数量和负数量怎样处理？
+
+> [!tip]- 回答后核对
+> 3 件原总价 300 分，九折 270 分；零数量合法得到有值的 `0`，负数量不合法返回 `std::nullopt`。不能用返回 `0` 同时表示错误，否则混淆合法零价。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 新学
+
+> [!question] 检查 4/6
+> `-E`、`-S`、`-c` 分别在哪停止？
+
+> [!tip]- 回答后核对
+> `-E` 在预处理后输出展开文本，`-S` 在生成汇编文本后停止，`-c` 生成目标文件不链接。直接 `g++ main.o price.o` 再执行链接，由驱动补 C++ 标准库；目标文件不是可直接运行程序。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 复习
+
+> [!question] 检查 5/6
+> 模板实现藏在 `.cpp` 里，为什么与普通函数不同？
+
+> [!tip]- 回答后核对
+> 普通函数调用只需声明，定义可由链接器解析；模板使用处通常需要看到定义以生成具体实例。可用显式实例化另行组织，但不能只声明一个任意 `T` 模板就期望链接器凭空生成所有类型。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 新学
+
+> [!question] 检查 6/6
+> 改实现 `.cpp` 与改公共头文件 `.hpp`，重建范围有何区别？
+
+> [!tip]- 回答后核对
+> 只改 `price.cpp` 通常重编其目标文件并重链；改公共头文件可能影响所有包含者，需重编相关翻译单元。静态库归档变化也会触发链接，不能仅看 `main.cpp` 有没有修改。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 将下面三份最小多文件工程放到独立临时目录，新增 `delivery_fee(int count)` 声明和单个定义：数量 `1..2` 收 `20` 分，`3..10000` 免费（`0` 分），`0` 或非法数量返回 `std::nullopt`。在 `main` 中调用并验收 `2` 件合计 `220` 分、`3` 件合计 `270` 分；**先分别用 `-c` 编译两个 `.o`，再一起链接**。
+
+```cpp
+// price.hpp
+#ifndef LESSON_PRICE_HPP
+#define LESSON_PRICE_HPP
+#include <optional>
+std::optional<int> discounted_price(int count, int cents);
+#endif
+```
+
+```cpp
+// price.cpp
+#include "price.hpp"
+std::optional<int> discounted_price(int count, int cents) {
+    if (count < 0 || count > 10000 || cents < 0 || cents > 10000) return std::nullopt;
+    const int total = count * cents;
+    return count >= 3 ? total / 10 * 9 + total % 10 * 9 / 10 : total;
+}
+```
+
+```cpp
+// main.cpp
+#include "price.hpp"
+#include <iostream>
+int main() {
+    const auto result = discounted_price(3, 100);
+    if (!result) return 1;
+    std::cout << "multi-file price=" << *result << '\n';
+    return *result == 270 ? 0 : 1;
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：头文件只放函数声明和 include guard，`price.cpp` 里只放一次定义（并 `#include "price.hpp"` 校对签名）；先分别用 `g++ -std=c++17 -c` 生成目标文件，再把多个 `.o` 链接成一个可执行文件。
+
+> [!tip]- 参考方法与验收
+> `price.hpp` 加 `std::optional<int> delivery_fee(int count);`，实现放 `price.cpp` 且先检查范围；`main.cpp` 先检查两个 `optional` 都有效再相加，避免空值解引用。验证 `0`、`-1`、`10001` 均返回空；`2` 件得 `220`、`3` 件得 `270`。漏链 `price.o` 应仅作为可解释的链接失败实验，不要留在最终工程中。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
 
 <!-- roadmap135:begin -->
 ## P036

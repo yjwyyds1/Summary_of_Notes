@@ -141,6 +141,38 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、CMake 指令与参数逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `rm -rf` | `coreutils` / Bash | 递归建多级目录（`libs/`、`apps/`、`vendor_mock/`）、切目录、清理测试构建目录 | 头文件推荐多套一层 `include/<模块名>/`，防跨模块同名冲突 |
+| `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` | CMake Configure | 配置多目录工程、运行 `FetchContent` 并生成 Release 构建目录 | 配置期即可拦截 `::` 别名拼写错误（如 `demo::engin`） |
+| `-DFETCHCONTENT_SOURCE_DIR_TINY_FMT="$PWD/..."` | CMake `FetchContent` 覆盖 | **不改 `CMakeLists.txt`**，在断网/内网环境下强行把依赖指向本地源码路径 | 依赖名占位符必须**全大写**；配合 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` 彻底禁联网 |
+| `cmake --build build -j` | CMake Build | 跨平台多核并发编译 `engine` 库与 `cli_app` 可执行文件 | 子模块输出通常在 `build/apps/cli/cli_app` |
+| `sudo apt install libsqlite3-dev` | APT 包管理 | 安装含 `.h` 头文件与 `*Config.cmake` 的开发包 | 普通运行时包（如 `sqlite3`）缺少开发文件，`find_package` 会失败 |
+| `include(FetchContent)` / `FetchContent_Declare` / `FetchContent_MakeAvailable` | CMake 依赖管理模块 | 在**配置期**拉取三方源码进 `build/_deps/` 并 `add_subdirectory` 融入同一构建树 | **`MakeAvailable` 必须写在引用它的 `add_subdirectory` 之前**；生产务必锁死不可变 `GIT_TAG`（勿用浮动 `main`），加 `GIT_SHALLOW TRUE` 加速 |
+| `add_library(demo::engine ALIAS engine)` | CMake 别名 Target | 注册带双冒号 `::` 的别名 Target | 拼错 `::` 名会在 0.1 秒**配置期**立即报错，且与 `find_package` 消费契约完全一致 |
+| `add_subdirectory(libs/engine)` | CMake 子目录编排 | 将子目录的 `CMakeLists.txt` 纳入当前构建树解析 | 依赖流向单向向下：`apps/` → `libs/`，反之禁止 |
+| `CMAKE_CURRENT_SOURCE_DIR` vs `CMAKE_SOURCE_DIR` vs `PROJECT_SOURCE_DIR` | CMake 目录变量 | 前者永远指当前正在解析的 `CMakeLists.txt` 目录；后两者在被宿主工程嵌入时会指向外层根目录 | **子模块内一律只用 `CMAKE_CURRENT_SOURCE_DIR`** |
+| `find_package(Pkg REQUIRED)` / `FIND_PACKAGE_ARGS` | CMake 包查找 | 查找系统或 `vcpkg`/`Conan` 预装的 `*Config.cmake`；CMake 3.24+ 在 `FetchContent_Declare` 中加 `FIND_PACKAGE_ARGS` 可先本地复用再回退下载 | 重型库（OpenSSL/Boost/Qt）优先 `find_package` |
+| `PROJECT_IS_TOP_LEVEL` | CMake 3.21+ 布尔变量 | 判断当前工程是否为最顶层根工程（而非被别人 `FetchContent` 引入） | 用来在被嵌入时自动跳过编 `tests/` 与 `apps/` |
+| `set(VAR OFF CACHE BOOL "" FORCE)` | CMake 缓存覆写 | 在 `FetchContent_MakeAvailable` 前强制关闭三方库自带测试/安装开关 | 避免污染本项目的 `ctest` 与 `install` 目标 |
+
+### 2. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `#pragma once` | 预处理器扩展 | 单翻译单元防重复包含 | 多模块用 `#include "engine/engine.hpp"` 带子目录前缀 |
+| `inline std::string fmt_tag(...)` | 纯头文件库模式 | 头文件内定义普通函数必须加 `inline` 才能多 `.cpp` 包含不撞 ODR | 对应 CMake 中声明为 `INTERFACE` 库 |
+| `std::string` | `<string>` (C++98+) | 拥有所有权的动态字符串，支持 `+` 拼接 | 接口参数按 `const std::string&` 传递避免无谓拷贝 |
+| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 验证 `cli_app` 调用 `demo::engine` 输出结果 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们按模块一步一步搭建一个真实的多目录工程。为了确保你在离线或弱网环境下也能 100% 跑通，本实验用 `vendor_mock/tiny_fmt` 模拟外部三方库，完整复现 **`FetchContent` 注入 -> 内部库 `PRIVATE` 封装 -> `ALIAS` 跨目录链接** 的全过程。

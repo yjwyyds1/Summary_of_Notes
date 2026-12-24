@@ -111,6 +111,35 @@ Git 内部维护着三棵树（详见 [[ENG-09_Git三棵树快照模型与对象
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `echo >` / `cat` | `coreutils` / Bash | 建沙盒、条件串联、切目录、写文件、看文件内容 | 冲突排查先 `cat` 看清三段标记再动手 |
+| `git init -b main` / `git config --local merge.conflictstyle diff3` | Git 初始化与配置 | 建 `main` 分支；开启 `diff3` 三段冲突样式（额外展示共同祖先 Base；Git 2.35+ 可选 `zdiff3`） | `git config --get <键>` 确认当前生效值 |
+| `git add` / `git commit -m` / `git commit -am` | Git 暂存与提交 | `-a` 自动暂存**已被跟踪的已修改文件**（不包含 `??` 新文件）；`-m` 指定说明 | 解决冲突后务必先 `git diff --check` + 编译测试再 `add`/`commit` |
+| `git switch -c feat` / `git switch main` | Git 分支切换 | 创建并切换 / 切回已有分支 | 清晰替代老式 `git checkout` |
+| `git merge feat` / `git merge --abort` | Git 合并与中止 | 触发三方合并；遇冲突想放弃回退合并前状态时执行 `--abort` | 合并中断期间不要胡乱 `reset` |
+| `git status -s` | Git 状态简写 | 双列状态：`UU` 表示双方修改冲突（暂存区同时留存 Stage 1/2/3 三槽） | `git add` 裁决后合并为正常 Stage 0 |
+| `git diff --check` | Git 冲突残余安检 | 检测工作区是否残留 `<<<<<<<`/`=======`/`>>>>>>>` 标记或多余行尾空格，有则报行号并返回非零 | 无输出且退出码 `0` 才算干净 |
+| `git restore` / `git restore --staged` | Git 撤销未提交改动 | 还原工作区文件 / 把已 `add` 的文件撤出暂存区（保留磁盘改动） | 专用于**尚未 `commit`** 的修改 |
+| `git commit --amend` | Git 修补最近提交 | 用当前暂存区重写本地最新一次提交（会生成新哈希） | 仅限**尚未推送到公共分支**的提交 |
+| `git reset --soft / --mixed / --hard HEAD~1` | Git 指针回退 | `--soft` 仅回退 `HEAD`；`--mixed`（默认）再重置暂存区；`--hard` 连工作区磁盘文件一起强行覆盖丢弃 | **高危！公共分支绝对禁用**；`--hard` 冲掉从未 `add/commit` 的文件无法靠 `reflog` 找回 |
+| `git revert <hash>` / `git revert -m 1 <merge_hash>` | Git 安全回滚 | 新增一个反向补丁提交抵消旧改动，**不改历史哈希**；回滚双父合并提交须加 `-m 1` 指定保留主干父节点 | **已推送公共分支唯一合法的回滚手段** |
+| `git reflog -n 5` / `HEAD@{1}` | Git 行车记录仪 | 显示本地最近 5 次 `HEAD` 移动坐标（含 `reset --hard` 前的旧哈希） | 默认保留 30~90 天；只记录**本地**操作，不随 `push` 同步 |
+| `for i in {1..8}; do ...; done` | Bash 循环与花括号序列 | 连续生成 8 个提交（前 4 个 `VALID_OK`，后 4 个 `BROKEN`）供二分抓虫实验 | `[ "$i" -lt 5 ]` 为整型小于判断；`git commit -q` 静默输出 |
+| `GOOD_HASH=$(git log --grep="..." --format=%H -n 1)` | 命令替换 / Git 日志 | 按提交说明关键字搜索，仅输出 1 条完整 40 位哈希（`%H`）存入变量 | 给 `git bisect start` 提供已知好提交起点 |
+| `git bisect start HEAD "$GOOD_HASH"` / `run` / `reset` | Git 二分定位 | `start <坏> <好>` 启动二分；`run <cmd>` 自动执行测试（退出码 **`0`=好、`1~127`=坏、`125`=跳过无法编译提交**）；`reset` 退出二分回到原分支 | 忘跑 `git bisect reset` 会一直卡在游离 `HEAD` |
+| `grep -q "VALID_OK" app.txt` | GNU `grep` | `-q`（`--quiet`）静默模式不打印文本，仅靠退出码（找到 `0`/没找到 `1`）供 `bisect run` 判定 | 极简自动化判定器写法 |
+| `git checkout --ours` / `--theirs` | Git 冲突单侧选取 | 直接选取当前 `HEAD` 侧或对方侧覆盖冲突文件 | **`rebase` 期间身份反转**：`--ours` 其实是目标基底 `main`，`--theirs` 才是你的提交 |
+| `git fsck --lost-found` | Git 对象库急救 | 扫描已 `git add`（生成 `blob`）但未 `commit` 就被 `reset --hard` 冲掉的悬空对象，输出到 `.git/lost-found/other/` | 最后的救命稻草 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们用一套循序渐进的本地实验，把**制造三方冲突 → `diff3` 拆解与校验 → `reset --hard` 翻车 → `reflog` 复活 → `bisect` 自动抓虫**拆成 7 个独立步骤逐一操作。

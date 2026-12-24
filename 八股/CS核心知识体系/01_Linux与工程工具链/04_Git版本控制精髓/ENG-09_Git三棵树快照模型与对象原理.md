@@ -28,6 +28,7 @@ tags:
 > - **前置依赖**：[[ENG-08_GoogleTest单元测试与CTest回归锁死|ENG-08 GoogleTest 单元测试与 CTest 回归锁死]]
 > - **上一课**：[[ENG-08_GoogleTest单元测试与CTest回归锁死|ENG-08]] ｜ **下一课**：[[ENG-10_分支指针流转merge与rebase黄金法则|ENG-10 分支指针流转：merge 与 rebase 黄金法则]]
 > - **跨学科联动**：[[ENG-11_合并冲突拆解与后悔药全集|ENG-11 合并冲突与后悔药]] · [[OS-07_VFS_inode页缓存与WAL崩溃一致性|OS 文件系统与内容寻址]]
+> - **最低通关**：能指出“改完 `v2` 暂存后再改 `v3`”时测试跑的是哪一版、普通提交会带走哪一版，以及如何发现漏交的新增测试；复杂变基与历史重写可暂缓。
 
 ---
 
@@ -111,6 +112,41 @@ flowchart TD
 >   - `git log -S "func_name"`：Pickaxe 搜索，精准找出历史上哪次提交新增或删除了某段代码字符串。
 >   - `git blame -L 20,40 -w file.cpp`：按行追溯最后修改者与提交（`-w` 忽略纯空格与缩进变动）。
 >   - `git config --list --show-origin`：排查生效的 Git 配置项及其来自哪一层配置文件（`system` < `global` < `local`）。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `echo >` / `cat` / `rm -rf` | `coreutils` / Bash | 建沙盒、条件串联、切目录、写文件、读文件、清理临时目录 | 练习放在独立沙盒 `~/cs-lab/eng09_repo`，勿污染共用仓库 |
+| `git init -b main` | Git 仓库初始化 | 初始化 `.git/` 并显式将默认分支命名为 `main` | 避免老版 Git 默认创建 `master` |
+| `git config --local` / `--list --show-origin` | Git 配置 | `--local` 仅写入当前仓库 `.git/config`；`--list --show-origin` 排查生效配置项及其来源文件 | 优先级：`system` < `global` < `local` |
+| `git add <文件>` / `git add -p` | Git 暂存区 | 将当前时刻的工作区内容写入 `.git/objects` 生成 `blob` 并更新暂存区（Index）；`-p`（patch）按代码块逐段交互筛选暂存 | `git add` 后再改文件**不会自动更新暂存区**（会进入 `MM` 状态）；戒掉无脑 `git add .` |
+| `find .git/objects -type f \| wc -l` | `find` + `wc` | 统计 `.git/objects` 内实际落盘的普通对象文件数（验证相同内容共享 1 个 `blob`） | `commit` 前对象就已在 `git add` 阶段落盘 |
+| `git commit -m "..."` | Git 提交 | 只读取**暂存区（Index）**生成不可变 `tree` 与 `commit` 对象，忽略工作区未暂存改动 | `-m` 直接传说明，不弹编辑器 |
+| `cat .git/HEAD` / `cat .git/refs/heads/main` | 查看 Git 内部指针 | 正常时 `.git/HEAD` 存 `ref: refs/heads/main`；游离态直接存 40 位哈希；分支指针只是 40 字节文本文件 | 直观破除“分支=复制一份代码目录”的误解 |
+| `git cat-file -p HEAD` / `"HEAD^{tree}"` | Git 底层配管命令 | `-p` 按类型解压并格式化打印对象内容；`HEAD^{tree}` 解析出该提交的根 `tree` 哈希 | 部分 Shell 会转义 `^`，建议用双引号包住 `"HEAD^{tree}"` |
+| `git status -s`（`--short`） | Git 状态 | 双列简写状态：左列 = `Index vs HEAD`、右列 = `Working vs Index` | `??` 未跟踪、` M` 未暂存、`M ` 已暂存、`MM` 三棵树全不同、`A ` 新文件已暂存 |
+| `git diff` / `--staged`（`--cached`） / `HEAD` / `--unified=0` | Git 差异对比 | 无参数：**工作区 vs 暂存区**；`--staged`：**暂存区 vs `HEAD`**；`HEAD`：**工作区 vs `HEAD`**；`--unified=0` 不带上下文行 | 普通 `git diff` **看不到 `??` 未跟踪新文件** |
+| `git show HEAD:state.txt` | Git 对象提取 | 直接从指定提交的历史快照中读取某文件内容（不改动工作区） | 核验“刚刚提交进去的到底是哪一版” |
+| `git switch --detach HEAD~1` / `git switch -c rescue_branch` | Git 分支切换 | `--detach` 脱离分支直接检出历史提交（制造游离 `HEAD`）；`-c` 原地创建新分支接住游离提交 | 在游离态提交后直接切回 `main` 会丢失分支引用 |
+| `git rm --cached` | Git 停止跟踪 | 仅把文件从暂存区（Index）移除，**保留磁盘文件** | 搭配 `.gitignore` 补救误跟踪的二进制/密钥；单纯 `git rm` 不缩小历史 `.git/` 体积 |
+| `git filter-repo` / `git gc` | Git 历史清理与回收 | 彻底重写历史抹除大文件引用，再由 `gc` 回收无引用对象 | 仅在必须为仓库瘦身且团队协商一致时使用 |
+| `git log -S "fn"` / `git blame -L 20,40 -w` | Git 考古定位 | `-S`（Pickaxe）搜增删过某字符串的提交；`blame -L` 追溯指定行作者（`-w` 忽略空白变动） | 定位“这段代码谁何时为什么加的” |
+
+### 2. 头文件与 C++ 接口速查表（`git_model.cpp` 内存模型）
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::map<std::string, std::string>` / `.at(key)` | `<map>` (C++98+) | 有序键值映射表；`.at(key)` 查不存在的键抛 `std::out_of_range`（不意外插入空项） | 对比 `operator[]`：键不存在时会默认插入空值；本模型**不访问 `.git`、不计算 SHA-1** |
+| `std::optional<std::string>` / `std::nullopt` / `.has_value()` | `<optional>` (C++17+) | 显式区分“自动合并成功得字符串”与“三方冲突需人工裁决（`nullopt`）” | 解引用 `*opt` 前必先判空 |
+| `std::string` | `<string>` (C++98+) | 表示文件名与单行内容值副本 | 值复制模拟快照捕获，不改变源 `map` |
+| `std::cout` | `<iostream>` (C++98+) | 打印 `head`/`index`/`work`/`captured` 状态 | 输出仅用于核对概念模型，不等同真实 Git 验证 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -418,6 +454,152 @@ git commit -m "fix(engine): handle empty input safely"
 - [ ] 我能徒手画出 `HEAD -> branch -> commit -> tree -> blob` 的引用链，并解释为什么两个同名或不同名但内容一致的文件只占一份 `blob` 存储。
 - [ ] 我已按步骤完成三棵树实验，亲眼验证了 `MM` 状态码含义及 `git commit` 只打包暂存区版本的机制。
 - [ ] 我已掌握 `git rm --cached` 解除误跟踪、用 `git add -p` 与 `git diff --staged` 把关提交的工程习惯。
+
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道内存模型练习用于检验“三棵树状态分离”“三方合并冲突判断”与“可复现交付清单”。注意：练习代码仅用 `std::map` 模拟三状态值复制和单行三方合并，**不访问 `.git`、不计算哈希、不产生真实提交**；请在独立练习仓库或临时目录中动手，勿误改动共用笔记仓库。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### 动手前的单步预测
+
+假设 `count.cpp` 依次经历了 `HEAD=v1`、`git add` 锁住 `Index=v2`、继续编辑使 `Work=v3`。**预测**：此刻重新构建并通过测试，同学只拿到按暂存区提交的版本，能否说“他拿到的源码已经通过这次测试”？
+
+> [!question]- 展开核对
+> 不能。构建读的是工作区 `v3`，普通提交只取暂存区 `v2`。还要确认测试文件本身也在交付内容中，并在干净环境用交付源码和构建定义独立重建、重跑相同测试，同时记录工具链版本与命令。
+
+### 单行三方合并判定树（`merge_line(base, ours, theirs)`）
+
+```mermaid
+flowchart TD
+    M["输入 base, ours, theirs"] --> C1{"ours == theirs ?"}
+    C1 -- "是" --> R1["返回 ours (双方未改或改得一致)"]
+    C1 -- "否" --> C2{"ours == base ?"}
+    C2 -- "是 (仅对方改)" --> R2["返回 theirs"]
+    C2 -- "否" --> C3{"theirs == base ?"}
+    C3 -- "是 (仅我方改)" --> R3["返回 ours"]
+    C3 -- "否 (双方都改且不同)" --> R4["返回 std::nullopt -> 冲突, 需人工裁决并重测"]
+```
+
+### Q01 · 新学
+
+> [!question] 检查 1/6
+> 暂存 `v2` 后继续编辑 `v3`，不再次 `git add` 会保存哪份到下次提交？
+
+> [!tip]- 回答后核对
+> 通常保存暂存区的 `v2`，工作区仍保留 `v3`。`git add` 记录的是执行那一刻的内容，不会持续追踪后续编辑，因此同一路径可同时存在已暂存与未暂存修改。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> 普通 `git diff` 没有内容，能证明工作区没有未交付文件吗？
+
+> [!tip]- 回答后核对
+> 不能，未跟踪新文件不会出现在普通 `git diff` 里；还要结合 `git status --short`、`git diff --cached`（等价 `--staged`）和新增文件正文。忽略文件与生成物也需按交付规则判断。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 下方内存模型输出 `captured=v2`，是否意味着产生了真实 Git 提交？
+
+> [!tip]- 回答后核对
+> 没有。`std::map` 值复制仅模拟三状态分离，不访问 `.git`、不计算 Git 对象、不创建提交引用。它解释机制，真实 Git 操作和验证范围另列。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 新学
+
+> [!question] 检查 4/6
+> `base=A, ours=A, theirs=C` 与 `base=A, ours=B, theirs=C` 分别如何选择？
+
+> [!tip]- 回答后核对
+> 前者仅对方修改，可取 `C`；后者双方都改且内容不同，应报告冲突交由人工决策。真实 Git 处理文件上下文更复杂，即使自动合并无文本冲突也必须重新构建并跑测试。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 复习
+
+> [!question] 检查 5/6
+> 测试通过后，为什么交付时还要记录构建命令、工具版本和工作区状态？
+
+> [!tip]- 回答后核对
+> 测试结果只对应实际执行的代码及环境。仅给提交号无法表达未提交修改，缓存和工具链差异也会改变结果；下一环境应能从源文件独立构建并复现测试。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 新学
+
+> [!question] 检查 6/6
+> `merge` 与 `rebase` 怎样影响提交历史身份？何时不能随意 `rebase`？
+
+> [!tip]- 回答后核对
+> `merge` 保留双方历史并可能创建合并提交（快进时只移动指针）；`rebase` 会重放改动生成新的提交身份。**已共享的历史**会影响他人基点，不能未经协商擅自改写。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 只修改下方内存模型（C++17 教学示例，不接触 `.git`）：让 `work` 先为 `v2`、`index` 记录 `v2`、`work` 再改为 `v3`，证明 `captured` 仍是 `v2`；给 `merge_line` 补全**双方相同、仅我方变、仅对方变、双方冲突**四类断言验收；并附上一段在真实仓库中做**只读** `git status --short` / `git diff` / `git diff --cached` 检查时应各自核对哪些状态的说明（不执行提交）。
+
+```cpp
+// git_model.cpp (C++17 教学示例：纯内存模拟，不访问 .git)
+#include <iostream>
+#include <map>
+#include <optional>
+#include <string>
+
+std::optional<std::string> merge_line(const std::string& base,
+                                      const std::string& ours,
+                                      const std::string& theirs) {
+    if (ours == theirs) return ours;
+    if (ours == base) return theirs;
+    if (theirs == base) return ours;
+    return std::nullopt;  // 双方都改且不同，需人工决策
+}
+
+int main() {
+    const std::map<std::string, std::string> head{{"count.cpp", "v1"}};
+    auto index = head;
+    auto work = head;
+    work.at("count.cpp") = "v2";
+    index = work;                 // 模拟 git add 记录“此刻内容”
+    work.at("count.cpp") = "v3";  // 后续编辑不自动进入 index
+    const auto captured = index;
+    std::cout << "head=" << head.at("count.cpp")
+              << " index=" << index.at("count.cpp")
+              << " work=" << work.at("count.cpp") << '\n';
+    const auto conflict = merge_line("A", "B", "C");
+    const auto one_side = merge_line("A", "A", "C");
+    std::cout << "captured=" << captured.at("count.cpp")
+              << " conflict=" << !conflict.has_value() << '\n';
+    return captured.at("count.cpp") == "v2" && !conflict
+        && one_side && *one_side == "C" ? 0 : 1;
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：严格按“改工作区 → 复制进暂存区 → 再改工作区”三步推进内存模型，确认提交快照读到的是暂存区版本。四类 `merge_line` 情况逐一用独立条件检查（空 `optional` 先判空再取值）。
+
+> [!tip]- 参考方法与验收
+> 保留值复制，核对 `head=v1` / `index=v2` / `work=v3` 且 `captured=v2`。补全 `(A, B, B) -> B`、`(A, B, A) -> B`、`(A, A, C) -> C`、`(A, B, C) -> nullopt` 四组测试。只读检查说明需覆盖：未跟踪文件（`??`）、已暂存改动（`git diff --cached`）与未暂存改动（`git diff`），不把内存模型结果冒充真实 Git 验证。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
 
 <!-- cs-navigation-start -->
 ---

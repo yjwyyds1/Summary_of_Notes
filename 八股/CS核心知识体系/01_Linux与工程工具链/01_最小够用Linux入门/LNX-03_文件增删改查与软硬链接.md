@@ -145,6 +145,33 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 递归建目录且幂等；`&&` 前成功才执行后；`cd` 切工作目录 | 删当前目录前先 `cd ~` 退到父级外 |
+| `>` / `>>` | Shell 输出重定向 | `>` 覆盖写入（`O_TRUNC`，清空旧内容）；`>>` 追加写入（`O_APPEND`，接在末尾） | 千万别把 `>>` 误敲成 `>`，会直接抹光原日志或配置 |
+| `ln src dst` | GNU coreutils `ln` | 不加 `-s` 默认创建**硬链接**（共享同一个 inode，`i_nlink` 加 1） | 硬链接不能跨分区、不能指向目录 |
+| `ln -s` / `ln -sr` | GNU coreutils `ln` | `-s` 创建**软链接**（独立 inode，存路径文本）；`-r`（`--relative`）自动换算相对**软链接自身目录**的路径 | 跨目录建相对软链不加 `-r`（也不写绝对路径）必成死链 |
+| `stat -c "..."` | GNU coreutils `stat` | 按自定义格式打印 inode 元数据：`%n` 文件名、`%i` inode 号、`%h` 硬链接数、`%F` 文件类型、`%s` 字节大小 | 不加 `-c` 可直接看完整的 `atime`/`mtime`/`ctime` 三大时间戳 |
+| `cat` | GNU coreutils `cat` | 顺序读取并打印文件内容到 `stdout` | 仅限小文件；读悬空软链报 `No such file or directory` |
+| `rm` / `rm -f` / `rm -rf` | GNU coreutils `rm` | 删除目录项（底层 `unlink()`，`i_nlink` 减 1）；`-f` 强制忽略缺失不提示；`-r` 递归删目录 | 删指向目录的软链**严禁加末尾 `/`**，会穿透清空真实目标目录 |
+| `"${BUILD_DIR:?msg}"/*` | Bash 参数非空校验 | 若 `BUILD_DIR` 未定义或为空字符串，立即报错打印 `msg` 并中止命令 | 防止 `rm -rf $BUILD_DIR/*` 在变量为空时展开成灾难性的 `rm -rf /*` |
+| `unlink` | GNU coreutils `unlink` | 直接调用 `unlink()` 系统调用移除单个文件或软链接，不支持递归 | 删目录软链接最安全的选择（且不带末尾 `/`） |
+| `readlink` | GNU coreutils `readlink` | 读取并打印软链接内部保存的目标路径文本，不穿透打开目标 | `readlink -f` 会递归解析多层软链直到最终真实物理路径 |
+| `mv src dst` | GNU coreutils `mv` | 同分区内为 $O(1)$ 的 `rename()`（inode 不变）；跨分区退化为复制 + 删除 | 可同时用来移动文件或重命名 |
+| `ls -l` | GNU coreutils `ls` | 长格式显示文件类型（首字符 `l` 为软链）、权限、硬链接数与 `->` 链接指向 | 死链通常会标红闪烁告警 |
+| `df -i .` | GNU coreutils `df` | 按 **inode 数量**（而非字节空间）查看当前目录所在分区的配额与 `IUse%` | 当 `df -h` 还有空余但报 `No space left on device` 时必查此项 |
+| `truncate -s 0` | GNU coreutils `truncate` | 将文件长度原地截断为 `0` 字节（`-s` 指定目标大小），**保留原有 inode 与已打开 FD** | 清理线上正被进程写入的大日志必用它，勿用 `rm` |
+| `lsof +L1` | `lsof` 工具 | 列出硬链接数小于 1（即已被 `rm` 删除但仍被进程打开占用）的文件及其 `PID` 和 `FD` | 配合 `sudo truncate -s 0 /proc/<PID>/fd/<FD>` 在线无重启急救释放空间 |
+| `sudo` | `sudo` 提权工具 | 以超级管理员（默认 `root`）权限执行单条命令 | 仅对紧随其后的命令提权，不影响外层 Shell 重定向 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 请按以下 **9 个独立步骤**在终端依次执行，观察每条命令的单独输出，彻底验证 `inode`、`nlink`、`mv` 与跨目录软链行为。

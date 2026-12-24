@@ -143,6 +143,40 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 递归建实验目录并进入 | 重复执行 `-p` 不报错 |
+| `grep -E` / `grep -vE` | GNU `grep` | `-E` 开启扩展正则（`^` 行首、`$` 行尾、`\|` 或）；`-v` **反向过滤**（排除匹配行，如跳过注释和空行） | 正则必须用单引号保护；`\s` 匹配空白字符 |
+| `\|` / `head -n 6` / `wc -l` | 管道 / `coreutils` | `\|` 串联输出；`head -n` 截取前 N 行防刷屏；`wc -l` 统计输入总行数 | 管道只传递 `stdout`，不传 `stderr` |
+| `apt-cache policy` | APT 只读查询工具 | 显示软件包已装版本（`Installed`）、候选版本（`Candidate`）、优先级权重（如 `500`/`100`）与源 URL | 无需 `sudo`；用于核验换源是否真正生效 |
+| `apt-cache depends` | APT 只读查询工具 | 列出软件包的直接依赖（`PreDepends` 预依赖、`Depends` 硬依赖、`Suggests` 建议包） | `apt-cache rdepends` 可反查“谁依赖了这个包” |
+| `dpkg -S` / `dpkg -L` | 底层 `dpkg` 账本工具 | `-S <路径>` 反查某文件归属哪个包；`-L <包名>` 正向列出该包安装到硬盘的全部文件清单 | 无需 `sudo`；`dpkg -S` 仅能查已安装的包，未安装需用 `apt-file search` |
+| `dpkg -l` / `dpkg -i` | 底层 `dpkg` | `-l` 列已装/残余包状态（常见 `ii` 正常、`rc` 删包留配置）；`-i` 安装单个本地 `.deb` | `dpkg -i` **不连网不补依赖**，本地 `.deb` 优先改用 `sudo apt install ./a.deb` |
+| `dpkg --configure -a` | 底层 `dpkg` | 断电/中断导致半配置状态后，继续完成所有已解包未配置包的收尾脚本 | 通常紧接 `sudo apt-get -f install` 修复依赖链 |
+| `2>/dev/null \|\|` | Shell 重定向与逻辑或 | `2>/dev/null` 丢弃 `stderr` 报错信息；`\|\|` 仅在前一条命令失败（非 `0`）时执行后一条回退命令 | 切勿误把 `\|\|` 当成管道符 `\|` |
+| `apt download` | APT 包管理 | 仅从软件源下载指定 `.deb` 到当前目录，不安装、不改系统状态、无需 `sudo` | 与 `apt install` 区分开 |
+| `dpkg-deb -I` / `dpkg-deb -c` | `dpkg` 包剖析工具 | `-I` 查看 `.deb` 内 `control` 元信息与依赖；`-c` 预览 `data.tar.*` 将释放的全部路径与权限 | 大写 `-I` 看信息，小写 `-c` 看文件列表，均不实际安装 |
+| `sudo` | 提权工具 | 临时以管理员身份执行系统级写操作（如装包、改 `/etc/apt/`） | 尽量只在必需的写操作上加 `sudo` |
+| `apt update` / `apt upgrade` | APT 包管理 | `update` 仅刷新并验签本地 `/var/lib/apt/lists/` 索引；`upgrade` 才真正升级已装软件 | 换源或装新包前必先 `apt update` |
+| `apt install ./pkg.deb` | APT 包管理 | 安装本地 `.deb` 文件并自动连网补全缺失依赖 | **必须带 `./`（或绝对路径）**，否则 `apt` 会把它当成远程仓库包名 |
+| `apt remove` / `purge` / `autoremove` | APT 包管理 | `remove` 卸载但留 `/etc` 配置；`purge` 连配置彻底清除；`autoremove` 清理无用的自动安装依赖 | `remove` 后 `dpkg -l` 中会留 `rc` 状态 |
+| `apt-mark hold` / `unhold` | APT 版本锁定 | 锁定/解锁核心服务包版本，防止 `apt upgrade` 意外大升级 | `apt-mark showhold` 查看当前锁定列表 |
+| `apt-get -f install` | APT 脚本友好工具 | `-f`（`--fix-broken`）自动修复半安装或缺失的依赖关系 | Dockerfile/自动化脚本推荐用 `apt-get`（输出格式稳定） |
+| `apt-file update` / `search` | `apt-file` 索引工具 | 同步全仓库文件名清单，搜索未安装包中包含某头文件（如 `openssl/ssl.h`）的 `-dev` 包 | 编译报缺 `.h` 头文件时的排查神器 |
+| `lsof` | 进程打开文件排查 | 查看当前是哪个进程持有 `/var/lib/dpkg/lock-frontend` 锁 | 遇锁报错先查进程等待，**严禁粗暴 `rm -rf /var/lib/dpkg/lock*`** |
+| `install -m 0755 -d` | GNU coreutils `install` | 创建目录并同时指定八进制权限（`-d` 建目录、`-m 0755` 设权限） | 创建 `/etc/apt/keyrings` 的标准写法 |
+| `curl -fsSL` / `gpg --dearmor -o` | `curl` / `gpg` | `curl`: `-f` HTTP 失败返回非零、`-sS` 静默但报错可见、`-L` 跟随重定向；`gpg --dearmor -o` 将 ASCII 公钥转为二进制 `.gpg` 密钥环 | 替代已废弃且危险的全局 `apt-key add`，配合 `[signed-by=...]` 隔离信任 |
+| `cp .../sources.list{,.bak}` | `coreutils` / 花括号展开 | 改源前原样留一份 `.bak` 备份 | 展开为 `cp /etc/apt/sources.list /etc/apt/sources.list.bak` |
+| `rm -f` | GNU coreutils `rm` | 删除文件，不存在时不报错、不交互提示 | 用于清理下载的测试 `.deb` |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 以下所有实操**全程只读或仅在 `/tmp` 与实验目录内操作，不需要 `sudo`**，请按步骤逐条执行并观察输出。

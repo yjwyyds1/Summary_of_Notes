@@ -29,6 +29,7 @@ tags:
 > - **前置依赖**：[[ENG-01_编译链接四阶段与nm_objdump符号透视|ENG-01 编译链接四阶段]]
 > - **跨课联动**：[[CSAPP-04_函数调用栈帧ABI与缓冲区溢出|CS:APP 栈帧结构]] · [[CSAPP-08_异常控制流中断进程与Linux信号安全|OS 信号与 SIGSEGV]]
 > - **上一课**：[[ENG-03_静态库与动态库制作及链接排错|ENG-03]] ｜ **下一课**：[[ENG-05_ASan与UBSan内存越界溢出秒抓实战|ENG-05 ASan 与 UBSan 内存越界溢出秒抓实战]]
+> - **最低通关**：能用人工期望写最小失败用例，用 GDB 在关键函数停下来核对 `first`/`last`/`count` 和上层传参，并能区分“构建”与“运行 CTest”；ASan/UBSan 与复杂多线程脚本可按需再看。
 
 ---
 
@@ -108,6 +109,43 @@ flowchart TD
 >   - 先用 `thread apply all bt` 找到卡在 `std::mutex::lock` / `__lll_lock_wait` 的线程，用 `thread <编号>` 切进去后 `f <帧号>` 进入业务代码，执行 `p mtx._M_mutex.__data.__owner` 即可直接看到当前霸占这把锁的内核线程 LWP ID，再对照 `info threads` 就能画出完整死锁环。
 > - **一劳永逸的 `~/.gdbinit` 配置文件**：
 >   - 在用户主目录新建 `~/.gdbinit` 并写入：`set print pretty on`（结构体自动缩进）、`set pagination off`（关闭长输出分页按回车提示）、`set history save on`（保存历史调试命令）、`skip -gfi /usr/include/c++/*`（按 `s` 单步时自动跳过标准库源码不迷路）。
+> - **排错五步法（崩溃点 ≠ Bug 点）**：① 用 `-O0 -g`（需要调试宏时用 `-g3`）编译；② 复现停在崩溃行或条件断点（如 `break processData if idx >= 10`）；③ 现场取证（`bt`、`info args`、`info locals`、`p *arr@N` 或 `x/16xw`）；④ `frame N` 向上追溯错误参数源头，必要时用 `watch` 盯住被改写的内存；⑤ 修复后用自动化测试锁死回归。
+> - **Linux core dump 概要**：`ulimit -c unlimited` 开启转储 → `cat /proc/sys/kernel/core_pattern` 确认路径 → `gdb ./app /tmp/core.<pid>` 后执行 `bt` 直接看崩溃栈；线上无调试器时靠带上下文的结构化日志定位。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 建实验目录并切入 | Windows MinGW 源码路径含中文时可能找不到源码行，宜放纯英文目录 |
+| `g++ -g -O0` / `-g3` / `-g0` | GCC C++ 驱动 | `-g` 写入 DWARF 调试信息（`-g3` 含宏定义、`-g0` 无调试信息）；`-O0` 禁用优化防行号乱跳和 `<optimized out>` | 发布版可 `-O2 -g` 后分离 `.debug` 文件，别直接 `-O2 -s` 抹光符号 |
+| `gdb -q ./app` / `gdb --args ./app a b` | GNU Debugger | `-q` 屏蔽版权启动横幅；`--args` 把后续参数原样传给被调试程序 | 交互常用：`b` 断点、`r` 运行、`n` 步过、`s` 步入、`finish` 跳出、`c` 继续、`p *arr@10` 打印数组、`x/16xb` 查字节、`bt full` 调用栈与局部变量、`f N` 切帧、`q` 退出 |
+| `gdb -q -batch -ex "cmd1" -ex "cmd2" -p <PID>` | GNU Debugger | `-batch` 非交互批处理模式（跑完即退）；`-ex` 自动执行指定调试命令；`-p <PID>` 挂载运行中/卡死进程 | 查死锁神器：`sudo gdb -q -batch -ex "thread apply all bt" -p <PID>` |
+| `gdb -q ./crash core -ex "bt full" -ex "quit"` | GNU Debugger | 同时加载可执行文件与 Core Dump 镜像离线复盘崩溃栈 | 也可在条件断点中写 `break net if amount==30` 跳过无关循环 |
+| `watch secret` | GDB 硬件观察点 | 写入 CPU 调试寄存器 `DR0`~`DR3`，实时拦截变量内存被改写瞬间 | **须先 `n` 跨过局部变量初始化再设 `watch`**；x86 最多 4 个硬件观察点 |
+| `ulimit -c unlimited` | Bash 内置命令 | 解除当前终端 Core Dump 文件大小上限（默认常为 `0` 禁止转储） | 仅对当前会话及其启动的子进程生效 |
+| `cat /proc/sys/kernel/core_pattern` | Linux `procfs` | 查看 Core Dump 生成文件名模板或托管程序（如 `systemd-coredump`） | 若以 `\|` 开头表示交给管道处理器，可用 `coredumpctl gdb` 打开 |
+| `objcopy --only-keep-debug` / `--add-gnu-debuglink` / `strip --strip-debug` | GNU Binutils | 生产分离调试符号（Split Debuginfo）：抽离 `.debug` 单独留档、给主程序瘦身并建立关联索引 | 既缩减发布体积，又保留崩溃后还原源码行号的能力 |
+| `cmake --build build` / `ctest --test-dir build --output-on-failure` | CMake / CTest | 先重新编译改动源码，再运行回归测试并在失败时打印输出 | **只跑 `ctest` 不会自动重编源码**，必须先 `cmake --build` |
+| `objdump -h with.o` | GNU Binutils `objdump` | 查看目标文件节头表（用于对比 `-g` 多出的 `.debug_info`/`.debug_line` 节） | 与 `nm -C` 配合可区分“链接符号”与“源码调试符号” |
+| `cl /EHsc /Od /Zi /Fe: /link /DEBUG` | Windows MSVC | `/Od` 禁用优化（等价 `-O0`）；`/Zi` + `/DEBUG` 生成匹配 PDB | WinDbg 命令：`.sympath+ .`、`.reload /f`、`bu tax!calc`、`g`、`k`、`dv` |
+
+### 2. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::cout` / `std::cerr` / `std::cin` | `<iostream>` (C++98+) | 输出正常结果 / 失败诊断信息 / 从标准输入按目标类型提取数据 | 调试崩溃时 `cout` 有缓冲易误导现场，崩溃定位应看 `bt`；**注意 `std::cin >> ch`（`ch` 为 `char`）读取数字 `'1'` 得到的是 ASCII 码 `49` 而非整数 `1`** |
+| `std::lower_bound` / `std::upper_bound` | `<algorithm>` (C++98+) | 在**已排序**半开区间 `[begin, end)` 上二分查找首个 `>= key` / `> key` 的迭代器 | 元素计数为 **`last - first`**，切勿误加 `1` |
+| `std::size_t` | `<cstddef>` (C++98+) | 无符号大小与下标类型 | 与有符号整数混用或空容器 `size() - 1` 谨防下溢 |
+| `std::string` | `<string>` (C++98+) | 解析命令行参数 `argv[1]`（如 `--buggy`） | 比较前先判 `argc > 1` 防越界 |
+| `std::vector<int>` | `<vector>` (C++98+) | 动态连续数组，存测试输入用例集合 | 范围遍历用 `const Case&` 避免拷贝 |
+| `std::initializer_list` | `<initializer_list>` (C++11+) | 支持 `for (int n : {10, 20, 30})` 花括号列表遍历 | 内部仅存只读引用，切勿返回局部列表 |
+| `assert(...)` | `<cassert>` (C++98+) | 运行期调试断言 | 若定义 `NDEBUG` 会失效，回归门禁请用 CTest / GoogleTest |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -320,6 +358,22 @@ sudo gdb -q -batch -ex "thread apply all bt" -p <PID>
 - **错误原因**：① 局部变量未执行初始化前，甚至连栈帧还没建立好，`watch` 要么报错找不到符号，要么把初始化本身也算作一次篡改；② C/C++ 裸指针 `int*` 本身不携带数组长度元数据，GDB 无法猜你想看几个元素。
 - **正确做法**：先 `n` 过初始化再 `watch`；查看动态数组用 `p *arr@N`（或内存十六进制查看 `x/10dw arr`）。
 
+### 4.3 排错闭环补遗：中文路径与测试分工
+
+- **Windows MinGW 中文路径提示**：若源文件绝对路径含中文，GDB 有时能读变量但提示找不到源码；把源码复制到纯英文临时目录再 `-g -O0` 编译调试即可恢复源码单步。
+- **调试器 vs 测试 vs 净化器**：GDB 负责“单次观察状态”，自动化测试/CTest 负责“用人工期望锁定逻辑回归”（改完源码需先 `cmake --build` 再 `ctest`），ASan/UBSan（Linux GCC/Clang 下 `-fsanitize=address,undefined`）负责抓选定内存/UB 错误，**净化器安静不代表业务逻辑正确**。
+
+### 4.4 新手高频 4 类静默/崩溃排错速查
+
+除空指针解引用与逻辑越界外，初学阶段最常遇到的 4 个“看似诡异”的 Bug 可以用下表直接对号入座：
+
+| 现象 / 异常信号 | 常见根因（典型错误写法） | GDB 第一时间排查动作 | 修复要点 |
+| :--- | :--- | :--- | :--- |
+| `SIGFPE`（Windows 退出码 `0xC0000094`） | 虽叫“浮点异常信号”，实战中**绝大多数是整数除以零**（如写 `x = readNumber(); x = readNumber();` 漏给 `y` 赋值，导致 `x / y` 除零） | 崩在 `x / y` 行时执行 `p x`、`p y` 核对除数是否为 `0` | 写对接收变量，除法前显式校验除数非零 |
+| `SIGSEGV`（但无明显空指针解引用） | **无限递归导致栈溢出**（如 `a() → b() → c() → a()` 缺少终止条件，耗尽线程栈空间） | 执行 `bt` 会看到同一组函数名成百上千次循环重复（可用 `bt 10` 只看栈顶 10 帧） | 为递归补充明确退出条件，或改为迭代 |
+| 结果突然大了 90 多（无报错） | **`char` 读入数字变 ASCII 码**：`char x{}; std::cin >> x; return x;`（函数返回 `int`）时，输入 `'1'`、`'2'` 实际相加 `49 + 50 = 99` | 在 `return x;` 处 `p x`（GDB 会同时显示字符与编码，如 `49 '1'`） | 需要数值时变量类型改成 `int`，或明确做 `x - '0'` 转换 |
+| 第一次输入像被“吞掉”（无报错） | **按值传参且漏接返回值**：`readNumber(x);` 只改了形参副本，`main` 里的 `x` 仍是 `0`；随后 `x = x + readNumber(x);` 只保留第二次输入 | `b` 在两次调用之间，`p x` 即可发现第一次调用后 `x` 未变化 | 接收返回值 `x = readNumber();`，或按引用传参 `int& x` |
+
 ---
 
 ## 五、自测与面试追问
@@ -345,6 +399,154 @@ sudo gdb -q -batch -ex "thread apply all bt" -p <PID>
 - [ ] 我已亲手运行实验一与实验二，体验了 `bt full` + `f 1` 查空指针与 `watch` 秒抓内存篡改。
 - [ ] 我掌握了 `ulimit -c unlimited` 离线分析 Core Dump、`thread apply all bt` 查死锁及生产分离 `.debug` 符号的方法。
 
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道调试/回归练习来自半开区间计数闭环（C++17 教学示例，故意用确定性逻辑错误 `--buggy` 演示排错流程，不触发未定义行为）。Linux ASan/UBSan 需在 Linux/WSL 环境另行验证，Windows MinGW 不得伪造运行结果。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### 动手前的单步预测
+
+在下方 `count_equal` 的 `--buggy` 模式下，对 `{1, 4, 4, 7}` 查 `4`，已知 `first` 在下标 `1`，请手算 `last` 和错误返回值；再对 `{1, 2}` 查 `3`、对 `{4}` 查 `4` 写出两界与正确答案。**预测**：`--buggy` 模式能直接观察到后续用例吗？
+
+> [!question]- 核对结果
+> `{1, 4, 4, 7}` 查 `4` 时 `last` 在下标 `3`，错误返回 `(3 - 1) + 1 = 3`；`{1, 2}` 查 `3` 两界都在 `2`，正确答案 `0`；`{4}` 查 `4` 两界是 `0` 和 `1`，正确答案 `1`。`--buggy` 模式在第 0 组空输入就失败退出，后续用例要用正常模式观察。
+
+### Q01 · 新学
+
+> [!question] 检查 1/6
+> 本课 `--buggy` 为何能稳定演示错误而不执行 UB？
+
+> [!tip]- 回答后核对
+> 它只把合法迭代器差值多加 `1`，没有越界读取或空迭代器解引用。小数据不会计数溢出，结果定义良好但违反计数合同，因此应由预期值测试判断。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 巩固
+
+> [!question] 检查 2/6
+> 空输入 `lower_bound` 与 `upper_bound` 相同，正确计数为什么是 `0`？
+
+> [!tip]- 回答后核对
+> 半开范围 `[first, last)` 长度就是位置差，相同位置表示没有元素。加 `1` 是误用闭区间直觉，空输入恰能最小化暴露该错误。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 新学
+
+> [!question] 检查 3/6
+> GDB 的 `next`、`step`、`bt` 各用于什么？
+
+> [!tip]- 回答后核对
+> `next` 执行到下一源码位置并通常跨过调用，`step` 可进入带调试信息的调用，`bt` 显示当前调用栈。它们观察当前执行，不是证明所有路径正确；优化和调试信息会影响展示。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 新学
+
+> [!question] 检查 4/6
+> 只运行 `ctest` 能确保刚改的源码已经编译吗？
+
+> [!tip]- 回答后核对
+> 普通 CTest 流程不能如此假定。应先 `cmake --build`，再 `ctest --test-dir build --output-on-failure`，避免对旧二进制得出结论；进程非零退出表示失败。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 复习
+
+> [!question] 检查 5/6
+> 为什么不能把测试期望也写成 `upper - lower + 1`？
+
+> [!tip]- 回答后核对
+> 那会复制实现错误，无法独立核对合同。应直接根据具体输入人工数出 `0`、`2`、`3`、`0`，测试目标是可观察行为而不是重写同一表达式。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 新学
+
+> [!question] 检查 6/6
+> ASan、UBSan 没有报告，能说明计数逻辑正确吗？
+
+> [!tip]- 回答后核对
+> 不能。净化器检查选定运行时错误，并不知道业务期望数量。此类错误是定义良好的逻辑失配，必须由测试发现；正常测试通过也只覆盖实际执行输入。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 将下方程序与 `CMakeLists.txt` 保存到英文临时目录，扩展用例覆盖：**目标小于全部元素、目标大于全部元素、仅一个匹配、仅一个不匹配**。默认模式应输出 `PASS 8/8`（退出 `0`）；`--buggy` 仍应非零退出。并用 GDB 在 `count_equal` 停下，解释新增任一用例的两个边界（先 `next` 跨过初始化再 `print`）。
+
+```cpp
+// count_test.cpp (C++17 教学示例)
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <string>
+#include <vector>
+
+std::size_t count_equal(const std::vector<int>& values, int key, bool buggy) {
+    const auto first = std::lower_bound(values.begin(), values.end(), key);
+    const auto last = std::upper_bound(values.begin(), values.end(), key);
+    const auto count = static_cast<std::size_t>(last - first);
+    return buggy ? count + 1 : count;  // 教学逻辑错误：不应加 1
+}
+
+struct Case {
+    std::vector<int> values;
+    int key;
+    std::size_t expected;  // 从题意人工给出，不复制待测实现
+};
+
+int main(int argc, char* argv[]) {
+    const bool buggy = argc > 1 && std::string(argv[1]) == "--buggy";
+    const std::vector<Case> cases{
+        {{}, 4, 0}, {{1, 4, 4, 7}, 4, 2},
+        {{4, 4, 4}, 4, 3}, {{1, 3, 7}, 4, 0}
+    };
+    std::size_t passed = 0;
+    for (const Case& test : cases) {
+        const auto actual = count_equal(test.values, test.key, buggy);
+        if (actual != test.expected) {
+            std::cerr << "FAIL case=" << passed
+                      << " expected=" << test.expected << " actual=" << actual << '\n';
+            return 1;
+        }
+        ++passed;
+    }
+    std::cout << "PASS " << passed << '/' << cases.size() << '\n';
+    return 0;
+}
+```
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.16)
+project(count_debug_lab LANGUAGES CXX)
+add_executable(count_test count_test.cpp)
+target_compile_features(count_test PRIVATE cxx_std_17)
+enable_testing()
+add_test(NAME equal_count COMMAND count_test)
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：给每个新用例先写明“预期返回几次匹配”，再跑默认模式与 `--buggy`。用 GDB 在 `count_equal` 下断点（第 5 次进入即新增的首个用例），分别在执行完 `lower_bound` 和 `upper_bound` 后看边界与 `count`。
+
+> [!tip]- 参考方法与验收
+> 追加 `{{1, 2}, 0, 0}`、`{{1, 2}, 3, 0}`、`{{4}, 4, 1}`、`{{3}, 4, 0}`。保持人工期望；默认输出 `PASS 8/8` 且退出 `0`，`--buggy` 模式首例仍退出 `1`。重新 `cmake --build` 后运行 `ctest --test-dir build --output-on-failure`，记录实际 GDB 观察，不伪造未运行的净化器验证。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
 
 <!-- roadmap135:begin -->
 ## P093

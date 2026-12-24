@@ -142,6 +142,43 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `rm -f` / `cat` | `coreutils` / Bash | 建目录、串联、切目录、强制删文件、打印文件内容 | 重复建目录 `-p` 不报错 |
+| `cat <<'EOF' > worker.sh` / `chmod +x` | Here-Doc / `coreutils` | 写入脚本（单引号 `'EOF'` 保护内部 `$$` 不被提前展开）并加可执行权限 | 漏掉单引号会导致 `$$` 被替换为当前终端的 PID |
+| `$$` / `$!` / `$?` | Bash 特殊变量 | `$$` 当前进程/脚本 PID；`$!` 最近一个后台作业的 PID；`$?` 上条命令退出码 | 进程被信号 `N` 杀掉时退出码遵循 `128 + N`（如 `SIGKILL(9)` → **`137`**） |
+| `trap cleanup SIGTERM` | Bash 内置命令 | 注册信号回调：收到 `SIGTERM (15)` 时执行 `cleanup` 函数做刷盘收尾 | Bash 会等当前前台子命令（如 `sleep`）完成后才触发 `trap`，因此循环宜用短睡眠 `0.2` |
+| `nohup cmd </dev/null > log 2>&1 &` | `coreutils` / Shell | `nohup` 屏蔽 `SIGHUP (1)` 防断网连坐；`</dev/null` 防止后台读 `stdin` 被挂起（`SIGTTIN`）；`> log 2>&1` 合并输出；末尾 `&` 异步放后台 | 裸 `&` 不免疫 `SIGHUP`，关闭 SSH 即团灭 |
+| `ps -o pid,ppid,stat,cmd -p "$PID"` | `procps` `ps` | `-o` 自定义输出列（PID/父 PID/状态/命令）；`-p` 仅筛选指定 PID | `ps -eo ...` 列出全系统所有进程；`STAT` 常见 `R`/`S`/`D`/`T`/`Z` |
+| `awk '$3 ~ /^Z/'` | `awk` | 正则匹配第 3 列（`STAT`）以 `Z` 开头的僵尸进程行 | 僵尸进程显示 `<defunct>`，发 `kill -9` 无效 |
+| `kill -TERM` / `kill -KILL` | Bash builtin / `kill` | `-TERM`（默认 `-15`）发 `SIGTERM` 优雅停机；`-KILL`（`-9`）由内核直接强杀，无法捕获 | **先 15 后 9**；`kill` 的本质是“向进程发信号”，不是“杀死” |
+| `wait "$PID"` / `\|\|` / `sleep` | Bash builtin / `coreutils` | `wait` 阻塞等后台子进程结束并回收其退出码；`\|\|` 失败时执行后句；`sleep` 休眠秒数 | 避免用 `ps aux \| grep` 抓 PID（容易连 `grep` 自身误杀） |
+| `pgrep -f '/opt/app/svc'` | `procps` `pgrep` | 按完整命令行（`-f`）精准查找进程 PID，天然排除自身 | `pgrep -af` 可同时打印 PID 与命令行 |
+| `timeout 10 tail --pid="$PID" -f /dev/null` | GNU `coreutils` | 最多等 10 秒，监听指定 PID 退出即立刻返回（不死等） | 生产优雅停机等待脚本的经典惯用写法 |
+| `tmux new -s lab` / `tmux new -d -s name 'cmd'` | `tmux` 终端复用器 | `-s` 指定会话名；`-d`（detached）后台静默创建不立刻附着 | 会话内按 **`Ctrl+b` 松开再按 `d`** 无损脱离后台 |
+| `tmux ls` / `tmux attach -t lab` | `tmux` | `ls` 列出所有存活会话；`attach -t`（简写 `a -t`）重新接回指定会话 | 进程挂在独立的 `tmux server` 下，抗 SSH 断网 |
+| `ping 127.0.0.1` | `iputils-ping` | 持续向本机回环发 ICMP 探测包（实验中模拟前台持续运行任务） | `Ctrl+C` 发送 `SIGINT (2)` 中断 |
+| `python3 -c '代码'` | Python 解释器 | 直接执行单行 Python 代码字符串，此处用于快速演示制造僵尸进程 | 末尾加 `&` 放后台观察其 `Z` 态 |
+| `fg` / `bg` / `disown -h %1` | Bash 作业控制 | `Ctrl+Z` 暂停后：`fg` 回前台、`bg` 后台续跑、`disown -h %1` 从 `SIGHUP` 名单摘除 | 仅作“忘套 `tmux`”时的应急补救 |
+| `sudo systemctl daemon-reload` / `enable --now` | `systemd` 控制 | 修改 `.service` 文件后 `daemon-reload` 重读配置；`enable --now` 设置开机自启并立即启动 | `[Service]` 内 `ExecStart` 必须写绝对路径 |
+
+### 2. 本课涉及的 POSIX 进程与信号接口速查表
+
+| 符号 / 接口 | 所属模块 / 头文件（平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `os.fork()` / `fork()` | Python `os` / `<unistd.h>` (POSIX) | 复制当前进程创建子进程；父进程收到子 PID，子进程收到 `0`，失败返回 `-1` | Windows 原生不支持 `fork()`；`os._exit(0)` 让子进程跳过缓冲清理立即退出 |
+| `os._exit(0)` / `_exit()` | Python `os` / `<unistd.h>` (POSIX) | 直接触发内核退出系统调用，不执行用户态缓冲区冲洗或 `atexit` 钩子 | 实验 3 用它迅速造出 `Z` 态僵尸子进程 |
+| `signal()` / `sigaction()` | `<csignal>` / `<signal.h>` (POSIX) | 注册信号处理函数（生产推荐更可靠的 `sigaction`）；`SIGKILL (9)` 绝不可捕获/忽略 | 信号处理函数内只能调用异步信号安全函数（勿在 C/C++ 里 `printf`/`malloc`） |
+| `wait()` / `waitpid()` | `<sys/wait.h>` (POSIX) | 回收已退出子进程的 `task_struct` 退出记录，彻底消灭僵尸进程 | 父进程退出后孤儿进程由 `PID 1`（`systemd`）自动收尸 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面把实验拆成 **3 个独立小实验**，每一步只有一条核心命令，并逐一拆解参数和输出字段。
