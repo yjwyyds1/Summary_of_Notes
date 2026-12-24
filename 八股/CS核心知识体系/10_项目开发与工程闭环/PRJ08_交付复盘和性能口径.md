@@ -16,6 +16,14 @@
 
 将三者放在[验证记录](实验工程/验证记录.md)里，避免一句“全部通过”掩盖范围。11/11是CTest入口数；集成入口内有多次CLI调用，不能只凭数量比较测试质量。
 
+> [!tip] 最低通关与八行联合验收预测
+> - **八行验收输入**（已随工程保存在 [验收输入.txt](实验工程/验收输入.txt)）：`a SET tea red` → `b GET tea` → `c SET tea blue` → `a SET tea red` → `d GET tea` → `a SET tea green` → `e DELETE tea` → `f GET tea`。第 4 行回放 `a\tOK\t-\treplayed=1` 与第 5 行读出 `d\tOK\tblue\treplayed=0` 联合证明重试未误改新值。
+> - **最低通关**：能写出第 4、5 行的四格制表符回复，并解释为什么该场景下 `kv_cli` 退出 `1` 而独立验收器退出 `0`。网络部署和断电恢复可暂缓。
+> - **预测**：八行输出全部正确，但标准输出末尾多打印了一个空行。`kv_cli` 和验收器各自返回什么退出码？
+>
+> > [!question]- 分开给两个程序判分
+> > `kv_cli` 仍因业务拒绝（`CONFLICT` / `NOT_FOUND`）返回 `1`。验收器读到了第 9 行（哪怕是空行），报错“出现多余协议行”并返回 `1`。第八行正常的行尾换行不会单独构成第九行。
+
 ## 示例：一条新手也能使用的交付说明
 
 ```text
@@ -55,6 +63,34 @@
 cap限制数据条目，history限制记忆过的请求数量；两者都不是精确内存字节上限。暂存副本、桶数组、字符串与分配器开销也占资源。这个工程为了清晰展示提交边界牺牲了渐进性能，交付时应该明确代价，而不是只挑缓存命中的最快路径。
 
 队列实验也有自己的饱和度：队列占用率、push超时比例、等待时间和任务执行时间。当前代码不采集这些指标；写在性能计划里可以，声称已有完整监控不可以。
+
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表（对应文末 `accept_verifier.cpp`）
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::array<std::string, 8>`（`size()` / `operator[]`） | `<array>`（C++11） | 定长数组固化 8 行预期制表符协议输出（`a\tOK\t-\treplayed=0` 等） | 聚合初始化双层花括号 `{{ ... }}` 兼容 C++11/17 严格告警 |
+| `std::getline(std::cin, actual)` | `<string>`（C++98） | 逐行从 stdin 读取（消耗 `'\n'` 但 Windows 文本可能残留末尾 `'\r'`） | 需手动 `if (!actual.empty() && actual.back() == '\r') actual.pop_back();`；最后额外 `getline` 检查多余空行 |
+| `std::cin.bad()` | `<iostream>`（C++98） | 检查输入流是否发生底层 I/O 错误（区别于正常的 `eof()`） | 循环结束后同时确认没有多余行且 `!cin.bad()`，防止静默吞掉读失败 |
+| `std::to_string` | `<string>`（C++11） | 把 1-indexed 行号拼入报错信息，精准定位哪一行不匹配 | 注意区分 `kv_cli` 业务退出 `1` 与验收器校验通过退出 `0` |
+| `std::runtime_error` / `std::exception` / `std::cout` / `std::cerr` | `<stdexcept>` / `<iostream>` | 校验失败抛异常输出到 stderr 并返回 `1`，通过输出摘要返回 `0` | 不改正式 `expected` 去凑绿灯 |
+| `std::chrono::steady_clock`（正文基准建议） | `<chrono>`（C++11） | 若自建微基准驱动，应用单调时钟在精确请求边界采样 | 切忌拿 `Stopwatch` 含进程启动/管道的总耗时冒充核心单次延迟 |
+
+### 2. 命令与参数拆解表（PowerShell 粗测脚本）
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `1..1000 \| ForEach-Object { "r$_ SET k v" }` | 生成 1000 条不同请求 ID 的 SET 命令（`$_` 为当前循环数字 `1..1000`） | 仅测新 ID 写同一 key，不能混同于旧 ID 重放吞吐 |
+| `[System.IO.File]::WriteAllLines($inputFile, $commands, [System.Text.Encoding]::ASCII)` | 按纯 **ASCII（无 UTF-8 BOM 头）** 写出文本文件 | PowerShell 5.1 默认 `Out-File` 常带 BOM 或 UTF-16LE，会污染第 1 行命令的 ID |
+| `[System.Diagnostics.Stopwatch]::StartNew()` / `.Stop()` / `.Elapsed.TotalSeconds` | .NET 高精度计时器，测量**含启动、管道与文件 I/O 的整场会话耗时** | 不能将其解释为 `Store::apply` 核心延迟或 p95/p99 分布 |
+| `Get-Content -LiteralPath $inputFile \| & "$build/kv_cli.exe" --cap 1 --history 2000 --log-level error > $outputFile` | 管道喂入命令，`--history 2000` 防 `HISTORY_FULL` 混入成功样本，`> $outputFile` 重定向 stdout | 先核对退出码为 `0` 且输出行数等于 `1000`，再计算 `HarnessOpsPerSecond` |
+| `@(Get-Content -LiteralPath $outputFile).Count` | `@(...)` 强制包成数组再取 `.Count`，避免文件只有 1 行时变成字符串长度 | 经典 PowerShell 避坑习惯 |
+| `[pscustomobject]@{ ... }` | 构造结构化对象表格打印统计结果 | 报告时必须附带工作负载、状态规模、优化级别与工具版本口径 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
 
 ## 动手：先做一项可解释的粗测
 
@@ -126,6 +162,136 @@ if ($code -ne 0 -or $completed -ne 1000) { throw 'Invalid workload result' }
 - [Google SRE，Postmortem Culture](https://sre.google/sre-book/postmortem-culture/)：对照无责复盘与可执行行动项，重写一段“加强意识”式结论。
 - [CMake CTest手册](https://cmake.org/cmake/help/latest/manual/ctest.1.html)：理解测试报告说明的范围；通过测试不是部署、恢复或性能认证。
 
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道综合验收器练习配合[验收输入.txt](实验工程/验收输入.txt)与真实编译出的 `kv_cli` 使用（仅内存 CLI 验收，不代表真实 TCP 上线）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### Q01 · 巩固
+
+> [!question] 检查 1/6
+> 八行验收场景中第 4、第 5 行为什么必须联合检查？
+
+> [!tip]- 回答后核对
+> 第 4 行回放 `a` 首次 `SET` 结果且 `replayed=1`，第 5 行新 `GET` 仍读 `blue`，共同说明重试没有再次写 `red`。只查回放标志可能漏掉重复副作用，只查当前值可能漏掉回复语义错误。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> 本场景 `kv_cli` 退出 `1`、验收器退出 `0` 是否矛盾？
+
+> [!tip]- 回答后核对
+> 不矛盾。场景有 `CONFLICT` 和 `NOT_FOUND`，`kv_cli` 累计业务非 `OK` 故退出 `1`；验收器确认这些正是预期便退出 `0`。退出 `2` 配置错、`3` 流或内部故障不属于本场景预期。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 怎样证明验收器核对的是实际工程而不是自编样本？
+
+> [!tip]- 回答后核对
+> 记录实际 `kv_cli` 可执行路径和参数，用[验收输入.txt](实验工程/验收输入.txt)启动新进程，保存它的 `stdout`、`stderr` 与退出码，再把 `stdout` 送入验收器。直接打印 `expected` 喂给自己只能检查比较器，不证明 `Store` 或 CLI 正确。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 复习
+
+> [!question] 检查 4/6
+> 为什么要在队列析构前 `close()` 并 `join()`？
+
+> [!tip]- 回答后核对
+> `close()` 让等待者能观察终止并排空，`join()` 确认所有线程不再访问对象，之后才可销毁 `mutex`/CV 与数据。只设置标志而不通知或不等待线程结束，都不能保证资源寿命安全。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 新学
+
+> [!question] 检查 5/6
+> 干净构建、CTest 通过和真实 TCP 上线之间有什么边界？
+
+> [!tip]- 回答后核对
+> 干净构建证明所列源能产生目标，CTest 只证明已注册用例在本次环境通过。工程没有 socket 传输或部署实现，不能推论真实 TCP、生产 SLA、持久化或跨重启去重。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 巩固
+
+> [!question] 检查 6/6
+> 如果验收器报第 5 行不匹配，优先检查什么？
+
+> [!tip]- 回答后核对
+> 第 5 行是 `d` 读取当前值，应为 `blue`。先看 `a` 重试是否错误地重新执行 `SET`、`history` 匹配是否早于业务修改，再检查输出字段；保留实际记录和最小输入，不先增加重试或修改预期来掩盖缺陷。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 使用真实构建的 `kv_cli --cap 2 --history 16 --log-level error` 读取[验收输入.txt](实验工程/验收输入.txt)，将 `stdout` 存为 `actual.txt` 并送入下方独立验收器（C++17），确认 `kv_cli` 退出 `1` 且验收器输出 `transcript_lines=8 accepted memory_cli_only` 并退出 `0`。再复制 3 份变形输出分别**删除一行、把第 4 行改为 `replayed=0`、末尾追加一行**，另测 1 次空输入，确认 4 种反例全部让验收器返回 `1`。
+
+```cpp
+// accept_verifier.cpp (C++17 教学示例：仅核对固定 8 行标准输出)
+#include <array>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+int main() {
+    const std::array<std::string, 8> expected{{
+        "a\tOK\t-\treplayed=0",
+        "b\tOK\tred\treplayed=0",
+        "c\tOK\t-\treplayed=0",
+        "a\tOK\t-\treplayed=1",
+        "d\tOK\tblue\treplayed=0",
+        "a\tCONFLICT\t-\treplayed=0",
+        "e\tOK\t-\treplayed=0",
+        "f\tNOT_FOUND\t-\treplayed=0"
+    }};
+    try {
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            std::string actual;
+            if (!std::getline(std::cin, actual))
+                throw std::runtime_error("缺失回复，行号=" + std::to_string(i + 1));
+            if (!actual.empty() && actual.back() == '\r') actual.pop_back();
+            if (actual != expected[i])
+                throw std::runtime_error("回复不匹配，行号=" + std::to_string(i + 1));
+        }
+        std::string extra;
+        if (std::getline(std::cin, extra))
+            throw std::runtime_error("出现多余协议行");
+        if (std::cin.bad()) throw std::runtime_error("输入流读取错误");
+        std::cout << "transcript_lines=8 accepted memory_cli_only\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "acceptance_failed: " << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：先跑通 8 条正常验收输出（PowerShell 存文件建议 `-Encoding ascii` 防 BOM 头污染第 1 行），再故意破坏输出副本（删一行、改 `replayed=0`、多加一行、空输入），确认验收器都能返回退出码 `1` 并区分“CLI 拒绝”与“验收失败”。
+
+> [!tip]- 参考方法与验收
+> 从全新 `kv_cli --cap 2 --history 16 --log-level error` 取得真实 `stdout` 后喂入验收器，要求输出 `transcript_lines=8 accepted memory_cli_only` 且退出 `0`。4 份变形/空输入分别触发缺失、错行、多余行与空输入失败，不修改正式 `expected`。将完整 CTest 结果、CLI 退出码和比较器结果写入自己的学习记录。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
 <!-- cs-navigation-start -->
 ---
 
@@ -133,5 +299,5 @@ if ($code -ne 0 -or $completed -ne 1000) { throw 'Invalid workload result' }
 
 - **上一课**：[[PRJ07_SQL事务迁移与持久化边界]]
 - **下一课**：终点：项目开发与工程闭环完结
-- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]]
 <!-- cs-navigation-end -->

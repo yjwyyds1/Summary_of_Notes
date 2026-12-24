@@ -65,6 +65,39 @@ push成功的线性化点在锁内入队，close在锁内改变closed。谁先�
 
 不要detach逃避回收：被分离线程仍可能访问已析构队列。也不要用“队列为空”作为worker都结束的证明，因为有任务可能已出队但仍在执行。
 
+> [!tip] 最低通关与单步预测：空队列先关闭
+> - **最低通关**：能分别推演出“已预填 `[1, 2]` 再关闭”和“空队列直接关闭”的总和，并指出最后一次出队与加法计算之间的同步间隔（必须等 `join()` 后再读统计结果）。多个工作线程调度可暂缓。
+> - **预测**：改成空队列，主线程先调用 `close()`，工作线程随后才第一次调用 `pop()`。它会因为错过通知而永远等下去吗？
+>
+> > [!question]- 把 `closed_` 代入谓词检查
+> > 不会。即使通知已发完，`closed_` 仍为 `true`，`pop()` 谓词直接成立并返回 `std::nullopt`，`count` 与 `sum` 都是 `0`。通知只负责叫醒**已经睡下**的线程，状态标志才是事实来源。
+
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表（对应文末 `queue_close.cpp` 及正文队列说明）
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::mutex` / `std::lock_guard` / `std::unique_lock` | `<mutex>`（C++11） | 互斥锁及 RAII 守卫；`lock_guard` 不可手动解锁，**`unique_lock` 支持提前 `unlock()` 且可传给条件变量** | `notify_one()`/`notify_all()` 前先 `unlock()` 可减少被唤醒线程立刻撞锁再睡（锁护送）；锁顺序固定防死锁 |
+| `std::condition_variable`（`wait(lock, pred)` / `notify_one` / `notify_all`） | `<condition_variable>`（C++11） | 线程等待/唤醒原语；带谓词 `wait` 内部自带 `while (!pred())` 免疫虚假唤醒 | **`close()` 必须对 `not_full_` 和 `not_empty_` 都调 `notify_all()`**；同族 `wait_until(lock, deadline, pred)` 供超时版 `push_until`/`pop_until` |
+| `std::deque<int>`（`push_back` / `front` / `pop_front` / `empty` / `size`） | `<deque>`（C++98） | 双端队列，首尾插删均 $O(1)$，实现 FIFO 缓冲 | 取 `front()` 前先确认 `!items_.empty()`；先检查数据再看 `closed_` 才不会丢掉已接受任务 |
+| `std::thread`（`.join()`） | `<thread>`（C++11） | 启动并汇合消费者线程；`join()` 建立 happens-before 同步边 | 绝不 `detach` 逃避回收；`worker` 析构前**必须先 `close()` 再 `join()`**，否则 `std::terminate()` |
+| `std::exception_ptr` / `std::current_exception()` / `std::rethrow_exception()` | `<exception>`（C++11） | 将子线程捕获的异常安全运送至主线程，在 `join()` 后重抛 | 未捕获异常直接逃出 `std::thread` 入口会直接终止整个进程 |
+| `std::optional<int>` / `std::nullopt` | `<optional>`（C++17） | `pop()` 返回空表示“队列已关闭且已排空” | 区分“已关闭无任务”与“正常取出整数 `0`” |
+| `std::invalid_argument` / `std::runtime_error` / `std::size_t` / `std::cout` | `<stdexcept>` / `<cstddef>` / `<iostream>` | 参数校验、断言抛错、无符号容量类型、结果输出 | 容量 `cap == 0` 在构造函数直接抛异常拒绝 |
+| `std::chrono::steady_clock` / `std::atomic` / `jthread`（正文对照） | `<chrono>` / `<atomic>` / `<thread>`（C++20） | `steady_clock` 单调时钟算绝对 deadline（不受校时影响）；`jthread`/`stop_token` 为 C++20 特性 | 本课示例代码限定 **C++17**，不可直接用 `jthread` |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `ctest --test-dir $build -R 'queue.' --repeat until-fail:20 --output-on-failure` | 只运行匹配 `queue.` 的并发测试，连续重复最多 **20** 次并在首次失败时立刻停止且打印输出 | 用于暴露偶发竞争/唤醒遗漏，但**重复通过不等于无数据竞争证明**（未开 TSan） |
+| `g++ -std=c++17 -pthread queue_close.cpp -o queue_close` | Linux 下单独编译 `queue_close.cpp` 时必须加 `-pthread` 链接 POSIX 线程库（CMake 下对应 `Threads::Threads`） | 漏加 `-pthread` 会在链接期或运行期报 `undefined reference` / `Enable multithreading` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 动手步骤
 
 1. 执行queue.basic，手画开放、关闭未排空、关闭已排空三个状态及转换。
@@ -104,6 +137,181 @@ push与pop等待者均可被close唤醒；两次close安全；已接受元素按
 - [WG21 C++17 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：查阅 `[thread.condition.condvar]`、`[thread.thread.destr]`、`[time.clock.steady]`，核对等待、线程析构与单调时钟。
 - [C++ Core Guidelines CP.42、CP.50](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：对照条件等待与受保护状态；指出本队列的mutex保护了哪些成员。
 
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道真线程队列关闭/异常回收练习用于检验 `CommitGate` 顺序、双条件变量唤醒、`std::exception_ptr` 与 `join()` 同步边界（C++17 教学示例；共享 CLI 仍为单线程串行内存调用 `Store`，未接入该队列）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### Q01 · 巩固
+
+> [!question] 检查 1/6
+> `Store` 为什么同时复制 `data` 和 `history`，再调用 `CommitGate`？
+
+> [!tip]- 回答后核对
+> 业务状态与首次结果记录要一起准备，`gate` 拒绝后两者都不能变化。若只复制数据或提前写历史，会造成重试重复执行或跳过未执行请求；该机制仅在单线程内成立。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> 共享工程的 CLI 是否已经把 `Store` 放进队列工作线程？
+
+> [!tip]- 回答后核对
+> 没有。CLI 串行调用 `Store`，`bounded_queue` 是独立并发实验。若接入多线程还需核心串行化和结果关联；`queue.worker` 测试通过不是网络线程池已实现的证据。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> `close()` 为什么要唤醒 `not_full` 和 `not_empty` 两类等待者？
+
+> [!tip]- 回答后核对
+> 满队列生产者需要发现 `closed` 并停止接单，空队列消费者需要发现 `closed` 并退出。只通知一类可能留下另一类等待者永久挂死；醒后还要在同一 `mutex` 下重新检查谓词。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 复习
+
+> [!question] 检查 4/6
+> 下方练习中 `count` 和 `sum` 不是 `std::atomic`，为什么仍能安全读取？
+
+> [!tip]- 回答后核对
+> 只有 `worker` 修改，`main` 在 `worker.join()` 之后才读取，线程完成与 `join` 返回提供同步（happens-before），没有并发读写。若 `main` 在线程仍运行时轮询它们，就需要另行同步，不能套用本例结论。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 新学
+
+> [!question] 检查 5/6
+> 线程内异常为什么先保存 `std::exception_ptr` 再 `join()` 后重抛？
+
+> [!tip]- 回答后核对
+> 异常直接逃出 `std::thread` 入口会调用 `std::terminate()`。捕获后由主线程 `join` 建立同步，再重抛给正常错误处理；线程使用的队列和结果对象必须活到 `join` 之后。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 巩固
+
+> [!question] 检查 6/6
+> `pop()` 返回 `closed` 能否自动证明整个服务都没有在途业务？
+
+> [!tip]- 回答后核对
+> 不能，它只说明该队列已关闭且没有待取元素；其他线程可能已取走元素但仍在处理。需要 `join` 全部 worker 或单独跟踪在执行数，才满足更强的服务关闭承诺。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 将下方程序（C++17 教学示例，编译加 `-pthread`）改为“启动空队列消费者后立即关闭”（删除两次预填 `push(1)` 和 `push(2)`），检查 `count == 0`、`sum == 0` 且线程正常退出；再对照[实验工程](实验工程/README.md)的 `queue.basic`、`queue.wakeups`、`queue.worker`，写出它们各自覆盖的关闭边界。
+
+```cpp
+// queue_close.cpp (C++17 教学示例：真线程阻塞队列关闭与异常回收)
+#include <condition_variable>
+#include <cstddef>
+#include <deque>
+#include <exception>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+
+void require(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
+}
+class Queue {
+public:
+    explicit Queue(std::size_t cap) : cap_(cap) {
+        if (cap == 0) throw std::invalid_argument("容量必须非零");
+    }
+    bool push(int value) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        not_full_.wait(lock, [&] { return closed_ || items_.size() < cap_; });
+        if (closed_) return false;
+        items_.push_back(value);
+        lock.unlock();
+        not_empty_.notify_one();
+        return true;
+    }
+    std::optional<int> pop() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        not_empty_.wait(lock, [&] { return closed_ || !items_.empty(); });
+        if (items_.empty()) return std::nullopt;  // 空且关闭才退出
+        const int value = items_.front();
+        items_.pop_front();
+        lock.unlock();
+        not_full_.notify_one();
+        return value;
+    }
+    void close() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+        }
+        not_full_.notify_all();
+        not_empty_.notify_all();
+    }
+private:
+    const std::size_t cap_;
+    std::deque<int> items_;
+    std::mutex mutex_;
+    std::condition_variable not_full_, not_empty_;
+    bool closed_ = false;
+};
+
+int main() {
+    try {
+        Queue queue(2);
+        require(queue.push(1) && queue.push(2), "准备入队失败");
+        int count = 0, sum = 0;  // 消费者独写；主线程在 join 后读取
+        std::exception_ptr worker_error;
+        std::thread worker([&] {
+            try {
+                while (auto value = queue.pop()) {
+                    ++count;
+                    sum += *value;
+                }
+            } catch (...) {
+                worker_error = std::current_exception();
+            }
+        });
+        queue.close();
+        worker.join();
+        if (worker_error) std::rethrow_exception(worker_error);
+        require(count == 2 && sum == 3, "已接纳任务没有排空");
+        require(!queue.push(3) && !queue.pop(), "关闭后仍接单或有残留");
+        std::cout << "drained=2 sum=3 joined=1 closed_push=rejected\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：构造“空队列消费者先启动 → 主线程立即 `close()` → `join()`”的场景，不靠 `sleep`；确认 `count == 0`、`sum == 0` 且进程干净退出，并对比共享测试分别锁死了哪种边界。
+
+> [!tip]- 参考方法与验收
+> 删除两次预填入队，其余仍先 `close()` 再 `join()`，最后检查 `0` 和 `0` 及 `!queue.push(3) && !queue.pop()`。注意该用例允许 `close()` 早于 `wait()`，不能声称证明真实阻塞唤醒。共享 `queue.basic` 覆盖容量与排空，`queue.wakeups` 覆盖两类等待者及 deadline，`queue.worker` 覆盖消费已接纳项并 `join`。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
 <!-- cs-navigation-start -->
 ---
 
@@ -111,5 +319,5 @@ push与pop等待者均可被close唤醒；两次close安全；已接受元素按
 
 - **上一课**：[[PRJ05_依赖构建与CI]]
 - **下一课**：[[PRJ07_SQL事务迁移与持久化边界]]
-- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]]
 <!-- cs-navigation-end -->

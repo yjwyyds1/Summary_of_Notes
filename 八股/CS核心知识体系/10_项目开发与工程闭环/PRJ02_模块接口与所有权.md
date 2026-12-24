@@ -73,6 +73,33 @@ main 拥有 line
 
 代价也要写明：每个新请求复制 N 条数据与 H 条历史，时间和暂时内存随 N+H 增长，连新 GET 都可能有大量拷贝。本工程选择它，是为了让新手看清提交边界。生产优化可以研究预分配、回滚守卫、单写线程或数据库事务，但每种替换都要重新证明失败路径；PRJ08 不会拿这版宣称高吞吐。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+> 本课为模块边界与所有权设计课（无独立内嵌 `#include` 代码块），下表对应正文引用的 `实验工程/include/kv.hpp`、`src/kv.cpp`、`src/cli.cpp` 中核心标准库接口与测试入口。
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::string_view` | `<string_view>`（C++17） | 非拥有式字符串只读视图（指针 + 长度），供 `parse(line)` 零拷贝读取输入 | **致命坑**：绝不能把指向复用缓冲区 `line` 的 `string_view` 放进 `history` 或作为返回值跨行保存，否则悬垂/内容被覆盖 |
+| `std::string` | `<string>`（C++98） | 拥有自身字符缓冲区的字符串，供 `Request` / `Result` / `Record` 独立持有寿命 | 当需要跨作用域或异步保存数据时，应从 `string_view` 拷贝为 `std::string` |
+| `std::optional<std::string>` | `<optional>`（C++17） | 保留“成功且值为 `-`”与“`NOT_FOUND` 无值”的语义差异 | 文本协议用 `-` 占位，程序内部必须配合状态码 `Code` 与 `optional` 双重区分 |
+| `std::unordered_map`（`.swap()`） | `<unordered_map>`（C++11） | 存放业务 `data` 与去重 `history`；在副本准备完成后执行 `swap` 提交 | 默认分配器下 `swap` 不抛异常，保证单线程进程内两表切换原子性；但它**不提供跨线程同步或磁盘持久化** |
+| `std::invalid_argument` | `<stdexcept>`（C++98） | `Store(config)` 构造函数检测到上下限非法时抛出，拒绝生成半合法对象 | 符合 C++ Core Guidelines“构造即建立不变量”原则 |
+| `CommitGate` 回调 | 工程接口（`include/kv.hpp`） | 提交前钩子函数；返回 `false` 丢弃副本并返回 `FAULT` | 调用前提是**非重入**：不可在回调内再次调用 `Store::apply` |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `ctest --test-dir $build -R 'core.operations'` | 在 `$build` 构建目录按正则 `-R` 筛选并运行单元测试 `core.operations` | `-R` 为正则匹配，写完整前缀/边界避免误跑多余用例 |
+| `core.idempotency` / `core.fault` | 分别验证同 ID 重放与载荷冲突判定、提交前 `CommitGate` 拒绝不污染原状态 | 建议配合 `--output-on-failure` 在失败时直接打印断言原因 |
+| 英文 `TEMP` 副本验证 | 排查 `same_payload` 改动时仅改 TEMP 副本，不污染仓库共享源码 | 若直接修改 `src/` 未同步镜像，校验脚本 `source.mirrors` 会报错 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 动手步骤
 
 1. 依次阅读 `include/kv.hpp`、`src/kv.cpp`、`src/cli.cpp` 及各自同名 md。画出谁拥有 Request、谁拥有 Store，标出所有借用。
@@ -111,5 +138,5 @@ main 拥有 line
 
 - **上一课**：[[PRJ01_需求与验收]]
 - **下一课**：[[PRJ03_错误配置日志]]
-- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]] · [[学习/00_学习进度总控台(MOC)|40 天学习进度总控台]]
+- **返回目录与总控台**：[返回项目开发与工程闭环目录](README.md) · [[00_学习总控台(MOC)|CS 核心知识体系学习总控台]]
 <!-- cs-navigation-end -->

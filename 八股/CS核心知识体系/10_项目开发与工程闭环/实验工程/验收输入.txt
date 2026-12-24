@@ -1,0 +1,8 @@
+a SET tea red
+b GET tea
+c SET tea blue
+a SET tea red
+d GET tea
+a SET tea green
+e DELETE tea
+f GET tea
