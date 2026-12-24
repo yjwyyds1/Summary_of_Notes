@@ -116,10 +116,61 @@ flowchart TB
 | **`c++filt`** | 符号名反修饰还原工具 | `c++filt _Z7cpp_addii` | 输出 `cpp_add(int, int)` |
 | **`size`** | 查看各 ELF 段字节大小 | `size math_demo.o` | 一眼看清 `.text`/`.data`/`.bss` 占用 |
 
-> [!note]- 🔎 进阶拓展：PC 相对重定位公式、Name Mangling 编码与 LTO 边界
+> [!note]- 🔎 进阶拓展：GCC 常用构建参数、警告体系与报错阶段归属
+> - **日常构建参数推荐（基础到中级实用）**：
+>   - **Debug 构建**：`g++ -std=c++17 -O0 -g3 -Wall -Wextra -Wshadow -Wnon-virtual-dtor -o app main.cpp`（`-O0` 保留源码顺序且不优化掉变量；`-g3` 含宏定义调试信息；若想兼顾一点速度和调试性也可用 `-Og`）。
+>   - **Release 构建**：`g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -o app main.cpp`（警告与优化无关，发布构建仍应保留警告；`-DNDEBUG` 关闭 `assert`）。
+>   - **常用警告选项速查**：`-Wall`（常用警告）、`-Wextra`（未使用参数、有符号/无符号混比等）、`-Wconversion`（隐式窄化转换）、`-Wshadow`（局部遮蔽）、`-Wold-style-cast`（提示 C 风格强转）、`-Wnon-virtual-dtor`（多态基类缺虚析构）、`-Werror`（警告升级为错误，CI 常用）、`-Wno-unused-parameter`（精准关闭单项警告，勿用 `-w` 全关）。
+>   - **优化级别差异**：`-O0`（无优化，编译快/调试最佳）｜`-O1`（基础优化）｜`-O2`（常规发布推荐）｜`-O3`（激进内联/展开，有时因指令缓存压力反而变慢）｜`-Os`（优化体积）｜`-Og`（兼顾调试性）｜`-Ofast`（放宽标准合规，一般慎用）。
+> - **根据报错特征一秒归属阶段**：
+>
+> | 典型报错关键词 | 发生阶段 | 先查什么 |
+> | :--- | :--- | :--- |
+> | `No such file or directory`（`#include` 处） | 预处理 | `-I` 搜索路径、文件名大小写、相对路径基准 |
+> | `was not declared` / `expected ';'` / 类型不匹配 | 编译 | 是否漏包含头文件、声明与拼写、标准版本 `-std=` |
+> | `undefined reference to ...` | 链接 | 漏编/漏传 `.o`、静态库顺序、签名/命名空间/`static` 修饰不一致、C/C++ 缺 `extern "C"` |
+> | `multiple definition of ...` | 链接 | 头文件中误放非 `inline` 函数或全局变量定义 |
+> | `cannot open shared object file` / 找不到 DLL | 运行时加载 | 动态库搜索路径（Linux: `ldd`/`rpath`；Windows: 同目录或 `PATH`） |
+>
 > - **链接器是怎么算出 `bd ff ff ff` 的？** x86-64 的 `e8` 是相对近调用指令（`call rel32`），CPU 执行时跳到 `下一条指令地址 + rel32`。链接器在 Pass 2 按公式 `S + A - P` 计算：目标函数地址 `S`（如 `0x401160`）+ 加数 `A`（`-4`，即下一条指令相对重定位点的偏移） - 重定位位置地址 `P`（`0x40119f`）= `-0x43` = 32 位补码 `0xffffffbd`，按小端序写入文件正是 `bd ff ff ff`！
 > - **Itanium C++ ABI Name Mangling 规则**：前缀 `_Z` + 函数名长度 + 函数名 + 参数类型缩写（`i`=int, `d`=double, `v`=void）。这顺带防止了跨文件参数类型写错导致的静默破坏；但要注意**全局变量名不做类型修饰**，跨文件乱写 `extern double g_init;`（实际是 `int`）链接器不会报错！
 > - **为什么跨 `.cpp` 默认不能做函数内联？** 因为传统独立编译时，编译 `main.cpp` 看不到 `math_demo.cpp` 里的函数体。只有开启 **`-flto`（Link-Time Optimization）**，编译器才会在 `.o` 里额外存一份中间表示（GIMPLE/LLVM IR），把跨文件内联推迟到链接阶段执行。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `ls -lh` / `wc -l` / `head -n 20` | `coreutils` / Bash | 建目录、串联、切目录、人类可读文件详情（`-lh`）、行数统计、预览前 20 行 | `>` 覆盖重定向、`\|` 管道、`\|\| true` 忽略演示中预期的链接失败退出码 |
+| `g++ -E` / `-S` / `-c` / `-o <out>` | GCC C++ 驱动 `g++` | 阶段控制：`-E` 仅预处理（`.ii`）；`-S` 编译到汇编停（`.s`）；`-c` 汇编到 `.o` 不链接；`-o` 指定输出名 | 不加 `-E/-S/-c` 则走完全程并调用 `ld` 链接；**链接 C++ `.o` 必用 `g++` 而非 `gcc`** |
+| `-std=c++17` / `-std=c++20` | GCC / Clang | 指定 ISO C++ 语言标准版本 | `-pedantic-errors` 把编译器非标扩展直接升格为错误 |
+| `-O0` / `-O2` / `-g3` / `-DNDEBUG` | GCC / Clang | `-O0` 无优化、`-O2` 常规发布优化；`-g3` 含宏定义的调试信息；`-DNDEBUG` 关闭 `assert` | Debug 推荐 `-O0 -g3`，Release 推荐 `-O2 -DNDEBUG`（警告选项仍保留） |
+| `-Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wconversion -Wold-style-cast -Werror` | GCC / Clang 警告选项 | 开启常用警告、额外警告、变量遮蔽、多态基类缺虚析构、窄化转换、C 风格强转；`-Werror` 将警告升格为错误 | 勿用 `-w` 全部静默；局部关闭单项用 `-Wno-unused-parameter` |
+| `-DBUILD_ID=11` / `-dM -E` / `-v` / `-###` / `-dumpmachine` | GCC 驱动诊断与宏 | `-D` 在命令行定义预处理宏；`-dM -E` 导出全部预定义宏清单；`-v` 打印搜索路径与子命令；`-###` 仅打印不执行底层调用链；`-dumpmachine` 打印目标三元组 | 宏在**预处理期**固定进目标文件，运行时改环境变量不会更新它 |
+| `-L.` / `-lmath` / `-lstdc++` / `-flto` | 链接器参数 | `-L` 指定库搜索目录；`-lxxx` 查找 `libxxx.a/.so`；`-lstdc++` C++ 标准库；`-flto` 链接期跨文件优化 | 静态库顺序铁律：**调用方 `.o` 在左，被依赖 `-lxxx` 在右** |
+| `nm` / `nm -C` | GNU Binutils `nm` | 查看 ELF 符号表；`-C`（`--demangle`）把 `_Z7cpp_addii` 还原成 `cpp_add(int, int)` | 大写全局可见、小写局部 `static`：`T/t` 代码、`U` 欠条、`D/d` `.data`、`B/b` `.bss`、`R/r` `.rodata`、`W/w` 弱符号 |
+| `objdump -dr -M intel` / `-d -C` / `-p` | GNU Binutils `objdump` | `-d` 反汇编 `.text`；`-r` 在机器码下方内嵌重定位条目；`-M intel` 用 Intel 语法；`-C` 反修饰 C++ 名；`-p` 查看 PE/DLL 导入表（Windows MinGW） | 看链接前 `call 00 00 00 00` 欠条占位必加 `-r` |
+| `size` / `c++filt` | GNU Binutils | `size` 打印 `.text`/`.data`/`.bss` 字节大小；`c++filt <修饰名>` 单独反修饰还原 C++ 签名 | `.bss` 全零数组不占磁盘空间，`.data` 哪怕只初始化首元素也会实打实落盘 |
+| `sed -i 's/^.../static .../'` | GNU `sed` | 原地替换行首声明为 `static`（本课用来制造跨文件 `undefined reference`） | 试验完记得改回原样 |
+| `clang++ -S -emit-llvm` | Clang / LLVM | `-emit-llvm` 输出 LLVM 中间表示（`.ll`），用于对比 `-O0` 与 `-O2` 优化变化 | `g++` 无 `-emit-llvm` 选项 |
+| `cl /EHsc /std:c++20 /W4 /Zi /Fe: /link /DEBUG` / `dumpbin /headers` | Windows MSVC | `/EHsc` C++ 异常语义、`/std:c++20` 标准、`/W4` 警告级别、`/Zi`+`/DEBUG` 生成 PDB 符号、`/Fe:` 指定 exe 名；`dumpbin /headers` 查 PE 头架构 | Windows PowerShell 查散列：`Get-FileHash app11.exe,app12.exe`；查 DLL：`Select-String 'DLL Name'` |
+
+### 2. 头文件与 C++/ABI 关键字速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `extern "C"` / `#ifdef __cplusplus` | C++ 语言链接规范 | 关闭 C++ 名字修饰（Name Mangling），导出原始 C 符号名以便与 C 互调 | 不能直接导出 C++ 重载函数集；C/C++ 共用头文件须用 `#ifdef __cplusplus` 包裹 |
+| `__cplusplus` / `__GNUC__` / `__clang__` / `_MSC_VER` | 编译器预定义宏 | 识别语言标准版本（如 C++20 为 `202002L`）及编译器系列 | 兼容模式可能同时定义多个厂商宏（如 Clang 模拟 GCC 也会定义 `__GNUC__`） |
+| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 只要引用它就会拉入 `libstdc++` 运行库符号 |
+| `assert(...)` | `<cassert>` (C++98+) | 调试断言：条件为假时中止程序 | 若定义了 **`-DNDEBUG`** 会被预处理器整行抹除，勿作线上校验 |
+| `std::popcount` / `__cpp_lib_bitops` | `<bit>` (C++20) | 统计无符号整数二进制中 `1` 的个数；特性宏检测标准库是否支持 | 仅支持**无符号**整数类型；须搭配特性宏做兼容回退检测 |
+| `std::string` | `<string>` (C++98+) | 拥有所有权的动态字符串类 | 在 MinGW/MSVC 跨运行库传递时小心 ABI 与分配器差异 |
+| `sizeof(void*)` / `sizeof(long)` | C++ 内置运算符 | 查询类型字节宽度（编译期常量） | Windows x64（LLP64）上 `long` 仍为 4 字节，指针为 8 字节；Linux x64（LP64）上两者均为 8 字节 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 

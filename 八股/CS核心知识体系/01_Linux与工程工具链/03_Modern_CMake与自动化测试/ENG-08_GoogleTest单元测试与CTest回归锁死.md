@@ -111,6 +111,41 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、CMake 指令与参数逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 创建 `include/` 与 `tests/` 目录并切入 | 单测源码集中放 `tests/`，与业务代码解耦 |
+| `cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo` | CMake Configure | 配置优化+调试符号模式（自动注入 `-DNDEBUG`），验证 GoogleTest 断言不受 `-DNDEBUG` 影响 | 下游可用 `-DBUILD_TESTING=OFF` 一键跳过测试构建 |
+| `cmake --build build -j` | CMake Build | 并发编译测试目标并在编译后触发 `gtest_discover_tests` 自动登记单条用例 | 改完源码必先 `--build` 再 `ctest` |
+| `ctest --test-dir build -N` | CTest | `--test-dir` 指定构建目录（免 `cd`）；`-N` 仅列出已注册测试清单，不实际执行 | 核对 `gtest_discover_tests` 是否拆出了独立任务 |
+| `ctest --test-dir build --output-on-failure -j` | CTest | 并发执行全部测试；`--output-on-failure` 仅在失败时打印完整断言/Sanitizer 日志 | CI 流水线黄金标配 |
+| `ctest --test-dir build -R WrapAround -V` | CTest | `-R <正则>` 精准筛选匹配测试名的用例；`-V`（Verbose）强制打印完整标准输出 | 定位单条挂掉用例时最省时间 |
+| `./build/unit_tests --gtest_shuffle --gtest_repeat=5` | GoogleTest 运行器 | `--gtest_shuffle` 随机打乱用例顺序；`--gtest_repeat=5` 重复 5 轮，专抓隐式全局状态耦合 | 复现失败时配合 `--gtest_random_seed=<seed>`；单跑用 `--gtest_filter="*关键词*"` |
+| `include(CTest)` / `include(GoogleTest)` / `gtest_discover_tests` | CMake 测试模块 | `CTest` 暴露 `BUILD_TESTING` 开关；`gtest_discover_tests` 自动调 `--gtest_list_tests` 把每个用例拆成独立 CTest 任务 | 远优于把 100 条用例揉成 1 个黑盒任务的 `add_test()` |
+| `find_package(GTest QUIET)` / `find_package(GTest CONFIG REQUIRED)` | CMake 包查找 | `QUIET` 找不到不报错（便于回退 `FetchContent`）；`CONFIG REQUIRED` 强制查找预装 GTest Config 包 | 链接 `GTest::gtest_main` 自动提供 `main()`；用 Mock 链接 `GTest::gmock` |
+| `target_compile_options` / `target_link_options` (`-fsanitize=address,undefined`) | CMake Sanitizer 挂载 | 给单测目标编译期**与链接期**同时叠加 ASan + UBSan 与 `-fno-sanitize-recover=all` | 防止“返回值碰巧对但越界 1 字节”的隐患溜进主干 |
+
+### 2. 头文件与 C++/GoogleTest/GoogleMock 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `size_t` | `<cstddef>` (C++98+) | 无符号大小与数组下标类型 | 比较字面量时写 `2u` 防有符号/无符号警告 |
+| `std::invalid_argument` / `std::overflow_error` / `std::out_of_range` | `<stdexcept>` (C++98+) | 标准异常类型（非法参数 / 算术或容量溢出 / 索引或空容器越界） | 配合 `EXPECT_THROW(stmt, 异常类型)` 验收边界契约 |
+| `std::vector<int>` | `<vector>` (C++98+) | 连续动态数组，作环形缓冲区底层存储 | 构造时 `data_(cap)` 按容量预分配固定槽位 |
+| `::testing::Test` / `SetUp()` / `TearDown()` / `SetUpTestSuite()` | `<gtest/gtest.h>` (GTest) | 测试夹具基类；每条 `TEST_F` 独立 `new` 实例 → `SetUp()` → `TestBody()` → `TearDown()` → `delete` | 仅在只读昂贵资源间才用静态 `SetUpTestSuite()` |
+| `TEST` / `TEST_F` | `<gtest/gtest.h>` (GTest) | 注册无夹具 / 带夹具单元测试，自动向全局运行器登记工厂函数 | 禁止用全局可变变量在两个用例之间传状态 |
+| `EXPECT_EQ/NE/TRUE/FALSE/NEAR/STREQ/THROW` | `<gtest/gtest.h>` (GTest) | **非致命断言**：失败记录日志并继续跑完本用例 | 浮点必用 `EXPECT_NEAR`；C 字符串 `const char*` 必用 `EXPECT_STREQ`（`EXPECT_EQ` 比的是指针地址） |
+| `ASSERT_EQ/NE/TRUE/NO_THROW/NO_FATAL_FAILURE` | `<gtest/gtest.h>` (GTest) | **致命断言**：失败底层立刻 `return;` 中止当前函数 | 在普通辅助函数 `helper()` 里写 `ASSERT_*` 时，外层必包 `ASSERT_NO_FATAL_FAILURE(helper())` |
+| `MOCK_METHOD` / `EXPECT_CALL(...).Times(0)` / `testing::_` / `testing::InitGoogleMock` / `RUN_ALL_TESTS` | `<gmock/gmock.h>` (GMock) | 声明虚接口 Mock 方法与行为预期（调用次数/参数匹配），验证“失败输入未触发副作用写入” | 只对影响外部契约的交互建 Mock，避免过度绑定内部实现；`RUN_ALL_TESTS()` 返回进程退出码 |
+| `assert(...)` | `<cassert>` (C++98+) | 仅限内部不变量检查 | **严禁拿 `assert()` 当单元测试**（Release `-DNDEBUG` 下整行消失） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本实验将带你从零编写一个固定容量环形缓冲区 `RingBuffer`，用 `TEST_F` 覆盖正常读写、满溢出/空下溢异常与环形指针回绕，最后接入 `CTest` + `ASan/UBSan` 完成端到端回归测试。

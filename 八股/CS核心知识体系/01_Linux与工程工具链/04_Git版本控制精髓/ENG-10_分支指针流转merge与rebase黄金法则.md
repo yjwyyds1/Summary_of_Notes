@@ -112,6 +112,33 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `echo >` / `>>` / `rm -rf` | `coreutils` / Bash | 建沙盒、串联、切目录、覆盖写（`>`）/追加写（`>>`）、清理临时目录 | 练习结束后记得先 `git worktree remove` 再删沙盒 |
+| `git init -b main` / `git config --local` | Git 初始化与配置 | 建 `main` 默认分支并仅在本地仓库设作者信息 | 避免改写全局 `~/.gitconfig` |
+| `git config --global pull.rebase true` | Git 全局配置 | 让日常 `git pull` 等价 `git fetch` + `git rebase`，消灭无意义的 `Merge branch` 蛛网 | 仅对尚未推送的本地提交做变基 |
+| `git switch -c feat` / `git switch main` / `git restore` | Git 2.23+ 分支与还原 | `switch -c` 创建并切到新分支；`switch` 专职切分支；`restore` 专职还原文件 | 替代职责混杂、易撞名的老式 `git checkout` |
+| `git add` / `git commit -m "..."` | Git 暂存与提交 | 把改动放进暂存区并生成提交节点 | 提交说明清晰区分 `C1`/`C2`/`C3`/`C4` |
+| `git log --oneline --graph --all --decorate` | Git 图形拓扑日志 | `--oneline` 一行摘要；`--graph` 画 ASCII 分叉线；`--all` 显示所有分支；`--decorate` 标注分支与 `HEAD` 指针 | `git log --oneline main..feat` 只看在 `feat` 上但未合入 `main` 的提交 |
+| `git merge --ff-only feat` | Git 合并安全锁 | 仅当目标分支是当前分支直系后代时才允许纯指针快进；已分叉则报错中止 | 用来确保线性合流，防止隐式产生合并节点 |
+| `git merge feat --no-ff -m "..."` | Git 三方合并 | 即使能快进也强制生成双父节点合并提交 `M` | 保留完整 Feature 边界，便于日后 `git revert -m 1` 整组回滚 |
+| `git cat-file -p HEAD \| grep "^parent"` | Git 底层 / `grep` | 打印最新提交元数据并筛选 `parent` 行，验证合并提交确实有 **2 个父节点** | 第 1 父节点为合并前主干 `main`，第 2 父节点为被合入的 `feat` |
+| `git reset --hard HEAD~1` | Git 指针回退 | 将分支、暂存区与工作区一并回退到上一代提交（本课用于复原分叉状态） | 高危，**严禁用于已推送公共分支** |
+| `git rev-parse --short feat` | Git 哈希解析 | 将分支名解析为 7 位短哈希，用来验证 `rebase` 后哈希必变 | 不加 `--short` 输出完整 40 位哈希 |
+| `git rebase main` / `git rebase -i HEAD~4` / `--onto` | Git 变基 | 把当前分支独有提交拔起并逐个重放到 `main` 顶端（**生成新哈希**）；`-i` 交互整理（`pick`/`reword`/`edit`/`squash`/`fixup`/`drop`）；`--onto` 精准嫁接 | **黄金铁律：已推送的公共/共享分支绝对禁止 `rebase`** |
+| `git fetch origin` / `git pull --rebase` | Git 远端同步 | `fetch` 100% 只读下载远端新对象与更新 `origin/*`；`pull --rebase` 拉取后变基本地未推提交 | 合流前先 `fetch` 再预览 `git log ..origin/main` |
+| `git push --force-with-lease` vs `--force` | Git 推送 | `--force-with-lease` 校验远端指针未被人改动（CAS 乐观锁）才允许强推；`--force` 盲目覆盖 | `rebase` 私有 PR 分支后**只允许 `--force-with-lease`** |
+| `git worktree add ../hotfix_wt -b hotfix/urgent HEAD~1` | Git 旁路工作树 | 在相邻目录另挂一个共享 `.git/objects` 的独立工作目录，不破坏当前 `build/` 编译缓存 | `git worktree list` 查看；修完后 `git worktree remove ../hotfix_wt` 干净卸载 |
+| `HEAD~N` vs `HEAD^N` | Git 修订引用语法 | `~N` 沿第 1 父链回退 N 代；`^2` 横向切进双父合并提交的**第 2 父分支** | `~` 无法跳转到第 2 父链 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本节不用大段黑盒脚本，我们通过 **10 个独立小步骤**，一步一条命令亲眼验证三方合并的双父节点、`rebase` 后的哈希重写以及旁路工作树 `worktree`。

@@ -29,6 +29,7 @@ tags:
 > 学完本课，你将理解 Linux `0/1/2` 三通道文件描述符的分流机制、重定向从左到右的求值顺序、64KB 内核匿名管道工作原理，以及用 `tee`、`xargs -0` 和 `pipefail` 搭建零漏洞的数据流水线。
 > - **上一课**：[[LNX-06_用户权限sudo与rwx八进制模型]] ｜ **下一课**：[[LNX-08_文本三剑客grep_find_sed_awk实战]]
 > - **跨学科联动**：[[OS-02_进程API正交设计fork_exec_wait_pipe]]
+> - **最低通关**：能沿着一条管道指出哪些字节到达下游、何时读完 EOF，并能说出 `fork`/`exec`/`waitpid` 各改哪层状态及由谁回收子进程。信号处理与 `pipefail` 深入组合可按需再看。
 
 ---
 
@@ -144,6 +145,47 @@ flowchart TD
 > - **`dup2` 如何完成重定向**：执行 `> out.log 2>&1` 时，Shell fork 出子进程后先 `open("out.log")` 拿到新 FD，再调用 `dup2(new_fd, 1)` 让槽位 1 指向该文件内核结构体，接着 `dup2(1, 2)` 让槽位 2 也指向同一内核打开文件对象，最后 `execve` 替换程序映像（FD 表跨 `exec` 保留）。
 > - **为什么接了管道日志半天不打印（`stdio` 缓冲陷阱）**：C 标准库与 Python 会通过 `isatty(1)` 检查输出目标。连屏幕时默认**行缓冲**（遇 `\n` 立刻打印），一旦接上文件或管道 `|` 就会变成 **4KB/8KB 全缓冲**，导致 `tail -f` 或 `grep` 半天不出结果。可用 `stdbuf -oL cmd | grep ...` 或 `python3 -u` 强制改回行缓冲。
 > - **进程替换 `<(cmd)`**：想比较两个目录文件差异又不想生成临时文件？运行 `diff -u <(ls dir1) <(ls dir2)`，Bash 会在底层创建匿名管道并映射成 `/dev/fd/63` 路径喂给 `diff`。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` / `mv` / `rm -rf` | `coreutils` / Bash | 建目录、条件串联、切目录、原子替换（`mv`）、强制递归删 | 重定向写原文件必先写 `.tmp` 再 `mv` 替换 |
+| `cat <<'LOG_EOF' > file` | Bash Here-Doc | 将多行字面文本喂给 `cat` 并写入 `file`；**结束符加单引号 `'LOG_EOF'`** 禁止展开文本内的 `$VAR` | 不加单引号时 `$VAR` 与 `` `cmd` `` 会被当前 Shell 提前求值 |
+| `{ cmd1; cmd2; }` | Bash 命令组 | 在当前 Shell 中把多条命令作为整体统一重定向（**不另开子 Shell**） | 左 `{` 后**必须有空格**，末尾命令后**必须有分号 `;`** |
+| `>` / `>>` / `1>` / `2>` / `>&2` / `2>&1` / `&>` | Shell FD 重定向 | `>` 覆盖（`O_TRUNC`）、`>>` 追加（`O_APPEND`）；`1>` 正常流、`2>` 错误流；`>&2` 写入 FD 2；`2>&1` 把 FD 2 复制到 FD 1 当前指向；`&>` 同时合并两者（Bash 简写） | **严格从左到右求值**！`cmd 2>&1 > log` 顺序写反会导致报错漏回屏幕；`cmd > f` 会在 `cmd` 启动前就清空 `f` |
+| `>/dev/null` / `2>/dev/null` | 黑洞字符设备 | 将丢弃不需要的 `stdout` 或 `stderr` 数据流 | 全部静音写 `>/dev/null 2>&1` |
+| `\|` | Shell 匿名管道 | 创建内核 64KB 环形缓冲区，把上游 FD 1 接到下游 FD 0，并发流式传输 | 默认**不传 FD 2**；读端提前关闭触发上游 `SIGPIPE`（退出码 `141`） |
+| `head -n 5` / `head -n 3` / `wc -l` | GNU coreutils | `head -n` 打印每个文件/输入流前 N 行（多文件自动加标题）；`wc -l` 统计行数 | 同族 `tail -n N` 取末尾 N 行 |
+| `cut -d' ' -f1` | GNU coreutils `cut` | 按单字符分隔符（`-d' '` 空格）切列，提取第 1 列（`-f1`） | 遇到多个连续空格会切出空列，多空格对齐输出改用 `awk` |
+| `sort` / `sort -nr` / `uniq -c` | GNU coreutils | `sort` 排序（`-n` 数值序、`-r` 降序）；`uniq -c` 合并**相邻**相同行并统计出现次数 | `uniq` 是 $O(1)$ 内存流引擎，**前面必须先 `sort`**，否则漏合并 |
+| `touch` / `stat -c "..."` | GNU coreutils | 创建空文件（双引号保护含空格文件名）；`stat -c` 格式化打印元数据 | `"my file 1.tmp"` 中的引号只用于 Shell 分组，不会成为文件名的一部分 |
+| `find . -maxdepth 1 -name '*.tmp' -print0` | GNU `find` | `-maxdepth 1` 仅搜当前层；`-name '*.tmp'` 按通配名筛选；`-print0` 用 `\0`（NUL 字节）而非换行分隔路径 | 通配模式必加单引号；默认 `-print` 遇带空格/换行路径会撕裂 |
+| `xargs -0 -I {}` / `xargs -r -P 8 -n 1` | GNU `xargs` | 将 `stdin` 转为命令行参数 `argv[]`：`-0` 按 `\0` 切分；`-I {}` 逐条替换占位符；`-r` 输入为空时不执行；`-P 8` 8 路并发；`-n 1` 每次 1 个参数 | 与 `find -print0` 配对是处理含空格文件名的黄金组合 |
+| `tee` / `tee -a` | GNU coreutils `tee` | T 型三通：一份写入文件（`-a` 追加），一份继续输出到 `stdout` / 下游管道 | 边看屏幕进度边存编译日志的标配 |
+| `set -o pipefail` / `set +o pipefail` / `set -euo pipefail` | Bash `set` 内置 | `-o` 开启 / `+o` 关闭管道失败传递；`-e` 遇错即退、`-u` 未定义变量报错、`pipefail` 任一环节失败即整体失败 | 默认管道退出码只看**最后一个命令**，容易掩盖上游失败 |
+| `;` / `$?` / `${PIPESTATUS[*]}` | Bash 控制与特殊变量 | `;` 无论成败顺序执行；`$?` 上条命令退出码；`${PIPESTATUS[*]}` 数组保存管道各环节各自的退出码 | `PIPESTATUS` 每次执行新命令都会被覆盖，需紧跟管道读取 |
+| `stdbuf -oL` / `python3 -u` | `coreutils` / Python | 强制将管道输出缓冲改为行缓冲（`-oL`）或无缓冲（`-u`），解决日志接管道后半天不打印 | C/Python 默认连终端行缓冲、连管道/文件切为 4KB/8KB 全缓冲 |
+| `diff -u <(ls d1) <(ls d2)` | `diff` / Bash 进程替换 | `<(cmd)` 将子命令输出映射成匿名管道 `/dev/fd/63` 伪文件传给 `diff -u` | 无需落地临时文件即可对比两段命令输出 |
+
+### 2. 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `errno` / `EINTR` | `<cerrno>` (C++ / POSIX) | 线程局部错误码变量；`EINTR` 表示慢速系统调用被信号中断，通常需循环重试 | 必须在紧邻失败调用之后立刻读取，防止被后续库函数覆盖 |
+| `std::perror` / `std::fprintf` / `stderr` | `<cstdio>` (C++ / C) | `perror(msg)` 打印 `"msg: <errno原因>"` 到 `stderr`；`fprintf(stderr, ...)` 格式化写错误流 | `stderr` 默认无缓冲，崩溃前报错更不易丢失 |
+| `pid_t` | `<sys/types.h>` (POSIX / Linux) | 进程 ID 有符号整数类型（错误时可表示 `-1`） | Windows 原生 MSVC 不提供该头文件，需用 WSL/Linux |
+| `fork()` / `execl()` / `_exit(127)` | `<unistd.h>` (POSIX / Linux) | `fork()` 复制当前进程（父返子 PID、子返 `0`、失败 `-1`）；`execl(path, argv0, ..., nullptr)` 替换映像（成功不返回）；`_exit()` 立即终止不刷新父进程继承的 stdio 缓冲 | `exec` 失败子进程务必调 **`_exit`** 而非 `exit`，避免把父进程缓冲刷新两遍；参数表末尾必传 `(char*)nullptr` |
+| `waitpid()` / `WIFEXITED` / `WEXITSTATUS` / `WIFSIGNALED` / `WTERMSIG` | `<sys/wait.h>` (POSIX / Linux) | `waitpid(pid, &status, options)` 阻塞等待并回收子进程防僵尸；宏解码退出状态与终止信号 | **绝不能把原始 `status` 整数直接当退出码**；须先判 `WIFEXITED(status)` 再取 `WEXITSTATUS(status)` |
+| `std::cout` / `std::cerr` | `<iostream>` (C++98+) | 标准输出流（默认有缓冲）与标准错误流（默认无缓冲） | 与 `printf` 同用时注意同步设置 |
+| `std::ostringstream` / `std::istringstream` / `std::ostream` / `std::istream` | `<sstream>` / `<iostream>` (C++98+) | 内存字符串输出/输入流；`.str()` 取出内部字符串副本 | 本课用来在**单进程内模拟**分流概念，**不是**真实内核并发管道 |
+| `std::string` / `std::getline` / `.rfind("ERR ", 0)` | `<string>` (C++98+) | `getline(in, line)` 按行读取（可处理末尾无换行）；`rfind(prefix, 0) == 0` 在 C++17 下做前缀匹配 | C++20 可直接用 `line.starts_with("ERR ")`；`getline` 输出时补 `\n` 非二进制精确复制 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -362,6 +404,37 @@ mysqldump -u root mydb | gzip > db.sql.gz.tmp && mv db.sql.gz.tmp db.sql.gz
 
 ## 五、自测与面试追问
 
+> [!tip] 路径与进程补充视角（Linux/POSIX 与跨平台模型对照）
+> - **路径解析与参数边界**：`./demo` 含斜杠，按当前工作目录（`cwd`）解析；无斜杠的 `demo` 通常按环境变量 `PATH` 搜索，当前目录未必在 `PATH` 中。双引号 `"error log.txt"` 只决定 Shell 参数分组，把含空格文件名保留为一个 `argv[1]`，引号本身不会进入参数内容。
+> - **EOF 与提前关闭预测**：生产者已退出，父进程仍留着管道写端并等待消费者退出，消费者正在读空等 EOF——谁能先结束？**核对**：若无其他干预双方都会死等。读者只有在**所有写端引用全部关闭且读空积存字节**后才会读到 `0`（EOF）；所有读端关闭后再写会触发 `SIGPIPE`（或在忽略信号时返回 `EPIPE`）。因此父进程连接完必须关掉多余端点，消费者也要关掉继承的写端。
+> - **进程生命周期最小衔接（Linux/POSIX 专用，Windows 原生不适用）**：`fork()` 复制创建子进程（父获子 PID、子获 `0`、失败 `-1`）；`execve`/`execl` 用新程序替换当前映像（成功不新建 PID 且不返回，失败才走 `_exit(127)` 避免重复刷新父进程 stdio 缓冲）；`waitpid()` 循环处理 `EINTR` 并回收子进程防僵尸，退出状态必须用 `WIFEXITED` / `WEXITSTATUS` / `WTERMSIG` 解码，不能把原始 `status` 整数直接当退出码。
+
+```cpp
+// Linux/POSIX 专用最小进程示例（需在 Linux/WSL 环境编译，Windows 原生未验证）
+#include <cerrno>
+#include <cstdio>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main() {
+    const pid_t child = fork();
+    if (child == -1) { std::perror("fork"); return 1; }
+    if (child == 0) {
+        execl("/bin/printf", "printf", "%s\n", "child image", static_cast<char*>(nullptr));
+        std::perror("execl");  // 只有 exec 失败才会执行到这里
+        _exit(127);
+    }
+    int status = 0;
+    pid_t result;
+    do { result = waitpid(child, &status, 0); } while (result == -1 && errno == EINTR);
+    if (result == -1) { std::perror("waitpid"); return 1; }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) std::fprintf(stderr, "child killed by signal %d\n", WTERMSIG(status));
+    return 1;
+}
+```
+
 1. **自测**：`ls /not_exist | grep "No such"` 与 `ls /not_exist 2>&1 | grep "No such"` 的执行结果和退出码分别有什么区别？
 2. **面试追问 1**：为什么 `sort access.log | uniq -c` 中，`uniq -c` 前面必须先运行 `sort`？如果直接 `uniq -c` 会怎样？
 3. **面试追问 2**：为什么 `find . -name "*.log" | rm` 删不掉文件，必须写成 `find . -name "*.log" -print0 | xargs -0 rm -f`？
@@ -384,6 +457,130 @@ mysqldump -u root mydb | gzip > db.sql.gz.tmp && mv db.sql.gz.tmp db.sql.gz
 - [ ] 我能不查笔记写出正确的 `> app.log 2>&1` 和 `>/dev/null 2>&1`，并画出 `2>&1 > app.log` 写反时的指针流向。
 - [ ] 我已按步骤在 `~/cs-lab/lnx-07` 亲手跑通全部 4 个实验，观察过带空格文件名被撕裂及 `pipefail` 拦截上游失败的现象。
 - [ ] 我能用 `find -print0 | xargs -0` 安全批量操作文件，并讲清为什么 `uniq` 前面必须接 `sort`。
+
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道改写练习用于检验本课概念、命令边界与读写分流直觉；自测完成后可在下方轻量打分表记录（`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式）。
+
+### Q01 · 新学
+
+> [!question] 检查 1/6
+> `./demo` 与 `demo` 的查找方式为何可能不同？
+
+> [!tip]- 回答后核对
+> 含斜杠的 `./demo` 按当前工作目录解析；不含斜杠的 `demo` 通常按 `PATH` 搜索。应同时记录 `cwd`、路径与参数，引号影响 shell 参数分组，不自动成为程序参数内容。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> 下面练习里的跨平台流模型（用 `std::ostringstream` / `std::istringstream` 串联）是否验证了真实 Linux 管道？
+
+> [!tip]- 回答后核对
+> 没有，它在同一个进程内用字符串流先生产后过滤。真实管道是有限容量字节流，可连接并发进程，有阻塞和端点关闭语义；模型只说明数据与诊断分流。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 三行样本（`INFO start`、`ERR disk`、`ERR timeout`）过滤 `ERR ` 前缀后为什么输出两行，诊断信息在哪里？
+
+> [!tip]- 回答后核对
+> 过滤函数逐行读取并只转发 `ERR ` 开头（含空格）的行，所以 `disk` 和 `timeout` 入选。producer 诊断存放独立流；最终为展示打印不表示真实 `stderr` 自动进了管道，shell 默认只接 `stdout`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 新学
+
+> [!question] 检查 4/6
+> `fork`、`exec`、`waitpid` 分别改变什么？
+
+> [!tip]- 回答后核对
+> `fork` 创建子进程并在父子给出不同返回值；`exec` 成功替换当前进程映像，不新建 PID 且不返回旧代码；`waitpid` 等待并回收子状态。每一步均有失败路径，状态需用宏解码。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 复习
+
+> [!question] 检查 5/6
+> 管道末尾退出 `0` 是否足以证明全部阶段成功？
+
+> [!tip]- 回答后核对
+> 在 Bash 默认规则下不够，通常只取末尾状态。可按需求启用 `set -o pipefail` 并检查工具退出码；`grep` 无匹配的 `1` 是工具合同的一部分，不应一律当程序崩溃。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 新学
+
+> [!question] 检查 6/6
+> 下游为什么可能一直读不到 EOF，或写端遇 `SIGPIPE`？
+
+> [!tip]- 回答后核对
+> 管道读者只有在所有写端引用关闭并读空后才见 EOF；遗留写端会让它继续等。所有读端关闭后再写会触发 `SIGPIPE` 或在相应信号处理下得到 `EPIPE`，需关闭无用端点。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 将下方跨平台流模型（C++17 教学示例，非真实 Linux 管道）改成把 `INFO ` 和 `ERR ` 分别写到两个输出流，返回 `ERR` 数量。给**空输入、最后一行无换行、含空行**三种样本检查，并画出真实管道中谁应关闭读端和写端；不得把模型结果标为 POSIX 实测。
+
+```cpp
+// C++17 教学示例：跨平台流模型，同一进程内顺序执行，不创建 Linux 管道或子进程。
+#include <iostream>
+#include <sstream>
+#include <string>
+
+void produce(std::ostream& data, std::ostream& diagnostics) {
+    data << "INFO start\nERR disk\nERR timeout\n";
+    diagnostics << "producer: 3 records\n";  // 诊断不混入数据协议
+}
+
+int filter_errors(std::istream& input, std::ostream& output) {
+    int count = 0;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.rfind("ERR ", 0) == 0) {  // 前缀匹配，位置 0 表示开头
+            output << line << '\n';
+            ++count;
+        }
+    }
+    return count;
+}
+
+int main() {
+    std::ostringstream data, diagnostics, selected;
+    produce(data, diagnostics);
+    std::istringstream input(data.str());  // 复制文本作为下一阶段输入
+    const int count = filter_errors(input, selected);
+    std::cout << "filtered=" << count << '\n' << selected.str();
+    std::cout << diagnostics.str();  // 仅作展示；真实程序常输出到 std::cerr
+    return count == 2 && selected.str() == "ERR disk\nERR timeout\n" ? 0 : 1;
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：在流模型里准备两个输出流（`info_out` 与 `err_out`），逐行按前缀分流并统计 `ERR ` 行数。边界重点看空输入、无末尾换行和空行是否被正确处理。
+
+> [!tip]- 参考方法与验收
+> 过滤函数增加普通输出流参数：`ERR ` 写错误流，`INFO ` 写普通流，空行按约定忽略。`std::getline` 可读到末尾无换行的最后一行（注意它会自动补回 `\n` 输出，非二进制精确复制）；空输入计数 `0`。真实管道中：生产者关闭不用的读端，消费者关闭不用的写端，父进程关闭多余副本；Linux 命令需在真实 Linux/WSL 环境下另行验证记录。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
 
 <!-- cs-navigation-start -->
 ---

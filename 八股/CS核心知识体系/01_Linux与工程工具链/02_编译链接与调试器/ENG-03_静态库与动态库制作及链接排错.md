@@ -136,6 +136,41 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 递归创建 `include`/`src`/`lib` 工程目录并切入 | 静态/动态库命名须遵循 `lib<名>.a` / `lib<名>.so` 才能被 `-l<名>` 匹配 |
+| `g++ -Iinclude -c src/calc.cpp -o calc.o` | GCC C++ 驱动 | `-I<dir>` 添加头文件搜索路径；`-c` 只编译不链接产出 `.o`；`-o` 指定输出文件 | `-I` 只影响预处理找 `.h/.hpp`，不管链接库 |
+| `ar rcs lib/libcalc.a *.o` / `ar -t` | GNU Binutils `ar` | 打包静态库归档：`r` 插入/替换、`c` 不存在时创建不告警、`s` 写入符号索引表（等价 `ranlib`）；`ar -t` 列出包内成员 `.o` | **漏写 `s` 会导致链接器找不到符号** |
+| `g++ -fPIC -shared src/... -o lib/libcalc.so` | GCC / 链接器 | `-fPIC` 生成位置无关代码（保证 `.text` 段只读多进程共享）；`-shared` 生成动态库（ELF `ET_DYN`） | 若静态库 `.a` 将来会被合入 `.so`，编 `.a` 的 `.o` **也必须加 `-fPIC`** |
+| `-Llib` / `-lcalc` | 链接器参数 | `-L` 指定**链接期**库搜索目录；`-lcalc` 自动查找 `libcalc.so` 或 `libcalc.a` | 同目录并存时默认优先 `.so`；`-L` **不管程序运行时找库** |
+| `-Wl,-rpath,'$ORIGIN/lib'` | GCC 透传给 `ld` | `-Wl,...` 把逗号后参数原样传给底层 `ld`；`-rpath` 写入运行时查找路径（现代 `ld` 默认写 `DT_RUNPATH`） | **`'$ORIGIN/lib'` 必须用单引号！** 用双引号会被 Bash 把 `$ORIGIN` 展开成空串 |
+| `-Wl,-Bstatic` / `-Wl,-Bdynamic` | 链接器参数 | 切换后续 `-l` 仅选静态库或切回默认动态链接 | 指定完静态库后**必须切回 `-Bdynamic`**，防系统 `libc` 被强制静态链接 |
+| `-Wl,--start-group ... -Wl,--end-group` | 链接器参数 | 强制 `ld` 反复重扫组内静态库以化解循环依赖 | 性能较慢，架构上仍应打破循环依赖 |
+| `-Wl,-soname,libcalc.so.1` / `-fvisibility=hidden` | 链接器 / 编译器 | 写入动态库 SONAME 版本标识；默认隐藏所有非显式导出符号瘦身 `.so` | 配合 `__attribute__((visibility("default")))` 精准暴露公开 API |
+| `nm -C` / `nm -D -C` / `grep -c ... \|\| true` | GNU Binutils / `grep` | `nm -C` 审计静态符号表；`-D` 查看动态库导出符号；`grep -c` 只输出匹配行数 | 无匹配时 `grep -c` 返回退出码 1，`\|\| true` 防脚本误报失败 |
+| `ldd ./app_shared` | glibc 工具 | 模拟动态加载器解析程序依赖的全部 `.so` 及真实磁盘路径 | 看到 `not found` 即运行时缺库故障根因 |
+| `readelf -d ./app_shared \| grep -E "NEEDED\|RUNPATH\|RPATH"` | GNU Binutils `readelf` | `-d` 解析 ELF `.dynamic` 动态段，检查依赖库名与内嵌寻址路径 | 可验证 `$ORIGIN/lib` 是否成功写入 `RUNPATH` |
+| `LD_LIBRARY_PATH=./lib ./app` | 动态加载器环境变量 | 仅在本次进程启动时临时注入额外 `.so` 搜索路径 | 仅限临时调试，**严禁写进生产全局 `export`**（防劫持系统工具） |
+| `sudo ldconfig` | 系统动态库缓存工具 | 刷新 `/etc/ld.so.cache` 二进制索引 | 修改 `/etc/ld.so.conf.d/*.conf` 后必跑 |
+
+### 2. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `#pragma once` | 预处理器扩展 | 防止单个翻译单元重复包含头文件 | 与 `#ifndef` 一样不管跨 `.cpp` 重复定义 |
+| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 验证静态/动态链接运行输出 |
+| `std::string_view` | `<string_view>` (C++17+) | 只读非拥有的字符串视图（指针 + 长度），零拷贝传参 | 不保证以 `\0` 结尾；不得绑定到已销毁的临时 `std::string` |
+| `template <class T>` | C++ 泛型语法 | 函数/类模板：定义在使用点可见时才会按实参类型实例化 | 若藏在 `.cpp` 中，须显式实例化特定类型，否则跨文件链接报错 |
+| `assert(...)` | `<cassert>` (C++98+) | 运行期调试断言 | 定义 `NDEBUG` 会失效 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们从零建立一个实验目录，用 4 个极简文件同时制作静态库与动态库，并逐条验证裁剪机制、`$ORIGIN` 相对寻址和常见报错。
@@ -393,6 +428,16 @@ LD_LIBRARY_PATH=./lib ./app_no_rpath
 
 - **错误原因**：当 `.a` 被合入 `.so` 时，它的机器码会进入 `.so` 的只读共享 `.text` 段，没有 `-fPIC` 会触发链接报错 `relocation R_X86_64_PC32 ... recompile with -fPIC`。此外，`ld` 看到同目录有 `.so` 时默认优先动态链接。
 - **正确做法**：工程内打包 `.a` 建议习惯性统一开启 `-fPIC`；精准指定静态库后切记加 `-Wl,-Bdynamic`，否则后面的系统 `libc` 也会被强制静态链接。
+
+### 4.3 排错速查：静态库与动态库高频报错对照
+
+| 报错现象 | 发生阶段 | 常见根因 | 最小排查动作 |
+| :--- | :--- | :--- | :--- |
+| `cannot find -lfoo` | 链接期 | 缺 `-L` 搜索路径，或文件名不是 `libfoo.a`/`libfoo.so` | 检查 `-L` 路径与实际文件名大小写 |
+| `undefined reference`（库已传） | 链接期 | 静态库写在依赖方 `.o` 左侧；循环依赖；或 `.a` 缺索引 | 调整顺序（依赖方左、被依赖库右）；`ar -s` 重建索引；必要时 `--start-group` |
+| `relocation R_X86_64_PC32 ... -fPIC` | 链接期 | 把未开 `-fPIC` 编译的 `.o`/`.a` 合入了 `.so` | 给静态库源码补 `-fPIC` 重编 |
+| `error while loading shared libraries` | 运行期 | `ld-linux.so` 未找到 `.so`（`-L` 只管链接不管运行） | `ldd ./app` 定位 `not found`；`readelf -d ./app` 核对 `RUNPATH`/`RPATH` |
+| 替换新 `.so` 后行为异常或崩溃 | 运行期 | 大版本 ABI 不兼容（类布局/虚表/标准库不匹配） | 核对 SONAME 版本号软链与构建工具链一致 |
 
 ---
 

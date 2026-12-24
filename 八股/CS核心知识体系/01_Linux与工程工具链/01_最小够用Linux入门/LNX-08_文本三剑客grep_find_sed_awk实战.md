@@ -124,6 +124,32 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `touch` / `mv` / `rm -rf` | `coreutils` | 递归建目录、建空文件、移动/恢复文件、强制递归删目录 | 多级沙盒目录建完记得统一清理 |
+| `cat <<'LOG_EOF' > file` | Bash Here-Doc | 将多行测试日志原样写入文件；单引号防止 `$VAR` 展开 | 结束标记必须顶格写，前面不能有空格 |
+| `find . -path './.git' -prune -o -type f -name '*.log' -print` | GNU `find` | `-path` 匹配路径；`-prune` 剪枝跳过整棵 `.git` 子树不递归；`-o` 逻辑或；`-type f` 仅普通文件；`-name` 按文件名通配；`-print` 输出结果 | `-name` 通配符必加单引号；有 `-o` 剪枝时结尾必显式加 `-print`；`-o` 优先级低于与运算，组合条件需 `\( ... -o ... \)` |
+| `find ... -size +50M` / `-mtime -1` / `-mtime +30` / `-delete` | GNU `find` | `-size +50M` 大于 50MB；`-mtime -1` 24h 内改过、`+30` 超过 30 天；`-delete` 直接调 `unlinkat` 边扫边删 | 删百万小文件用 `-delete` 彻底避开 `ARG_MAX`（`Argument list too long`）；先不加 `-delete` 预览 |
+| `find ... -print0 \| xargs -0 wc -l` | `find` + `xargs` + `wc` | 用 `\0` 安全传递含空格/换行路径给 `wc -l` 统计代码行数；结尾接 `tail -n 1` 取 `total` 行 | 文件超多时 `xargs` 会分批调多次 `wc`，出现多个 `total` |
+| `grep -nE` / `grep -rnE --include='*.c'` | GNU `grep` | `-n` 打印行号；`-E` 启用扩展正则（ERE，让 `()` `\|` `+` `?` 生效）；`-r` 递归目录；`--include` 限定后缀 | `-v` 反选；`-i` 忽略大小写；纯英文大日志加 `LC_ALL=C` 可提速 3~5 倍 |
+| `grep -C 1` | GNU `grep` | Context 上下文：打印命中行及其前 1 行和后 1 行（命中行号后为 `:`，上下文行为 `-`） | `-B N` 仅前 N 行；`-A N` 仅后 N 行 |
+| `sed -E 's/旧/新/g'` | GNU `sed` | 流式正则替换：`-E` 扩展正则；`s` 替换；`g` 全局替换行内所有匹配 | 路径含 `/` 时改用 `#` 或 `\|` 当分隔符（如 `s#/a#/b#g`），告别反斜杠牙签阵 |
+| `sed -i.bak` | GNU `sed` | 先将原文件备份为 `.bak`，再原地写入替换结果（内部写临时文件后 `rename()` 原子替换） | 兼容 Linux GNU 与 macOS BSD `sed`；执行前务必先不加 `-i` 预览输出 |
+| `diff -u old new` | GNU `diff` | `-u` 统一上下文格式输出差异（`-` 原行，`+` 新行） | 配合 `sed -i.bak` 精准审计改动是否误伤无关行 |
+| `awk -f script.awk file` | `awk`（`gawk`/`mawk`） | 从脚本文件 `-f` 读取 `BEGIN` / 主循环 / `END` 三段式程序逐行处理 | 默认自动合并连续空格和 `Tab` 切列；`cut -d' '` 遇多空格会错位 |
+| `awk -F',' -v limit="$LIMIT"` | `awk` | `-F` 指定输入字段分隔符（如逗号）；`-v` 安全把 Shell 外部变量传入 `awk` 内部 | `awk` 代码块一律用单引号 `'...'`，防止 Bash 抢先吃掉 `$1` |
+| `$0` / `$1..$NF` / `NR` / `NF` / `printf` | `awk` 内置变量与函数 | `$0` 整行；`$1` 第 1 列；`$NF` 最后一列；`NR` 当前行号（`NR>1` 跳过表头）；`NF` 本行列数；`printf "%-8s %-8d %-10.1f\n"` 左对齐定宽格式化 | 关联数组 `count[$5]++` 自动建 key 初始化为 0；均值计算前加 `if (cnt>0)` 防除零 |
+| `sort -n` / `head -n 3` / `tail -n 1` | GNU coreutils | `sort -n` 按数值升序排序；`head`/`tail` 截取头/尾行 | 表头若放进 `awk \| sort -n` 会参与排序导致错位，应先单独 `printf` 表头再 `&&` 运行 `awk \| sort -n` |
+| `LC_ALL=C grep ...` | POSIX 本地化环境变量 | 临时将字符集切为单字节 ASCII，绕过多字节 UTF-8 解码开销 | 仅适用于纯 ASCII/英文日志检索 |
+
+> 更多同族接口与参数详解见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 请按下面 **5 个拆解步骤** 在终端逐条运行命令，每做完一步核对输出并理解每个参数的作用。

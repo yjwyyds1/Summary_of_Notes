@@ -131,6 +131,38 @@ flowchart TD
 
 ---
 
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、参数与符号逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 建实验目录并切入 | 不同 Sanitizer（如 ASan 与 TSan）建议各自建独立 `build-*` 目录 |
+| `g++ -g -O1 -fno-omit-frame-pointer` | GCC / Clang | `-g` 留行号；`-O1` 消除多余栈访存（比 `-O0` 快 2~3x 且不像 `-O2` 过度内联）；`-fno-omit-frame-pointer` 保留 `RBP` 帧指针链表加速栈回溯 | Google Sanitizer 官方黄金基础组合 |
+| `-fsanitize=address` | GCC / Clang (ASan) | 启用 AddressSanitizer（1:8 影子内存 + 红区 + 隔离队列），Linux 下默认附带 LSan 查内存泄漏 | **编译期和链接期都必须传此参数**；严禁与 `-fsanitize=thread` 或 `memory` 同开 |
+| `-fsanitize=undefined` | GCC / Clang (UBSan) | 启用 UndefinedBehaviorSanitizer，抓有符号溢出、除零、空指针解引用、移位超界等 | 可与 ASan 合并写成 `-fsanitize=address,undefined`；结构体相邻字段越界可补 `-fsanitize=bounds` |
+| `-fno-sanitize-recover=all` | GCC / Clang (CI 门禁) | 强制 UBSan 遇任意报错立刻终止并返回非零退出码 | **不加此项时 UBSan 打完报错仍会继续跑并返回 `0`**，让 CI 静默放行严重隐患 |
+| `-fsanitize=thread` / `-fsanitize=memory` | GCC / Clang | TSan 抓多线程数据竞争；MSan（Clang）抓读未初始化内存 | 两者均与 ASan 互斥（争抢影子虚拟地址区） |
+| `; echo "exit_code=$?"` | Bash 分隔符 / 退出码 | 不管前一条命令是否失败都继续执行并打印其退出码 `$?` | 不能用 `&&`，因为测试程序崩溃返回非零时会跳过 `echo` |
+| `ulimit -v unlimited` | Bash 内置命令 | 解除进程虚拟地址空间上限 | ASan 启动须通过 `mmap` 保留约 16TB **虚拟地址**（非物理 RAM），受限时启动即报错 |
+| `LSAN_OPTIONS=suppressions=lsan.supp` | LSan 运行时环境变量 | 屏蔽闭源三方库中的已知泄漏误报 | 尽量只针对确凿的三方库符号编写抑制规则 |
+
+### 2. 头文件与 C++/编译器扩展速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `INT_MAX` | `<climits>` (C++ / C) | `int` 类型能表示的最大正整数值（常见 32 位为 `2147483647`） | `INT_MAX + 1` 属于有符号溢出（UB），并非保证回绕 |
+| `volatile` | C++ 类型限定符 | 阻止编译器在编译期折叠/消除对该变量的读写 | **本课仅用来防编译器优化掉故意制造的溢出/越界实验**；多线程同步请用 `std::atomic` |
+| `__attribute__((noinline))` | GCC / Clang 扩展 | 禁止编译器内联该函数，让 Sanitizer 报错调用栈层次更清晰 | MSVC 等价写法为 `__declspec(noinline)` |
+| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 验证正常执行路径与 UBSan 软/硬模式差异 |
+| `std::vector<int>` / `.at()` / `.size()` / `[]` | `<vector>` (C++98+) | 动态数组；`.at(i)` 带边界检查（越界抛 `std::out_of_range`）；`[]` 无检查（越界即 UB） | 对空容器调用 `size() - 1` 会无符号下溢，访问前先判 `empty()` |
+| `std::out_of_range` | `<stdexcept>` (C++98+) | 标准越界异常类型 | 配合 `try ... catch (const std::out_of_range&)` 演示受检访问 |
+| `assert(...)` | `<cassert>` (C++98+) | 运行期调试断言 | 定义 `NDEBUG` 会失效 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你彻底看清每种错误对应的报告长相，我们把 UBSan、ASan 栈越界、ASan 释放后使用拆成 **3 个独立的 15 行小实验**，逐个编译、运行并逐行读懂报告。

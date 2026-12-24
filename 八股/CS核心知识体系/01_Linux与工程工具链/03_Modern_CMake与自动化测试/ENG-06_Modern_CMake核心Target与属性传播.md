@@ -28,6 +28,7 @@ tags:
 > - **前置依赖**：[[ENG-03_静态库与动态库制作及链接排错|ENG-03 静态库与动态库制作及链接排错]]
 > - **跨课联动**：[[ENG-01_编译链接四阶段与nm_objdump符号透视|ENG-01 编译链接模型]] · [[ENG-08_GoogleTest单元测试与CTest回归锁死|ENG-08 CTest 自动化测试]]
 > - **上一课**：[[ENG-05_ASan与UBSan内存越界溢出秒抓实战|ENG-05]] ｜ **下一课**：[[ENG-07_CMake多目录工程与FetchContent管理|ENG-07 CMake 多目录工程与 FetchContent 依赖管理]]
+> - **最低通关**：能为第二个可执行目标只写一行 `target_link_libraries(report PRIVATE totals)` 复用现有库，并能从 `--verbose` 构建日志中找出它自动收到的 `-I` 或 `-D` 宏；多层传递依赖与远程 `FetchContent` 可暂缓。
 
 ---
 
@@ -102,6 +103,45 @@ flowchart TD
 > - **单配置（Single-Config）vs 多配置（Multi-Config）生成器差异**：
 >   - Linux 下默认的 `Unix Makefiles` 和 `Ninja` 是**单配置生成器**，必须在 Configure 阶段通过 `-DCMAKE_BUILD_TYPE=Debug` 或 `Release` 决定构建类型。
 >   - Windows Visual Studio、Xcode 和 `Ninja Multi-Config` 是**多配置生成器**，Configure 阶段传 `CMAKE_BUILD_TYPE` **会被静默忽略**，必须在 Build 和 Test 阶段显式加 `--config Release`（如 `cmake --build build --config Release`）。
+> - **常用工程化配置增量（中级实用）**：
+>   - 显式声明 `CMAKE_CXX_STANDARD_REQUIRED ON` 和 `CMAKE_CXX_EXTENSIONS OFF`（避免 `-std=gnu++17` 隐式开启私有扩展）；单配置生成器不传 `CMAKE_BUILD_TYPE` 时默认常为空（即无优化），可在开发脚本中按需给默认值。
+>   - 复用告警选项推荐建 `add_library(project_warnings INTERFACE)`，按编译器用生成器表达式挂载 `-Wall -Wextra -Wshadow -Wnon-virtual-dtor`（MSVC 用 `/W4 /permissive-`），**业务目标通常以 `PRIVATE` 链接它**，避免把严格警告强加给无关外部消费者。
+>   - **Ninja 后端与缓存常识**：`cmake -S . -B build -G Ninja` 在大工程增量重编时启动和调度开销显著低于 Make；`-D` 选项保存在 `build/CMakeCache.txt`，切换编译器或生成器时应新建独立构建目录，不要提交 `build/` 目录。
+
+---
+
+## 本章用到的命令参数与接口速查
+
+### 1. 命令、CMake 指令与参数逐项拆解表
+
+| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
+| :--- | :--- | :--- | :--- |
+| `mkdir -p` / `&&` / `cd` | `coreutils` / Bash | 递归建工程分层目录并进入 | 源码与 `build/` 必须隔离（Out-of-Source） |
+| `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug` | CMake Configure/Generate | `-S .` 源码根目录；`-B build` 构建输出目录（自动创建）；`-D` 传入缓存变量（写入 `CMakeCache.txt`） | 单配置生成器（Make/Ninja）在此指定 `Debug`/`Release`；切换编译器应新建 `build/` |
+| `cmake -S . -B out -G Ninja` | CMake 生成器选择 | `-G Ninja` 指定生成 `build.ninja` 而非 `Makefile` | 大工程增量重编调度速度显著快于 Make |
+| `cmake --build build -j --verbose` | CMake Build | 跨平台调用底层构建器；`-j` 多核并行；`--verbose` 显式打印完整编译器命令行 | 多配置生成器（VS/Xcode）须在此补 `--config Release` |
+| `grep -E '"file"\|"command"' build/compile_commands.json` | GNU `grep` | 从编译数据库 JSON 中抽取每个 `.cpp` 实际收到的 `-I`/`-D`/`-std` 参数 | 审计 `PUBLIC`/`PRIVATE` 传播与排错利器 |
+| `cmake_minimum_required(VERSION 3.16)` / `project(...)` | CMake 核心指令 | 声明最低 CMake 版本（决定策略行为）与工程名/版本/`LANGUAGES CXX` | 必须写在顶层 `CMakeLists.txt` 最前面 |
+| `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` | CMake 变量 | 自动在 `build/` 生成 `compile_commands.json` 供 `clangd`/IDE 读取 | 配合 `CMAKE_CXX_STANDARD_REQUIRED ON` 与 `CMAKE_CXX_EXTENSIONS OFF` 使用 |
+| `add_library(name STATIC\|INTERFACE ...)` / `add_executable` | CMake Target 定义 | 注册静态库 / 纯头文件接口库 / 可执行程序 Target | `INTERFACE` 无 `.cpp` 源文件、不产出 `.a/.so` |
+| `target_include_directories` / `target_compile_features` / `target_compile_options` / `target_compile_definitions` / `target_link_libraries` | Modern CMake `target_*` | 按 `PRIVATE`（仅自己）、`INTERFACE`（仅下游）、`PUBLIC`（自己+下游）把头目录、C++ 标准（如 `cxx_std_17`/`cxx_std_20`）、告警、宏定义（如 `TOTALS_SCALE=2`）、依赖库绑定到具体 Target | 禁止再用老式全局 `include_directories()` / `link_libraries()` / `CMAKE_CXX_FLAGS` |
+| `set_target_properties(... PROPERTIES CXX_EXTENSIONS OFF)` | CMake 属性设置 | 禁用 GNU 私有扩展（把 `-std=gnu++20` 收敛为标准 `-std=c++20`） | 提高跨编译器（GCC/Clang/MSVC）一致性 |
+| `$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>` | CMake 生成器表达式 | Generate 阶段按条件展开：仅当编译器是 GCC/Clang 时追加 `-Wall -Wextra` | MSVC 不认识 `-Wall`，须用生成器表达式隔离（MSVC 用 `/W4 /permissive-`） |
+| `CMAKE_CURRENT_SOURCE_DIR` | CMake 内置变量 | 永远指向**当前正在解析的 `CMakeLists.txt` 所在目录** | 比 `CMAKE_SOURCE_DIR` 安全，嵌套子工程不出错 |
+| `enable_testing()` / `add_test(NAME ... COMMAND ...)` | CMake / CTest | 启用测试并注册可执行测试项；`ctest -N` 只列清单不运行 | 修改源码后必须先 `cmake --build` 再跑 `ctest` |
+| `g++ -MMD -MP -c` / `make -n` / `ninja -C out -v -d explain` | GCC / Make / Ninja | `-MMD -MP` 生成 `.d` 头文件依赖文件（`-MP` 防删头报错）；`make -n` 干跑预览；`ninja -d explain` 打印触发重编原因 | Makefile 配方行**必须以真 Tab 开头**；自动变量 `$@` 目标、`$<` 首依赖、`$^` 全部去重依赖 |
+
+### 2. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `#pragma once` / `#ifndef ... #error ... #endif` | 预处理器指令 | 头文件卫哨；`#error` 在缺少 `PUBLIC` 传播宏时直接中断编译报明确提示 | 用于第一时间验证宏是否沿 `target_compile_definitions` 正确传播 |
+| `std::optional<int>` | `<optional>` (C++17+) | 表达可能为空的值；本课用来验证 `demo_app` 自动继承了 `math_core` 的 `PUBLIC cxx_std_17` | 需 C++17+ 标准支持 |
+| `std::span<const int>` | `<span>` (C++20) | 连续内存的非拥有视图（指针 + 长度），`.empty()` / `.front()` 安全访问 | 需 C++20；若出现在公共头文件，须用 `PUBLIC cxx_std_20` 传播给消费者 |
+| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 验证运行时计算结果 |
+| `assert(...)` | `<cassert>` (C++98+) | 运行期调试断言 | 定义 `NDEBUG` 会失效 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -327,6 +367,142 @@ cmake --build build
 - [ ] 我彻底掌握了 `PRIVATE` / `PUBLIC` / `INTERFACE` 的双槽机制与判断法则（看依赖是否暴露在对外头文件里）。
 - [ ] 我已养成 Out-of-Source 构建（`cmake -S . -B build`）、`--verbose` 检查参数以及导出 `compile_commands.json` 的习惯。
 
+---
+
+## 巩固自测与动手改写
+
+> [!note] 本节说明
+> 以下 6 道检查题与 1 道真实 CMake 目标传播练习围绕 `totals` 静态库（含 `PUBLIC` 宏 `TOTALS_SCALE=2`、`include/` 路径与 `cxx_std_17`）展开。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+
+### 动手前的单步预测
+
+在下方 `totals` 工程里，`include/totals.hpp` 含有 `#ifndef TOTALS_SCALE / #error ...`。如果只把 `CMakeLists.txt` 中的 `target_compile_definitions(totals PUBLIC TOTALS_SCALE=2)` 改成 `PRIVATE`，哪份源码会先遇到缺宏报错？恢复 `PUBLIC` 后新增 `report` 目标调用 `scaled_total(1, 2)`，怎样**不只看运行结果**而直接证明它收到了宏？
+
+> [!question]- 区分运行结果与编译证据
+> 库 `src/totals.cpp` 仍有宏，消费者 `main.cpp` 在包含公共头文件处先报 `#error`。`report` 算出 `6` 只验证了库的计算；还要在 `--verbose` 构建日志里找到编译 `report.cpp` 的那一行，确认里面出现了 `TOTALS_SCALE=2`（若提示 `no work to do`，需改动 `report.cpp` 或全新配置构建后观察）。
+
+### Q01 · 新学
+
+> [!question] 检查 1/6
+> 本练习库头文件目录 `include/` 为什么必须设为 `PUBLIC`？
+
+> [!tip]- 回答后核对
+> 消费者编译 `#include "totals.hpp"` 也需要该搜索路径，库自己同样需要，所以用 `PUBLIC`。实现私有目录只给库自己用 `PRIVATE`；目录存在于磁盘不代表编译器自动搜索。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q02 · 新学
+
+> [!question] 检查 2/6
+> `cmake -S . -B build` 与 `cmake --build build` 有何区别？
+
+> [!tip]- 回答后核对
+> 前者配置并生成底层构建规则，后者调用构建器编译链接。二者成功仍不等于程序业务正确，需要再运行或执行 CTest。多配置生成器还要选择 `--config`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 如果先写一个仅用 `std::vector<std::string>` 模拟属性合并的小程序输出 `app-options=3`，再构建真实 CMake 工程输出 `total=12`，二者分别证明什么？
+
+> [!tip]- 回答后核对
+> 内存模型只展示“app 自有选项 + 库公开要求”的概念且不含私有标记；真实工程才证明消费者收到了 `TOTALS_SCALE=2` 并成功链接库函数。模拟程序未运行 CMake，不能代替真实构建验证。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q04 · 新学
+
+> [!question] 检查 4/6
+> `target_compile_features(totals PUBLIC cxx_std_17)` 是否要求使用者**只能**使用 C++17？
+
+> [!tip]- 回答后核对
+> 不是，它表达**至少满足** C++17 特性要求，消费者可用更高标准（如 C++20）。若某特性只用于内部实现可选 `PRIVATE`；公共头文件需要它时应 `PUBLIC` 传播。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q05 · 复习
+
+> [!question] 检查 5/6
+> 修改公共头文件 `totals.hpp` 为何可能同时重编 `app` 和 `totals` 库？
+
+> [!tip]- 回答后核对
+> 各翻译单元包含展开了该头文件，它们的编译输入都发生了变化；构建系统生成的依赖追踪使受影响目标重编再链接。只改 `totals.cpp` 通常无需重编 `app`，但仍要重新链接。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q06 · 新学
+
+> [!question] 检查 6/6
+> 复制别人的 `build/` 目录和 `CMakeCache.txt` 能保证复现吗？
+
+> [!tip]- 回答后核对
+> 不能，缓存通常包含绝对路径、编译器路径和生成器信息。应交付源码、固定依赖、配置命令及版本，让新环境从独立 `build/` 目录重新配置；更换编译器也应新建目录。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手改写练习
+
+> [!question] 改写任务
+> 将以下最小 CMake 工程放到独立临时目录，先配置构建确认 `app` 输出 `scale=2 total=12`；再新增 `report` 可执行目标，**只链接 `totals`**，不重复填写包含路径、宏和语言标准。在 `report.cpp` 调用 `scaled_total(1, 2)` 应输出 `6`，并在 `--verbose` 日志中确认 `report.cpp` 编译命令收到 `TOTALS_SCALE=2`。
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.16)
+project(totals_propagation_lab LANGUAGES CXX)
+add_library(totals STATIC src/totals.cpp)
+target_include_directories(totals PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_features(totals PUBLIC cxx_std_17)
+target_compile_definitions(totals PUBLIC TOTALS_SCALE=2)
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE totals)
+```
+
+```cpp
+// include/totals.hpp
+#ifndef TOTALS_PROPAGATION_HPP
+#define TOTALS_PROPAGATION_HPP
+#ifndef TOTALS_SCALE
+#error "TOTALS_SCALE must propagate from the totals target"
+#endif
+int scaled_total(int a, int b);
+#endif
+```
+
+```cpp
+// src/totals.cpp
+#include "totals.hpp"
+int scaled_total(int a, int b) { return (a + b) * TOTALS_SCALE; }
+```
+
+```cpp
+// main.cpp
+#include "totals.hpp"
+#include <iostream>
+int main() {
+    const int total = scaled_total(2, 4);
+    std::cout << "scale=" << TOTALS_SCALE << " total=" << total << '\n';
+    return total == 12 ? 0 : 1;
+}
+```
+
+> [!hint]- 卡住时先看提示
+> 思路：给 `report` 只写 `add_executable(report report.cpp)` 和 `target_link_libraries(report PRIVATE totals)`，不要手写 `totals` 的 include 目录或宏定义。用 `cmake --build build --verbose` 确认编译命令自动带上了 `TOTALS_SCALE=2`。
+
+> [!tip]- 参考方法与验收
+> `report.cpp` 包含 `totals.hpp` 并打印 `scaled_total(1, 2)`。重新配置、构建（`-G Ninja` 或默认生成器均可）、运行 `report`，核对输出 `6`；在详细日志中找到 `report.cpp` 的编译行并核对包含 `-DTOTALS_SCALE=2`。禁止用全局 `include_directories` 或手写重复宏掩盖传播缺失。
+
+### 轻量自测打分表
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
 
 <!-- roadmap135:begin -->
 ## P106
