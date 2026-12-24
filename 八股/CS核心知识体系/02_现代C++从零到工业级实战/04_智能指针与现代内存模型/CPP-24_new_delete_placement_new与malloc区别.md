@@ -65,6 +65,32 @@ flowchart LR
 
 sizeof 解决空间是否足够，alignas 解决起点是否合法。原位 new 接收一块已有的存储，返回新对象的指针。销毁对象不会把局部数组交回堆管理器。这里每次都取本次构造返回的指针。若普通 new 表达式调用构造函数失败，一般会查找匹配的释放函数，不能把这条规则误套到所有自定义存储上。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 内存接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `::new (ptr) T(args...)` / `operator new` / `operator delete` / `std::bad_alloc` | `<new>`（C++98；对齐感知版 C++17） | `placement new`（`::new (static_cast<void*>(slot)) Order(7)`）不申请内存，只在已有对齐存储上构造对象并返回新对象指针；`operator new(sz)` 只申请原始字节，失败抛 `std::bad_alloc`（`std::nothrow` 版返回 `nullptr`）；C++17 新增 `std::align_val_t` 重载处理过对齐类型。 | 构造抛异常时普通 `new` 表达式自动调用匹配的 `operator delete` 回滚；**`placement new` 绝不能对局部缓冲区 `delete`**，须显式销毁。 |
+| `std::destroy_at(p)` / `std::construct_at(p, args...)` | `<memory>`（**C++17 / C++20**） | `std::destroy_at(p)`（C++17）等价于调用 `p->~T()` 结束对象寿命但不释放存储；`std::construct_at(p, args...)`（**C++20**）在 `p` 原位构造 `T` 并返回指针（支持 `constexpr`）。 | C++17 下原位构造用 `::new (static_cast<void*>(p)) T(args...)`，C++20 可直接用 `std::construct_at`；构造失败切勿无条件 `destroy_at`。 |
+| `std::unique_ptr<T, Deleter>` | `<memory>`（C++11） | 带自定义删除器的独占指针；P004 用 `std::unique_ptr<void, decltype(&std::free)>` 接管 `std::malloc` 返回值。 | 默认删除器调 `delete`，混管 `malloc` 或 `new[]` 属于 UB；`std::unique_ptr<T[]>` 才匹配 `delete[]`。 |
+| `std::byte` / `std::size_t` | `<cstddef>`（C++17 / C++98） | `std::byte`（C++17）表示原始字节数组元素；`std::size_t` 为表示字节大小与下标的无符号整数。 | 配合 `alignas(T) std::byte buf[sizeof(T)]` 同时保证容量与地址对齐满足 `T` 的要求。 |
+| `std::malloc(sz)` / `std::free(p)` | `<cstdlib>`（C++98） | C 语言原始堆分配与释放：只分配未初始化字节，**不调用非平凡构造函数/析构函数**，失败返回 `nullptr`。 | 必须与 `std::free` 成对使用；严禁 `new` 配 `free` 或 `malloc` 配 `delete`。 |
+| `std::runtime_error` / `std::exception::what()` | `<stdexcept>`（C++98） | 标准异常类，构造时携带错误描述字符串，`what()` 返回 `const char*`。 | 按 `const std::exception&` 捕获避免切片与多余复制。 |
+| `std::string` / `std::move` / `std::cout` / `assert` | `<string>` / `<utility>` / `<iostream>` / `<cassert>` | `std::move` 将实参转为右值引用触发移动构造；`std::cout` 输出轨迹；`assert` 校验前置/后置条件。 | `exp2` 中 `std::move(l)` 避免 `label` 字符串深拷贝。 |
+| `void*` / `static_cast<T*>(p)` | 语言内置 / 转换运算符（C++98） | `void*` 是无类型通用指针，可存任意对象地址但**禁止直接解引用或做指针算术**，须 `static_cast` 转回原类型。 | 仅用于兼容 C 接口或底层类型擦除；现代业务优先模板、基类指针或 `<variant>`/`<any>`（C++17）。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准（`exp2` 的 `std::construct_at` 必需；主实验 `destroy_at` + placement new 只需 `-std=c++17`）。 | 切换 `-std=c++17` 时 `std::construct_at` 会编译失败，需改用 `::new (...) T(...)`。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` | 二级优化、全面警告（高版本 GCC 开启 `-Wall` 还会激活 `-Wmismatched-new-delete` 检查）、严格报错非标准扩展。 | 编译期警告不能替代运行期消毒器，数组指针经函数转手后常躲过静态检查。 |
+| `-g -fsanitize=address` | `-g` 保留行号与符号；`-fsanitize=address` 开启 ASan 运行时插桩，接管 `new`/`new[]`/`delete`/`delete[]`/`malloc`/`free`。 | `exp3` 可精准报出 `alloc-dealloc-mismatch (operator new [] vs operator delete)` 并定位源码行号。 |
+| `-o <file>` / `mkdir -p` / `&&` / `cd` / `./` | 指定输出文件名、递归建目录、条件执行切换目录、从当前目录运行可执行文件。 | PowerShell 5.1 用 `.\demo.exe`，不要直接敲 `demo.exe`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -108,6 +134,21 @@ delete 把对象销毁和释放责任组合在一起，而本课提供的地址�
 | new T[n] | delete[] | 使用原始数组指针，不与单对象形式混用 |
 | malloc | free | 不替你运行非平凡构造和析构 |
 | 在已有数组中原位构造 | 按需 destroy_at | 底层数组另按自身规则结束 |
+
+### 补充：`std::nothrow` 非抛异常分配、释放后置空与 `void*` 边界
+
+- **非抛异常 `new (std::nothrow)`**：在禁止异常或内存极度受限的路径下，可写：
+
+  ```cpp
+  int* safe = new (std::nothrow) int{999}; // 失败返回 nullptr，不抛 std::bad_alloc
+  if (safe != nullptr) {
+      delete safe;
+      safe = nullptr;                      // 防当前指针变量变成悬空指针
+  }
+  ```
+
+- **释放后置空 `p = nullptr;` 的作用与边界**：能避免对同一指针变量误用或二次释放（`delete nullptr;` 标准保证安全无操作）；但它**不能**替你清空其他指向同一地址的别名指针，现代代码优先交由 `std::unique_ptr` / 容器自动托管。
+- **`void*` 通用指针边界**：`void*` 不携带目标类型信息，**不能直接解引用（`*generic` 编译报错）也不能做指针算术**，读取前必须用 `static_cast<int*>(generic)` 转回**原始真实类型**；它绕过类型检查，仅在与 C 接口交互或底层擦除时使用，现代 C++ 更推荐模板、`std::variant`/`std::any`（C++17）或基类指针。
 
 ## 用同一条规则解释更多情况
 

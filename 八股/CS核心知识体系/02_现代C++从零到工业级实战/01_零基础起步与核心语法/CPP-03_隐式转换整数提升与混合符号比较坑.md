@@ -59,6 +59,34 @@ flowchart LR
 
 先看无符号运算的位宽。若有 32 个值位，模数为 4294967296，−2 对应 4294967294。改成 long long delta = now - old 仍是先按无符号做减法，再转给目标。static_cast 写在操作数处才会影响运算。这里用小输入，转换前已能证明两边都装得下。cmp_less 的两个参数写在括号里，用逗号隔开。把旧值改成 103 后，输出与末行原来的验收条件应同时更新。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::cmp_less(a, b)` | `<utility>`（C++20） | 按数学大小精确比较任意两标准整数（支持有符号与无符号混比），返回 `bool` | 同族：`cmp_equal`、`cmp_not_equal`、`cmp_greater`、`cmp_less_equal`、`cmp_greater_equal`；**不支持 `char`/`bool`** |
+| `std::in_range<R>(t)` | `<utility>`（C++20） | 判断整数值 `t` 能否无损装入目标整数类型 `R`，返回 `bool` | 窄化转换（如 `int`→`uint8_t`）前的安全闸门；同样排除 `char`/`bool` |
+| `std::ssize(c)` | `<iterator>`（C++20，也被 `<vector>` 等间接引入） | 返回容器或数组的元素个数，类型为**有符号 `std::ptrdiff_t`** | 专治 `size()` 无符号下溢；倒序循环 `for (auto i = std::ssize(v) - 1; i >= 0; --i)` 对空容器安全跳过 |
+| `std::size_t` | `<cstddef>`（C++98） | 无符号大小/下标类型，能表示本平台最大对象字节数 | 与 `int` 混比易把负数变成巨大正数；`std::ptrdiff_t` 是对应有符号差值类型 |
+| `std::uint8_t` | `<cstdint>`（C++11） | 8 位无符号整数别名 | 算术运算前若 `int` 能容纳其全部值，会先**整数提升为 `int`**（`200+100=300` 不立即回绕） |
+| `std::is_same_v<T, U>` | `<type_traits>`（C++17） | 编译期类型相等判定（配合 `decltype` 和 `static_assert`） | 可在编译阶段铁证 `a + b` 确实提升为了 `int` |
+| `std::cout` / `std::boolalpha` | `<iostream>`（C++98） | `std::boolalpha` 让布尔值输出为 `true`/`false` 而非 `1`/`0` | **粘性操纵器**，如需切回数字 `1`/`0` 可用 `std::noboolalpha` |
+| `std::vector<int>` | `<vector>`（C++98） | 动态连续数组；`nums[idx]` 下标访问不做越界检查 | 索引前若用有符号 `i` 遍历，需 `static_cast<std::size_t>(i)` 消除 `-Wsign-conversion` 警告 |
+| `assert(cond)` | `<cassert>`（C++98，宏） | 未定义 `NDEBUG` 时验证条件为真 | 负数取模 `-7 % 3 == -1`（向零截断，余数与被除数同号）；环形索引需 `(r < 0 ? r + b : r)` |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20（`std::cmp_less`、`std::in_range`、`std::ssize` 均要求 C++20） | C++17 下无法使用这三个函数 |
+| `-Wall -Wextra -Wpedantic` | 开启常用、额外及严格 ISO 标准告警 | `-Wall` **不完全包含**符号隐式转换告警 |
+| `-Wsign-conversion` | 专门告警有符号↔无符号隐式转换（`-Wsign-compare` 则抓混符号比较） | 工程上建议与 `-Wconversion` 搭配使用，早期拦截回绕漏洞 |
+| `-pedantic-errors` | 将违反 ISO 标准的扩展诊断升级为编译错误 | 课堂校验示例常用，比 `-Wpedantic` 更严 |
+| `-o <文件名>` / `mkdir -p` / `cd` / `&&` / `./` | 指定输出名 / 递归建目录 / 切目录 / 前成功再执行后 / 执行当前目录程序 | `$` 变量或 `~` 家目录语法按 Bash/MSYS2 书写 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

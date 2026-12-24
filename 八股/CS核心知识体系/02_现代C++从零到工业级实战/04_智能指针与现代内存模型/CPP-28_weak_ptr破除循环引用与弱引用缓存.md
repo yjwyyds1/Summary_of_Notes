@@ -64,6 +64,29 @@ flowchart LR
 
 画图时把强边画实线，只沿实线寻找环。弱边只在 lock 成功后临时形成强持有。把结果存在局部变量再访问，可以覆盖从检查到使用的整段时间。若在判断条件里只检查 expired，然后再单独调用 lock，中间目标仍可能消失。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 智能指针与容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::weak_ptr<T>` / `.lock()` / `.expired()` / `.reset()` | `<memory>`（C++11） | 不延长对象寿命的弱观察指针：`lock()` 原子检测目标是否存活并返回临时 `std::shared_ptr<T>`（过期返回空）；`expired()` 仅返回瞬时布尔状态；`reset()` 清空弱观察。 | **绝不先 `expired()` 再凭旧状态访问**；务必写 `if (auto sp = wp.lock())` 将判空与延寿绑定为一步，且同一操作内只 `lock()` 一次。 |
+| `std::shared_ptr<T>` / `.use_count()` / `.reset()` | `<memory>`（C++11） | 强所有权智能指针；`use_count()` 观察当前强引用计数；`reset()` 放弃自身强持有。 | 父子互持 `shared_ptr` 会导致强计数卡在 1 永不归零；将反向边改为 `weak_ptr` 即可破环。 |
+| `std::owner_less<>` | `<memory>`（C++11 / 透明版 C++14） | 学习记录中提及：用于在有序容器（`std::map`/`std::set`）中按**控制块身份**排序 `weak_ptr` 或 `shared_ptr`。 | `weak_ptr` 默认没有 `operator<`，直接放进有序容器会编译失败，须配合 `std::owner_less<>`。 |
+| `std::unordered_map<K, V>` / `table_[key]` | `<unordered_map>`（C++11） | 哈希表缓存容器；`table_[path]` 在键缺失时会**自动插入默认值**（此处为空 `weak_ptr`）并返回引用。 | 目标销毁后，**过期槽位不会自动从 `unordered_map` 移除**，生产缓存需定期清理过期键或配合自定义删除器回收。 |
+| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；CTAD C++17） | 保护缓存查表、创建与写回的临界区互斥锁与 RAII 锁守卫。 | 仅靠 `weak_ptr::lock()` 无法防止多线程未命中时重复创建两个实例；`std::lock_guard lk(mtx_);` 需 C++17+。 |
+| `std::string` / `std::boolalpha` / `std::cout` / `assert` | `<string>` / `<iostream>` / `<cassert>` | 字符串键与名称、`true`/`false` 布尔打印、日志输出与运行期断言。 | `std::move(n)` 转移字符串减少拷贝。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准；本课主实验与 `exp1`/`exp2`/`exp3` 在 `-std=c++17` 下也可编译。 | 若改用 `std::unordered_map::contains`（C++20）等新接口则须 `-std=c++20`。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格标准报错、指定输出可执行文件名。 | `exp3_cache.cpp` 包含 `<mutex>`，旧版 Linux 工具链若遇线程符号链接报错需追加 `-pthread`。 |
+| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归创建目录、进入实验目录、从当前目录执行程序。 | 注意 `~` 在 Bash 中展开为当前用户主目录。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

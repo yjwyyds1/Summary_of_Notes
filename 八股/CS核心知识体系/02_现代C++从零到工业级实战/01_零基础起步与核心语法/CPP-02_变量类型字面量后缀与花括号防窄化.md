@@ -59,6 +59,32 @@ flowchart LR
 
 一行声明要分开读。int 是类型，cents 是名字，{105} 是初始值。const int old{cents} 从右边读出一个数，保留自己的副本。auto 会从初始表达式推导类型，之后类型固定。等号是赋值，双等号才问两边是否相等。末行的“条件 ? 甲 : 乙”在条件成立时选甲，否则选乙。所以本例差价为 1 时交还 0。历史打卡里“7 位上限”是记忆简写，常见 binary32 的 digits10 为 6，max_digits10 为 9，分别对应十进制和二进制两种往返方向。浮点判等要先确认业务误差模型。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流对象，`<<` 按类型格式化并输出 | 直接输出 `std::uint8_t`（常为 `unsigned char` 别名）会打印 **ASCII 字符**而非数字，须 `static_cast<unsigned>(x)` |
+| `std::int32_t` / `std::int64_t` / `std::uint8_t` | `<cstdint>`（C++11） | 精确 32/64 位有符号整数、8 位无符号整数别名（跨平台避免 `long` 在 LLP64 为 4B、LP64 为 8B） | 同族还有 `std::uint32_t`、`std::uint64_t`、`std::int8_t`；整数字面量可加 `u`/`LL`/`f` 后缀和 `'` 千分位分隔（C++14） |
+| `std::numeric_limits<T>::max()` | `<limits>`（C++98） | 查询类型 `T` 可表示的最大值（编译期 `constexpr` 静态成员函数） | 同族：`min()`（整数最小值 / 浮点最小正正规数）、`lowest()`（浮点负最大值）、`digits10`、`max_digits10` |
+| `std::setprecision(n)` | `<iomanip>`（C++98） | 流操纵器：设置浮点输出有效数字位数（配合 `std::fixed` 则为小数位数） | 具有**粘性**，设置后影响后续所有流输出直到再次修改 |
+| `std::vector<int>` | `<vector>`（C++98） | 动态连续数组；`v.size()` 返回当前元素个数（`size_t` 无符号） | **括号陷阱**：`vector<int> v(10, 1)` 建 **10 个 1**；`vector<int> v{10, 1}` 优先匹配 `initializer_list`，仅建 **2 个元素** `{10, 1}` |
+| `std::is_same_v<T, U>` + `decltype(expr)` | `<type_traits>`（C++17） | `decltype(x)` 取表达式类型；`is_same_v<A, B>` 编译期判断两类型是否完全相同，返回 `bool` | C++11/14 需写 `std::is_same<A, B>::value`；常配合 `static_assert(...)` 在编译期验类型 |
+| `assert(cond)` | `<cassert>`（C++98，宏） | 运行期检查 `cond` 为真，失败终止进程 | 仅在未定义 `NDEBUG` 时生效，不能替代运行期业务边界检查 |
+| `static_cast<T>(expr)` / `sizeof(T)` | 语言关键字 / 运算符（C++98） | 编译期显式类型转换（如 `double`→`int` 截断、`uint8_t`→`unsigned` 打印数字）；`sizeof` 返回类型/对象字节数 | `int{3.99}` 花括号初始化拦截窄化；`=` 或 `static_cast` 会放行截断；`010` 带前导零是**八进制 8** |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp02 && cd ~/cs-lab/cpp02` | 递归建目录（存在不报错），建成功后切换进入 | `~` 为当前用户家目录；`&&` 仅在前命令成功（退出码 0）时执行后命令 |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20 标准、常用与额外告警、ISO 标准扩展检查 | `-pedantic-errors` 会把部分非标准扩展告警升级为编译错误 |
+| `-o <可执行文件>` | 指定编译输出的可执行程序文件名 | Windows MinGW 通常带 `.exe` 后缀；Linux/macOS 可无后缀 |
+| `./exp1_init` | 运行当前目录下的可执行文件 | 改完源码只保存不重编，再运行仍是旧产物 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

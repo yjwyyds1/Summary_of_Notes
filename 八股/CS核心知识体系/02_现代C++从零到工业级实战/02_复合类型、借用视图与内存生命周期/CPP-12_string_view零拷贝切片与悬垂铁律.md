@@ -62,6 +62,28 @@ flowchart LR
 
 std::string 的 substr 通常得到拥有字符的新字符串，string_view 的 substr 得到另一个视图。最容易写错的是函数返回 string_view，却直接 return 原字符串.substr(...)，此时临时字符串会销毁。先把参数作为视图再切片才能借原字符。调用方若还要反复用 getline 覆盖同一个缓冲区，跨行保存的字段要及时转成自己的字符串。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::string_view` 常用全家桶 | `<string_view>`（C++17） | 非拥有只读字符视图（常见 16B：指针 + 长度，宜**按值传参**）；`.find(ch, pos)` 找不到返回 `npos`、`.substr(pos, count)` 返回 **O(1) 子视图**（不拷贝）、`.remove_prefix(n)` 前移起点、`.remove_suffix(n)` 缩短长度、`.data()`/`.size()`/`.empty()`；**`starts_with`/`ends_with`（C++20）** | **核心大坑**：① `sv.data()` **不保证以 `'\0'` 结尾**，禁直接传 `printf("%s", sv.data())` 或 C API；② 先判 `pos == npos` 再做 `pos + 1`（防无符号回绕）；③ 绝不要 `return local_str.substr(...)` 作为 `string_view` |
+| `std::string` 对照成员 | `<string>`（C++98） | 拥有型字符串；`std::string owned(view)` 显式拷贝为独立零结尾字符串；`.append(n, ch)` 追加字符（可能触发堆扩容） | **`std::string::substr` 返回新 `std::string` 临时对象**，直接赋给 `string_view` 语句结束即悬垂；长寿命存储请转 `std::string` |
+| `std::from_chars(first, last, val)` / `std::errc` | `<charconv>`（C++17） | 零堆分配、不受 locale 影响的区间数字解析；返回 `{ptr, ec}` 结构体（`ec == std::errc{}` 表无错） | 须同时校验 `ec == std::errc{}` **且** `ptr == last` 才能证明整段切片都是合法整数；同族 `std::to_chars` |
+| `std::printf("%.*s", len, ptr)` | `<cstdio>`（C++98） | C 格式化打印；`%.*s` 用前一个 `int` 实参精确限制最大打印字节数，不依赖 `'\0'` | 传 `static_cast<int>(sv.size()), sv.data()` 安全打印无零结尾切片 |
+| `std::ptrdiff_t` / `std::cout` / `assert` | `<cstddef>` / `<iostream>` / `<cassert>` | 有符号指针差值类型（实验 1 算字节偏移） / 标准输出 / 运行期断言 | 仅允许在**同一数组/缓冲区**内对指针做减法 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`starts_with` 必需；`<string_view>` 与 `<charconv>` 最低需 C++17）及严格告警 | GCC 13+ / Clang 11+ / MSVC 19.20+ 均支持 `<charconv>` |
+| `-g -O1 -fsanitize=address,undefined` | 调试行号 + 轻量优化（官方推荐配 ASan）+ 地址/未定义行为消毒器 | 实验 3 用来抓捕 `text.append()` 扩容后仍读 `sv[0]` 的 `heap-use-after-free` |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切目录 / 指定输出名 / 运行当前目录程序 | 实验 3 预期非零异常退出并输出 ASan 报错栈 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

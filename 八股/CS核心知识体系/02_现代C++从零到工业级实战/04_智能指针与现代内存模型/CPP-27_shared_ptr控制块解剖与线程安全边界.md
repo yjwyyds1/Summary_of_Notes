@@ -68,6 +68,31 @@ flowchart LR
 
 owner_before 的双向比较都为假可以判断这里共享所有权。两份句柄的 get 类型不同，其中一份只暴露价格字段。弱观察者不增加强拥有者数量，它用来检查记录是否仍存在。若别名指向可重新分配的子容器元素，保住外层对象也未必能保住那个元素。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 智能指针与并发接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::shared_ptr<T>` / `std::make_shared<T>(args...)` | `<memory>`（C++11） | 共享强所有权智能指针（常见为双指针布局：对象指针 + 控制块指针，64 位下常为 16B）；`make_shared` 常将控制块与对象合并为一次堆分配。 | `make_shared` 合并分配后，只要仍有 `weak_ptr` 存活，整块底层存储会延迟回收（尽管对象析构仍及时执行）；**多线程共享同一个 `shared_ptr` 变量须加锁或用 C++20 `std::atomic<std::shared_ptr<T>>`**。 |
+| `std::shared_ptr<U>(owner, ptr)`（别名构造） | `<memory>`（C++11） | 暴露的访问地址是 `ptr`（如 `&record->price`），但共用 `owner` 的控制块与强计数，保证整个宿主对象 `record` 存活。 | 严禁把同一个裸指针分别交给两个独立 `shared_ptr`（会建两个控制块并双重释放）。 |
+| `.owner_before(other)` / `.use_count()` / `.reset()` / `.get()` | `<memory>`（C++11） | 双向 `!a.owner_before(b) && !b.owner_before(a)` 判定两者是否共享同一控制块；`use_count()` 返回瞬间强引用数观察值；`reset()` 仅撤销自己这一份持有。 | **`get()` 相等不能证明同组控制块**；`use_count()` 不能充当锁或排他写入判据（并发下随时过时）。 |
+| `std::enable_shared_from_this<T>` / `shared_from_this()` / `std::bad_weak_ptr` | `<memory>`（C++11；`weak_from_this()` C++17） | 允许已被 `shared_ptr` 托管的对象安全取得共享自身的句柄（而非错误地写 `shared_ptr(this)`）。 | **必须公开且无歧义继承**；对栈对象或在构造函数内调用会抛 `std::bad_weak_ptr`（C++17 前某些情况为 UB）。 |
+| `std::weak_ptr<T>` / `.expired()` / `.lock()` | `<memory>`（C++11） | 弱观察探针，不增加强引用计数；`expired()` 仅查询是否已归零；`lock()` 原子提升为 `shared_ptr`。 | 访问目标必须保存 `lock()` 返回值并判空。 |
+| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；CTAD C++17） | 互斥量与 RAII 加锁守卫；`std::lock_guard lk(mtx);` 省写模板实参依赖 **C++17** 类模板参数推导（CTAD），C++11/14 需写 `std::lock_guard<std::mutex>`。 | COW 配置热更新中只在拷贝/交换 `shared_ptr` 的极短临界区持锁，重初始化放锁外。 |
+| `std::thread` / `.join()` / `std::string` / `std::cout` / `assert` | `<thread>` / `<string>` / `<iostream>` / `<cassert>` | 并发读线程及等待结束；`std::string::push_back` 追加字符；标准输出打印析构轨迹；`assert` 核对单线程断言。 | `std::shared_ptr` 不保护 `*sp` 业务字段的并发修改，只读快照可用 `shared_ptr<const Config>` 杜绝误改。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 编译；本课主实验与实验 1–3 在 `-std=c++17` 下同样可用（实验 3 的 CTAD `std::lock_guard lk(...)` 需 C++17+）。 | 若使用 `std::atomic<std::shared_ptr<T>>` 则必须 **C++20**（且检查 libstdc++/libc++ 版本支持）。 |
+| `-pthread` | 实验 3 多线程必须开启的 POSIX 线程编译与链接开关。 | 缺少 `-pthread` 在 Linux/WSL 下可能链接失败或运行时报错。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、开启全面警告、严格标准检查、指定输出文件名。 | `demo.cpp` 断言实验勿加 `-DNDEBUG`。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、成功后进入目录、从当前目录执行程序。 | 注意观察线程调度下 `exp3` 的 `Reader` 可能读到 `v1` 或 `v2`，但都不会发生悬垂。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

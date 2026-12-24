@@ -65,6 +65,30 @@ flowchart LR
 
 100ms 是带类型的字面量，命名空间引入只在函数内部生效。实验用人为构造的时间点精确验证边界，测真实任务时再把起止点换成两次 now()。文件名测试只比较最后一段，既没有创建 data 目录，也没有证明 today.txt 可读。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 时间与文件系统接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::chrono::steady_clock` / `system_clock` / `.now()` / `.time_since_epoch()` | `<chrono>`（C++11） | **`steady_clock`**：单调递增，专用于**耗时与超时截止点**；**`system_clock`**：墙上挂钟（受 NTP 校时影响可能跳变），专用于**现实日期与 Unix 纪元时间戳**。 | 禁止不同时钟的 `time_point` 相减（编译期拦截）；慎用 `high_resolution_clock`（常只是前两者别名，不保证单调）。 |
+| `std::chrono::duration<Rep, Period>` / `duration_cast<To>(d)` / `.count()` / `chrono_literals` (`1s`/`250ms`/`100ms`/`10ms`) | `<chrono>`（C++11；字面量 C++14） | `duration` 为带编译期比例单位的持续量（如 `sizeof(1s + 250ms) == 8B`）；`duration_cast` 整数转换**向零截断**（细转粗必须显式调用）；浮点 `duration<double>` 可无截断隐式转换。 | 负值分窗需向负无穷取整时用 **`std::chrono::floor`**（C++17）；使用字面量前需 `using namespace std::chrono_literals;`。 |
+| `std::chrono::year_month_day` / `std::chrono::year` / `.ok()` | `<chrono>`（**C++20**） | C++20 原生日历类型，支持 `year{2026} / 11 / 22` 编译期构造与闰年合法性校验（`2026-02-29` 的 `.ok()` 为 `false`）。 | **C++17 无日历/时区库**，不能编译 `year_month_day`；需退回传统 `<ctime>` 或第三方 `date` 库。 |
+| `std::filesystem::path`：`operator/` / `operator/=` / `.filename()` / `.string()` / `.generic_string()` / `.lexically_normal()` | `<filesystem>`（**C++17**） | 跨平台路径对象（构造与拼接**不访问磁盘**）；`generic_string()` 统一用 `/` 分隔符输出；`lexically_normal()` 仅词法化简（遇到符号链接可能偏离真实目标）。 | **核心避坑**：`operator/` 右侧是**绝对路径**（如 `fs::path("/var/log") / "/etc/passwd"`）会**直接丢弃左侧**！ |
+| `temp_directory_path(ec)` / `create_directory(p, ec)` / `file_size(p, ec)` / `remove(p, ec)` | `<filesystem>`（**C++17**） | 传 `std::error_code& ec` 走无异常错误路径：`file_size` 失败返回 `static_cast<uintmax_t>(-1)`（`18446744073709551615`）并置位 `ec`，必须先查 `ec` 再用返回值。 | 先查 `exists` 再打开存在 TOCTOU 竞态，应直接打开文件并检查流状态。 |
+| `std::error_code`：`.message()` / `.value()` / `.clear()` / `bool(ec)` | `<system_error>`（C++11） | 保存操作系统/库错误码而不抛出异常；复用前注意 `ec.clear()`。 | GCC 9+ 默认内置 `<filesystem>`，无需再手动链接 `-lstdc++fs`。 |
+| `std::ofstream` / `std::this_thread::sleep_for` / `std::cout` / `std::cerr` / `assert` | `<fstream>` / `<thread>` / `<iostream>` / `<cassert>` | 文件输出流（直接接收 `fs::path`）、线程休眠、标准输出/错误流与运行期断言。 | Windows 文本模式 `\n` 会转为 `\r\n`（2B），故同一份 `"status=ok\n"` 在 Windows 常见为 11B、Linux 为 10B。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准（实验 2 `year_month_day` **必需**）。 | `<filesystem>` 与主实验/`exp1`/`exp3` 在 **C++17**（`-std=c++17`）下即可编译；GCC 8 需追加 `-lstdc++fs`。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格报错非标准扩展、指定输出文件名。 | `exp1` 若删掉 `duration_cast` 直接转整数微秒会被编译器拦截精度丢失。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、成功后切目录、从当前目录运行程序。 | 相对路径依赖进程当前工作目录，排障时务必记录 `current_path`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

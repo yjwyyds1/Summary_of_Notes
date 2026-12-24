@@ -64,6 +64,31 @@ flowchart LR
 
 地址和释放责任分开记录。get 返回的地址没有额外的释放权，移动后这个地址仍能指向同一份对象。reset 后不再访问它。release 则交出指针且不调用删除器，接收方必须明确承担释放职责。使用 Pimpl 时还要把需要完整实现类型的销毁操作放到实现文件。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 智能指针接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::unique_ptr<T, D>` / `std::default_delete<T>` | `<memory>`（C++11） | 独占拥有动态对象；`D` 默认为 `std::default_delete<T>`（析构时执行 `delete`）。无状态仿函数删除器可借助 EBO / `[[no_unique_address]]`（C++20）保持 8B；函数指针删除器（`decltype(&fn)`）通常膨胀为 16B。 | 不可复制、仅可移动（移后源必空）；Pimpl 下必须在 `Impl` 完整可见的 `.cpp` 中定义 `~Widget() = default;`，否则 `default_delete` 报 `sizeof incomplete type`。 |
+| `std::make_unique<T>(args...)` | `<memory>`（**C++14**） | 在堆上分配并构造 `T`，返回 `std::unique_ptr<T>`，避免裸 `new` 与异常安全空档。 | C++11 无此接口（P091 特意用 `std::unique_ptr<int>(new int(3))` 演示 C++11 写法）；不支持自定义删除器，需自定义删除器时仍用构造函数。 |
+| `.get()` / `.reset(ptr)` / `.release()` | `<memory>`（C++11） | `get()` 返回借用裸指针，不放弃所有权；`reset(ptr)` 销毁旧目标并改管 `ptr`（无参置空）；`release()` **放弃管理并返回裸指针，不调用删除器**。 | 严禁 `p.reset(p.get())`（自重置导致悬垂）；`release()` 返回值必须立刻交给新拥有者或手动释放，否则泄漏。 |
+| `std::shared_ptr<T>` / `std::make_shared<T>` / `std::weak_ptr<T>` | `<memory>`（C++11） | 共享强所有权与弱观察指针；支持 `.lock()`（原子检查并提升为 `shared_ptr`）、`.expired()`、`.use_count()`。 | `unique_ptr` 可隐式移动转换为 `shared_ptr`；切忌先查 `expired()` 再解引用，必须保存 `lock()` 结果并判空。 |
+| `std::move(x)` | `<utility>`（C++11） | 将表达式转为右值引用，触发移动构造/赋值以转移 `unique_ptr` 所有权。 | `std::move` 本身不搬动目标对象内存，只做类型转换。 |
+| `std::string` / `std::cout` / `assert` | `<string>` / `<iostream>` / `<cassert>` | `std::string` 保存隐藏在 `Impl` 中的成员（对外头文件无需 `#include <string>`）；`std::cout` 输出；`assert` 校验状态。 | `widget.hpp` 仅用 `const char*` 即可隔离重型依赖，缩短下游重编译时间。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准；本课代码在 `-std=c++17` 下同样可用。 | P091 练习 `-std=c++11` 会验证 `make_unique` 需要 C++14+（而 `unique_ptr` 本身 C++11 已有）。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` | 二级优化、全面警告、将非标准扩展升级为编译错误。 | 若验证 EBO 零开销，推荐在 `-O2` 下对比 `sizeof`。 |
+| `-c` | 仅编译当前 `.cpp` 为目标文件 `.o`，**不执行链接**。 | 实验 2 分步执行 `-c client.cpp -o client.o` 与 `-c widget.cpp -o widget.o`，再用 `g++ client.o widget.o -o pimpl_demo` 链接，完整演练编译防火墙。 |
+| `-o <file>` | 指定输出文件名（`.o` 或可执行文件）。 | 链接步骤不加 `-c`，`g++` 自动调用链接器 `ld`。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、条件切换目录、运行当前目录可执行文件。 | `Pimpl` 中若在头文件写 `~Widget() = default;`，编译 `client.cpp` 会立刻报 `incomplete type 'Widget::Impl'`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -106,6 +131,24 @@ C 接口可能要求用 fclose 或特定的销毁函数收尾。删除器就是�
 | move 构造另一个 unique_ptr | 成功转移后为空 | 由新拥有者管理 |
 | release | 变空但不调用删除器 | 接收裸指针并安排匹配释放 |
 | reset | 替换或清空并处理旧资源 | 避免把自身仍在管理的裸指针传回 |
+
+### 补充热身：三大智能指针速查与 `weak_ptr::lock()` 预测
+
+| 对比维度 | `std::unique_ptr` | `std::shared_ptr` | `std::weak_ptr` |
+| --- | --- | --- | --- |
+| 所有权语义 | 唯一独占 | 多方共享强所有权 | 不拥有目标的弱观察 |
+| 复制 / 移动 | 禁复制，可移动（移后源必空） | 可复制与移动 | 可复制与移动 |
+| 能否直接 `*` 解引用 | 可以（非空时） | 可以（非空时） | 不能，必须先 `lock()` 判空 |
+| 传参建议 | 按值接 `unique_ptr` 表示接管 | 按值接 `shared_ptr` 表示参与保留 | 仅临时读取传 `const T&` 即可 |
+
+**预测**　有 `shared_ptr<string> shared` 和 `weak_ptr<string> watch{shared}`。在内层块里又创建了 `auto second = shared; auto locked = watch.lock();`。假如把 `shared.reset()` 提前到内层块末尾（`second`、`locked` 仍在），目标会立刻销毁吗？出内层块后再 `watch.lock()` 呢？
+
+> [!tip]- 逐个划掉强持有者
+> 在内层块里 `shared.reset()` 后仍有 `second` 和 `locked` 两个强所有者，目标不会销毁。离开内层块后强计数归零，字符串销毁；此后 `watch.lock()` 返回空 `shared_ptr`，不可解引用。
+
+> [!warning] 两个常见误区
+> - **不要先 `expired()` 再凭旧状态访问**：必须把 `watch.lock()` 返回值存进局部 `shared_ptr`，判空后再读，把“判空”和“延寿”合为一步。
+> - **`unique_ptr::reset()` vs `shared_ptr::reset()`**：前者放弃时直接销毁目标；后者只撤去自己这一份持有，最后一份消失才销毁。`shared_ptr` 也不自动解决并发读写同步和循环引用。
 
 ## 用同一条规则解释更多情况
 
@@ -624,6 +667,130 @@ g++ -std=c++20 -c client.cpp -o client.o
 - **预期输出与关键字段解读**：编译器立刻报错 `invalid application of 'sizeof' to incomplete type 'Widget::Impl'`，报错栈会清晰指到 `std::default_delete<Widget::Impl>::operator()`。验证完毕记得改回 `~Widget();`。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方三大智能指针所有权对照程序（`C++17 教学对照示例`），最低通关要求：能在每次 `reset()` 后列出剩余强持有者，并用保存下来的 `lock()` 结果安全读取目标。
+
+```cpp
+#include <cassert>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
+
+int main() {
+    auto draft = std::make_unique<std::string>("draft");
+    auto archived = std::move(draft); // 转移所有权，源保证变空
+    assert(!draft && archived);
+    std::string* borrowed{archived.get()}; // 只借用，不产生第二个管理者
+    assert(*borrowed == "draft");
+    archived.reset(); // 提前销毁目标；之后不再使用 borrowed
+    assert(!archived);
+
+    auto shared = std::make_shared<std::string>("report");
+    std::weak_ptr<std::string> watch{shared}; // 弱观察不增加强计数
+    {
+        auto second = shared;
+        auto locked = watch.lock();
+        assert(locked && *locked == "report");
+        assert(shared.use_count() == 3); // 仅演示本单线程位置
+        assert(second.get() == shared.get());
+    } // second 和 locked 离开，只剩 shared
+    shared.reset();
+    assert(watch.expired());
+    auto missing = watch.lock();
+    assert(!missing);
+    std::cout << "unique_empty=" << !draft
+              << " weak_expired=" << watch.expired() << '\n';
+    return 0;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> 所有权与借用的差别是什么？`get()` 获得的是什么？
+
+> [!tip]- 回答后核对
+> 所有权承担保留与最后清理的责任；借用只在目标有效期间访问。`get` 返回原始指针，不转移责任也不延寿；原所有者 `reset` 后该指针不能继续用来访问，也不能再据此建立独立管理者。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> 独占指针移动后与普通 `vector` 移动后的源状态能否使用同一条“必空”规则？
+
+> [!tip]- 回答后核对
+> 不能。`unique_ptr` 的本次移动明确把源置空，所以 `!draft` 合法且结果可预期；一般标准库对象移后只保证有效而未指定，不能把“移后必空”当通则。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> 复制 `shared_ptr` 会复制目标字符串吗？什么时候目标销毁？
+
+> [!tip]- 回答后核对
+> 复制的是共同管理资格，不是字符串内容；最后一名强所有者放弃时销毁目标。本例 `second` 与 `locked` 离开后 `shared` 还在，只有 `shared.reset` 后才销毁 `"report"`；弱观察不阻止它。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 为什么应保存 `watch.lock()` 的结果后再访问，而不靠 `expired()` 的旧结果？
+
+> [!tip]- 回答后核对
+> `lock` 成功返回强所有者，结果存活期间保留目标；失败返回空，检查后不访问。`expired` 只是一次状态观察，不能替未来访问保留目标，目标可能在检查后失去其他强所有者。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> 智能指针的管理者和动态目标是否有相同寿命？
+
+> [!tip]- 回答后核对
+> 不必相同。管理者是普通对象，可能在局部块结束时析构；独占责任可转交给其他管理者，共享目标也可由其他强所有者继续保留。必须分别跟踪管理者、目标和借用，不能只看指针变量作用域。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> `shared_ptr` 能自动解决循环引用和目标并发修改吗？
+
+> [!tip]- 回答后核对
+> 不能。彼此强持有可能让强计数无法归零，可按语义把观察方向改 `weak_ptr`；共享目标的并发修改还需同步。`use_count` 只展示顺序计数，不是锁，也不是线程安全的业务判断依据。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序的 `shared.reset();` 前，额外用 `auto keeper = watch.lock();` 保存强所有者。验收：`reset` 后 `watch` 尚未过期且 `keeper` 能读到 `"report"`；`keeper.reset()` 后 `watch` 过期，后续 `lock` 返回空。
+
+> [!hint]- 卡住时先看提示
+> 思路：在 `shared.reset()` 之前用 `watch.lock()` 拿一份 `shared_ptr`（`keeper`）。对比 `shared.reset()` 后与 `keeper.reset()` 后 `watch.expired()` 的变化，体会“弱引用不延长寿命”。
+
+> [!tip]- 参考方法与验收
+> 在内层结束后建立 `keeper` 并先确认非空；`shared.reset()` 后 `assert(!watch.expired())` 和 `*keeper == "report"`。再 `keeper.reset()`，检查 `expired` 与新的 `lock` 结果。`keeper` 必须保存为变量，临时 `lock` 的返回值若马上销毁，不能延寿到下一条语句。不要把过期后的旧 `borrowed` 或空 `lock` 结果解引用。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

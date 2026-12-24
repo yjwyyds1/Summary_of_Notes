@@ -61,6 +61,29 @@ flowchart LR
 
 s.subspan(1,2) 的第二个参数是数量。长度为 3，从 1 开始还剩 2，刚好可取。检查动态输入时先判 offset 不大于 size，再判 count 不大于 size−offset。直接写 offset+count 可能先回绕。const `span<int>` 限制视图本身，仍能改元素。`span<const int>` 才限制通过这条路径写入元素。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 视图接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::span<T, Extent>` | `<span>`（**C++20**） | 连续内存非拥有视图（统一接 `vector`/`array`/C 数组），宜按值传参；动态 `Extent`（默认 `dynamic_extent`）常见 16B，静态定长 `span<T, N>` 常见 **8B**（省掉长度字段） | `.subspan(offset, count)` 切子区间、`.first(n)` / `.last(n)` 取首尾、`.size()` 返回**元素数**、`.size_bytes()` 返回**总字节数**、`.data()` 首指针；**权限区分**：`span<const int>` 元素只读，`const span<int>` 仅视图自身不可重绑；**切片前提**：`offset <= size() && count <= size() - offset`（防相加回绕） |
+| `std::as_bytes(s)` | `<span>`（**C++20**） | 将 `std::span<T>` 零拷贝转换为只读 `std::span<const std::byte>` | 同族：`std::as_writable_bytes`（仅当 `T` 非 `const`）；小端序/对齐因平台而异，不可直接当跨机协议 |
+| `std::byte` / `std::to_integer<unsigned>(b)` | `<cstddef>`（C++17） | 类型安全的原始字节类型（禁做算术运算）；`to_integer<T>` 显式转为整数再打印 | 不可直接 `std::cout << byte_view[0]`，必须经 `std::to_integer` 转换 |
+| `std::array<T, N>` / `std::vector<T>` | `<array>`(C++11) / `<vector>`(C++98) | 两种常用连续拥有型容器；可隐式转换为匹配的 `std::span` | `std::list`（非连续）与 `std::vector<bool>`（位压缩代理）**不能**构造 `std::span` |
+| `std::hex` / `std::dec` | `<iostream>`（C++98） | 流进制操纵器：切换十六进制 / 切回十进制 | **粘性操纵器**！打印完 `std::hex` 务必补 `std::dec` 恢复，避免污染后续数字输出 |
+| `std::uint8_t` / `assert` | `<cstdint>`(C++11) / `<cassert>`(C++98) | 8 位无符号整数（打印数字须转 `unsigned`） / 运行期断言 | 严禁返回指向局部数组/局部 `vector` 的 `std::span` |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 必须开启 C++20 才提供 `<span>` 头文件与 `std::span` | 需 GCC 10+ / Clang 10+ / MSVC 19.26+ |
+| `-fsanitize=address,undefined` | 实验 1 启用 ASan + UBSan 监控越界切片与未定义行为 | C++20 `span::subspan`/`operator[]` 越界是未定义行为（不保证抛异常） |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切目录 / 指定输出名 / 运行当前目录程序 | 若取消 `bad_ip` 注释，定长 `span<const uint8_t, 4>` 会在编译期拦截长度 3 的数组 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

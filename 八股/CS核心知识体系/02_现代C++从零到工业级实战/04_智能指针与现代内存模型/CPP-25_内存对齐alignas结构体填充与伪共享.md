@@ -66,6 +66,33 @@ flowchart LR
 
 每行依次输出结构体总大小、对齐要求和两个成员的偏移。若 int 占四字节且对齐为四，A 在 flag 后留三字节，price 占四字节，kind 后再补三字节。B 把空隙集中到末尾。改变布局可能影响二进制接口。缓存行长度是硬件性质，不能仅凭 sizeof 推断两次写入是否产生伪共享。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 并发计时接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `offsetof(Type, member)` | `<cstddef>`（C++98） | 返回成员 `member` 相对 `Type` 对象起点的字节偏移量（`std::size_t` 编译期常量）。 | 标准要求用于**标准布局（standard-layout）**类型；带虚函数或复杂继承的类型不可依赖 `offsetof`。 |
+| `sizeof(T)` / `alignof(T)` / `alignas(N)` | 核心语法（`alignof`/`alignas` C++11） | `sizeof` 返回对象总字节数（含内部与尾部填充）；`alignof` 返回类型对齐要求；`alignas(N)` 将变量/类型对齐提升至 `N`（须为 2 的幂）。 | **`alignas` 只能加严、不能降低自然对齐要求**；C++17 `<new>` 亦提供 `std::hardware_destructive_interference_size` 提示伪共享间距，但跨平台 ABI 需谨慎。 |
+| `std::atomic<T>` / `.fetch_add(v, order)` / `std::memory_order_relaxed` | `<atomic>`（C++11） | 原子变量与原子自增操作，返回**修改前**的旧值；`relaxed` 仅保证该操作自身原子性，不建立跨变量同步顺序。 | 本课多线程只各写独立计数器故可用 `relaxed`；若用于发布其他共享数据须用 `release`/`acquire`（见 `CON-07`）。 |
+| `std::uint64_t` | `<cstdint>`（C++11） | 精确 64 位无符号整数类型，用于固定计数器宽度与循环上限。 | 避免使用受平台影响的 `long`（Windows LLP64 为 32 位，Linux LP64 为 64 位）。 |
+| `std::chrono::steady_clock::now()` / `duration_cast<milliseconds>(diff).count()` | `<chrono>`（C++11） | `steady_clock` 为单调不回退时钟，适合测耗时；`duration_cast` 将时间差向零截断为整数毫秒，`.count()` 取出标量数值。 | 测耗时禁用 `system_clock`（可能受 NTP 校时跳变）；`50'000'000` 数字分隔符为 C++14 语法。 |
+| `std::thread` / `.join()` | `<thread>`（C++11） | 启动新线程执行可调用对象；`join()` 阻塞当前线程直至子线程结束。 | 析构前未 `join()` 或 `detach()` 会调用 `std::terminate()` 直接终止进程；C++20 新增 `std::jthread` 可自动 join。 |
+| `std::cout` / `static_assert` | `<iostream>` / 核心语法（C++11） | 打印尺寸、偏移与耗时；`static_assert` 在编译期拦截不满足条件的布局（如 `offset(b) < 64`）。 | 禁止用 `std::memcmp` 比较含填充字节的结构体（填充字节值未定义）。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准；本课所有代码在 `-std=c++17` 下同样可编译。 | 若改用 `std::jthread` 等 C++20 特性则必须 `-std=c++20`。 |
+| `-O2` | 开启二级优化。 | **伪共享压测关键**：`-O0` 下循环指令开销极大，会掩盖缓存行争用的真实倍差；但也要防止编译器优化掉无副作用循环。 |
+| `-pthread` | Linux/WSL 下同时向编译器和链接器开启 POSIX 线程支持，保证 `std::thread` 正确链接并启用线程安全运行库。 | 漏加 `-pthread` 在旧版 GCC/Linux 下常报 `undefined reference to pthread_create` 或运行时抛 `system_error`。 |
+| `-Wall -Wextra -o <file>` | 开启常见/额外告警并指定输出文件名。 | 与 `-pthread` 搭配使用顺序无碍。 |
+| `perf stat -e <events> ./exp2_false_sharing` | **Linux 专属**硬件性能计数器统计：`perf stat` 汇总运行期间事件；`-e` 指定事件列表（逗号分隔）：`L1-dcache-loads`（L1 数据缓存读）、`L1-dcache-load-misses`（L1 读未命中）、`cache-misses`（末级缓存未命中）。 | Windows 原生不支持 `perf`；WSL2 或虚拟机需内核开启 PMU 权限才能采集硬件事件。 |
+| `mkdir -p` / `&&` / `cd` / `./` | 递归建目录、成功后切换目录、从当前目录执行程序。 | 多线程基准测试建议多轮交替顺序测量并记录环境。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

@@ -61,6 +61,30 @@ flowchart LR
 
 自动、静态、线程和动态是四类存储期。普通局部 vector 的管理对象通常在退出代码块时结束，所管理的动态区域可能更早更换。静态局部量可跨调用保留，线程局部量每线程各有一份。存储期只描述存储存在的区间，还要考虑对象何时构造和销毁。reserve(2) 只保证至少两格，主例使用实际容量加一来触发重新分配。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::vector<T>` 失效相关成员 | `<vector>`（C++98 / C++11） | `reserve(n)` 只申容量（`size` 仍为 0，不能读 `v[0]`）、`capacity()` 查容量、`push_back`/`emplace_back` 超容量触发搬迁并使**全部**旧指针/引用/迭代器失效、`clear()` 析构元素保留容量、`at(i)` 越界抛异常、`data()` 取首指针 | 判断扩容应比较 `v.capacity() > old_cap`，不要猜固定 2 倍增长；跨增删操作保存业务 ID 更稳妥 |
+| `std::erase_if(v, pred)` | `<vector>`（**C++20**） | 按谓词 `pred` 删除所有匹配元素并收拢容器，返回删除个数（`size_type`） | 替代冗长的 erase-remove 惯用法；调用后旧迭代器与引用失效，须重新获取 |
+| `std::thread` / `.join()` | `<thread>`（C++11） | 创建并发执行线程；`join()` 阻塞等待子线程结束并回收资源 | 析构时线程仍 `joinable()`（既没 `join` 也没 `detach`）会直接调用 `std::terminate()` 崩掉 |
+| `static` / `thread_local` | 语言存储期说明符（C++98 / C++11） | 局部 `static` 静态存储期（C++11 起首次初始化线程安全）；`thread_local` 每个线程各自独立一份 | 局部 `static` 名字只在函数内可见，但对象活到进程结束 |
+| `std::string` / `std::string_view` | `<string>` / `<string_view>`（C++98 / C++17） | 拥有字符的对象 / 非拥有只读字符视图（指针 + 长度） | `string_view` 绝不延长拥有者寿命；底层扩容/析构后视图即悬垂 |
+| `std::size_t` / `std::cout` / `std::boolalpha` / `assert` | `<cstddef>` / `<iostream>` / `<cassert>` | 无符号下标类型 / 输出流与布尔文字 / 运行期断言 | 勿通过读取已失效 `*old_addr` 来“验证搬家”，那是未定义行为（实验 3 仅用于观察 ASan 拦截） |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`std::erase_if` 必需）及严格告警 | 实验 2 依赖 C++20 的 `std::erase_if` |
+| `-pthread` | 启用 POSIX 线程编译与链接支持（Linux/GCC 下用 `std::thread` 必需） | 漏写时 Linux 上可能报 `undefined reference to pthread_create` 或运行期抛 `Enable multithreading` |
+| `-fsanitize=address,undefined -g` | 启用 ASan + UBSan 并写入调试行号符号 | 抓拍 `heap-use-after-free`（访问已被扩容释放的旧堆块）与未定义行为 |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切目录 / 指定输出名 / 运行当前目录程序 | ASan 报错信息中的 `0x...` 地址受 ASLR 随机化影响每次不同 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -103,6 +127,23 @@ int main() {
 | 块内 static int n | 静态存储期 | 名字只在块内可见，不等于每次调用都重新初始化 |
 | thread_local int n | 对应线程的存续期间 | 不同线程不共享同一份普通线程局部对象 |
 | 动态分配的对象 | 按分配与释放协议管理 | 指针变量离开作用域不自动释放裸指针指向的对象 |
+
+### 补充热身：作用域、生命周期、存储期与三种借用
+
+- **三个时间范围各管一摊**：**作用域**管源码里哪里能按名字查到；**生命周期**管运行时对象何时存在；**存储期**管底层存储持续多久。指针名仍在作用域内，不代表目标对象还活着。
+- **三种借用角色对比**：
+
+| 对比维度 | 指针 `int*` | 引用 `int&` | 字符视图 `std::string_view` |
+| --- | --- | --- | --- |
+| 能否为空 / 缺失 | 可设为 `nullptr` | 不能空，初始化必绑定 | 可为空视图（长度 0） |
+| 能否事后改指 | 可以重新赋值 | 不能，赋值只会改目标值 | 可以重新绑定另一个视图 |
+| 是否拥有目标寿命 | 否 | 否 | 否（只记录起点和长度） |
+| 典型借用场景 | 可缺失的借用 | 必须存在且不空的借用 | 函数调用期间只读切片观察 |
+
+**预测**　有 `int value{42}; int* borrowed{&value}; int& alias{value}; alias = 43;`。随后执行 `borrowed = nullptr;` 后，`alias` 还能读出什么？还能解引用 `borrowed` 吗？
+
+> [!tip]- 擦掉箭头再看
+> `borrowed = nullptr;` 只清空单个指针变量，不会销毁 `value`，也不改变 `alias`，所以 `alias` 仍读到 `43`；此时不能再解引用 `borrowed`。
 
 ## 用同一条规则解释更多情况
 
@@ -380,6 +421,138 @@ g++ -std=c++20 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -g exp2_vec
 - **验证提前 `reserve` 免疫搬家**：把 `v.reserve(2);` 改成 `v.reserve(4);` 并去掉上面的危险打印行，重新编译运行后 `moved=false`，首地址自始至终纹丝不动。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方 `Trace` 逆序析构与借用演示（`C++17 教学对照示例`），最低通关要求：能排出构造/析构日志顺序，分清作用域/生命周期/存储期，并指出函数返回后哪个字符串仍拥有字符。
+
+```cpp
+#include <cassert>
+#include <iostream>
+#include <string>
+#include <string_view> // C++17 的非拥有字符视图
+
+struct Trace {
+    int id;
+    explicit Trace(int number) : id{number} {
+        std::cout << "construct " << id << '\n';
+    }
+    ~Trace() {
+        std::cout << "destroy " << id << '\n';
+    }
+};
+
+int make_number() {
+    int local{42};
+    return local; // 按值返回；调用者不借用这个局部对象
+}
+
+int main() {
+    Trace outer{1};
+    {
+        Trace inner{2};
+        int value{make_number()};
+        int* borrowed{&value}; // & 在表达式中取地址
+        assert(*borrowed == 42);
+        int& alias{value};     // & 在类型声明中建立引用别名
+        alias = 43;
+        assert(*borrowed == 43);
+        std::string owner{"alpha"};
+        std::string_view part{owner.data(), 3}; // 只观察前三个字符，不复制
+        assert(part == "alp");
+        std::cout << "value=" << value << " view=" << part << '\n';
+        borrowed = nullptr; // 清空指针，不会销毁 value 或影响 alias
+        assert(borrowed == nullptr);
+    } // inner 在此自动析构，owner 和 value 也结束寿命
+    std::cout << "after inner\n";
+    return 0; // outer 随 main 结束析构
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> 作用域、生命周期、存储期各在回答什么？
+
+> [!tip]- 回答后核对
+> 作用域回答源码何处能按名字找到实体；生命周期回答运行时对象何时存在；存储期回答存储持续多久。指针名仍在作用域内，不保证目标对象还活着；自动对象常见栈实现也不等于语言只有栈堆两种分类。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> 上方对照程序完整输出的先后顺序是什么？为什么 `after inner` 在两次析构中间？
+
+> [!tip]- 回答后核对
+> 依次为 `construct 1`、`construct 2`、`value=43 view=alp`、`destroy 2`、`after inner`、`destroy 1`。`inner` 所在块先结束，`outer` 直到 `main` 返回才清理；不是看到 `return` 才一次销毁所有层的对象。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> `int& alias{value}` 与 `int* borrowed{&value}` 中两个 `&` 如何阅读？
+
+> [!tip]- 回答后核对
+> 前者是引用声明，`alias` 是 `value` 的别名；后者的 `&` 在表达式中取得地址，`borrowed` 是独立指针对象。`alias` 赋值改 `value`，`borrowed` 赋 `nullptr` 只改指针值，不会销毁整数。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 把 `make_number` 改成返回 `int&` 并返回 `local`，为什么危险？
+
+> [!tip]- 回答后核对
+> 函数退出时 `local` 的生命周期结束，返回的引用没有可继续读取的存活整数。调用者之后读取是悬垂访问，不能靠编译通过或一次正常结果证明安全；本例按值返回产生独立结果。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> `const` 路径和非拥有视图能保证什么，不能保证什么？
+
+> [!tip]- 回答后核对
+> `const` 限制通过该路径写入；`string_view` 保存字符范围但不拥有字符。二者均不普遍保证拥有者寿命，也不阻止别的可写路径改变数据；本例 `owner` 活着且不修改，所以 `part` 可读。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> `borrowed != nullptr` 是否足以允许 `*borrowed`？
+
+> [!tip]- 回答后核对
+> 不足。非空地址可能指向已销毁或存储已搬家的对象，必须另外确认目标寿命与地址稳定。清空一个指针也不会更新其他指针、引用或视图，因此要追踪每条借用。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序中增加 `std::string make_label()`，在其中创建局部 `std::string{"saved"}` 并按值返回；在 `main` 中保存返回值，再为它创建长度为 3 的视图。验收：函数已返回后拥有字符串仍为 `"saved"`，视图为 `"sav"`，且使用视图时拥有者未修改。
+
+> [!hint]- 卡住时先看提示
+> 思路：让 `make_label` 按值返回 `std::string`（拥有数据）；在 `main` 用变量接住返回值后，再基于该变量构造长度为 3 的 `string_view`，切勿直接视图化函数里的局部变量。
+
+> [!tip]- 参考方法与验收
+> 函数返回类型写 `std::string`，`return local;`，不要返回 `string_view`、`const string&` 或 `local.data()`。`main` 中先 `std::string saved{make_label()};`，再 `std::string_view prefix{saved.data(), 3};`，断言二者内容。独立 `string` 负责字符寿命，`prefix` 仅借用 `saved`；后续若修改 `saved` 导致搬家，必须重建视图。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

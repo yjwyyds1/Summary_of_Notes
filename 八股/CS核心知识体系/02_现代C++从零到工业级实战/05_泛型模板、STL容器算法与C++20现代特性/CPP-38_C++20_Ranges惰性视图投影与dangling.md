@@ -67,6 +67,29 @@ flowchart LR
 
 decltype 查询表达式类型，例中的临时向量并没有真的构造出来。用 static_assert 把对算法返回类型的预期交给编译器。再把临时向量换成已有的 prices，算法这时可以交回迭代器，因为调用者控制源容器寿命。继续使用时仍须检查是否命中以及期间是否有失效操作。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++20 Ranges / 视图与投影接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::views::filter(pred)` / `std::views::transform(fn)` / `std::views::take(n)` | `<ranges>`（**C++20**） | 惰性范围适配器，通过管道符 `|` 串联组合；组装时**零计算**，仅在迭代取值时按需执行谓词与映射，`take(n)` 限制输出个数（但末次递增仍可能多测若干被过滤项）。 | **`filter_view` 的 `begin()` 会缓存首元素位置，不能加 `const`**（`const auto view = ...` 会编译报错！）；多次遍历可能重复执行 `transform`。 |
+| `std::ranges::dangling` / `borrowed_range` | `<ranges>`（**C++20**） | 当算法接收**非借用临时右值范围**（如临时 `std::vector`）时，返回占位类型 `std::ranges::dangling`（禁止解引用），编译期消灭悬空迭代器；`std::string_view`/`std::span` 满足 `borrowed_range`，仍返回真迭代器。 | `*dang` 直接触发编译错误 `no match for 'operator*'`；`std::span` 虽可借用，但底层数组仍必须存活。 |
+| `std::ranges::subrange(it, sent)` | `<ranges>`（**C++20**） | 将迭代器与**异构哨兵 Sentinel**（如 `NullSentinel`）打包为合法范围，无需提前调用 `strlen` 遍历。 | 哨兵只需与迭代器定义 `operator==` 即可判定结束（C++20 自动推导 `!=`）。 |
+| `std::ranges::find(r, val, proj)` / `std::ranges::sort(r, comp, proj)` / `std::ranges::greater{}` | `<algorithm>` / `<ranges>`（**C++20**） | 范围版算法：省去 `begin()`/`end()` 模板样板，支持第 3 参数**投影 Projection**（如 `&User::score`、`&User::name` 成员指针或 Lambda）提取比较键。 | `std::ranges::greater{}` 在 `<functional>`/`<ranges>` 可得；默认升序 `std::ranges::less{}`。 |
+| `std::same_as<A, B>` | `<concepts>`（**C++20**） | 与 `static_assert` 配合在编译期断言 `decltype(...)` 返回类型确为 `std::ranges::dangling`。 | `decltype` 内表达式不会实际求值。 |
+| `std::vector<T>` / `std::string` / `std::string_view` / `std::cout` / `assert` | `<vector>` / `<string>` / `<string_view>` / `<iostream>` / `<cassert>` | 源数据容器（收集视图结果时须保证源存活且不重分配）、字符串与非拥有字符视图、输出与断言。 | 需要跨作用域保存过滤结果时，应将视图元素拷贝到独立的 `std::vector`（C++23 可用 `std::ranges::to`）。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | **本课必需**：Ranges、Views、管道符 `|`、Projection、`subrange`、`dangling` 与 `<concepts>` 全部为 **C++20** 特性。 | **C++17 无 `<ranges>`**，须改写为传统迭代器循环 + `std::find_if`/`std::sort` 自定义 Lambda。 |
+| `-O2` / `-Wall -Wextra` / `-o <file>` | 二级优化、全面警告、指定输出可执行文件名。 | `filter` 与 `transform` 的 Lambda 若按引用 `[&]` 捕获计数器，请勿把视图带出计数器作用域。 |
+| `mkdir -p` / `&&` / `cd` / `./` | 递归建目录、条件切换目录、从当前目录执行程序。 | 注意管道符 `|` 在 C++ 代码中是范围适配运算符，**不要**与 Shell 命令行管道混淆。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
