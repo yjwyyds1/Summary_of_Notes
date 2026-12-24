@@ -30,6 +30,12 @@ tags:
 > - **上一课**：[[DB-05_事务ACID隔离级别与MVCC_ReadView]] ｜ **下一课**：模块完结（建议回顾 [[DB-01_关系模型SQL执行顺序JOIN与窗口函数]]）
 > - **跨学科联动**：[[ALGO-09_图论BFS_DFS拓扑排序Dijkstra与MST]]（等待图有向图三色判环）、Linux ext4 Journaling
 
+> [!note] 入门过渡与最低通关（先从单键日志区分“残行、未提交、已提交”）
+> 诊断日志给人看，恢复日志给程序重建状态。假设只存一个键 `tea`，旧值 `7` 想改成 `9`，写入依次分三层：**用户态流缓冲 → OS 页缓存 → 物理持久介质**。`ofstream.flush()` 和 `close()` 成功甚至立刻读回 `9`，都可能只是读到了 OS 页缓存，并不保证断电不丢。
+> - **最小恢复规则**：换行 `\n` 回答“一条记录写完了吗”，`COMMIT` 回答“一笔事务完成了吗”。读到 `1 SET tea 7\n` 只放入 `pending`，见到同号 `1 COMMIT\n` 才更新 `visible = 7`；末尾缺换行的 `2 SET tea 9` 直接丢弃。
+> - **最低通关**：能区分残行、完整但未提交的修改和错误提交，并解释为什么文件读回成功不足以证明断电安全。
+> - **可暂缓**：并发多事务恢复、DPT/模糊检查点与硬件缓存协议可在掌握前缀恢复直觉后再深入。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -172,6 +178,40 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：MySQL 内部两阶段提交（2PC）与 Group Commit（组提交）
 > - **为什么 MySQL 需要内部 2PC？** MySQL 有两套日志：InnoDB 引擎层的 **Redo Log**（负责本机崩溃物理恢复）和 Server 层的 **Binlog**（负责主从复制与时间点恢复）。如果先写 Redo 后写 Binlog 中间断电，主库恢复了这笔事务但从库没收到 Binlog，主从永久不一致！因此 MySQL 提交时执行内部 2PC：① `Redo Log 写入并置为 PREPARE 刷盘` $\rightarrow$ ② `Binlog 写入并 fsync 刷盘` $\rightarrow$ ③ `Redo Log 置为 COMMIT`。崩溃重启时若发现 Redo 处于 `PREPARE`，就去查对应的 `XID` 是否已完整落入 Binlog，有则提交、无则回滚。
 > - **Group Commit 为什么可能改善吞吐？** 多个事务可共享一次日志同步成本。收益依赖设备延迟、事务并发、批大小与配置；本课没有基准数据，不给出固定毫秒、倍数或 TPS 保证。
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节覆盖实验 1（等待图死锁检测）、实验 2（内存 `MiniARIES` 模拟器）、踩坑 SQL/`my.cnf` 配置，以及章末 `## 巩固自测与动手改写` 中的 C++17 单键 WAL 文件前缀恢复模型。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::unordered_map<K, V>`（`find`/`end`/`erase`/`[]`/`at`） | `<unordered_map>`（C++11） | 等待图邻接表 `wait_for_`、活跃事务表 `att` 与磁盘页表 `disk_pages_`。 | **DFS 里查出边必须用 `find(u)`**，禁写 `wait_for_[u]`（会插入空节点触发 rehash 让外层迭代失效崩溃！）。`at(k)` 不存在抛 `out_of_range`。 |
+| `std::unordered_set<int>`（`insert`/`erase`/`count`） | `<unordered_set>`（C++11） | 三色 DFS 的 `vis`（灰+黑）与 `on_stack`（灰色递归栈）。`erase(u)` 退栈染黑。 | — |
+| `std::vector<T>`（`push_back`/`at`/`size`/`rbegin`/`rend`） | `<vector>`（C++11） | 存储邻接列表与 `wal_` 日志序列；`rbegin()`/`rend()` 实现 LIFO 逆序回滚。 | `wal_.at(lsn - 1)` 带越界检查；`lsn` 从 `1` 起编。 |
+| `std::string_view` / `std::string` / `std::to_string` | `<string_view>`（C++17）、`<string>`（C++11） | `WaitDie`/`WoundWait` 零拷贝返回静态裁决文案；章末模型用 `std::string` 存储日志与编号拼接。 | — |
+| `uint64_t` / `assert` | `<cstdint>` / `<cassert>` | 单调递增 `LSN` 与验证断言。 | — |
+| `std::filesystem`（`temp_directory_path`/`create_directory`/`remove`/`std::error_code`） | `<filesystem>`（**C++17**，章末 WAL 模型） | 创建唯一临时目录并在 `~Scratch()` 清理精确路径。`create_directory` 已存在返回 `false`；`remove(path, ec)` 不抛异常。 | 析构函数中务必使用带 `std::error_code` 重载的 `remove`，防止抛异常导致 `std::terminate()`；`remove` 不递归删除。 |
+| `std::ofstream` / `std::ifstream`（`std::ios::binary`/`flush`/`close`/`bad`） | `<fstream>`（C++11，章末 WAL 模型） | 二进制模式写/读临时 `journal.txt`（避免 Windows `\n`↔`\r\n` 换行转换）。 | **`flush()`/`close()` 不等于 Linux `fsync(fd)` 或 Windows `FlushFileBuffers`（不保掉电持久性）！** Windows 上删文件前务必先 `in.close()` 释放句柄。 |
+| `std::istreambuf_iterator<char>` | `<iterator>`（C++11，章末 WAL 模型） | 一行读完整个二进制文件流到 `std::string`。 | 最令人痛心的解析坑（Most Vexing Parse）：外层多加一对括号 `((std::istreambuf_iterator<char>(in)), ...)`，否则被误解析成函数声明！ |
+| `std::istringstream` | `<sstream>`（C++11，章末 WAL 模型） | 按空白字符分词解析单行日志 `tx op key value` 并检查多余 `extra` token。 | — |
+| `std::optional` / `std::pair` / `std::make_pair` / `std::runtime_error` | `<optional>` / `<utility>` / `<stdexcept>`（C++17） | `pending` 暂存未提交 `SET`、`visible` 存已提交值（`.reset()` 清空）；遇坏日志头或孤立 `COMMIT` 抛 `runtime_error`。 | — |
+
+### 命令、SQL 与 MySQL 配置拆解表
+
+| 命令 / 参数 / SQL / 配置项 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-06 && cd ~/cs-lab/db-06` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp1_deadlock.cpp -o exp1_deadlock && ./exp1_deadlock` | 编译并运行等待图死锁检测实验（亦兼容 `-std=c++17`）。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp2_aries.cpp -o exp2_aries && ./exp2_aries` | 编译并运行 ARIES 内存恢复模拟器。 | 编译章末 C++17 文件模型用 `-std=c++17`（部分老 GCC 8 需加 `-lstdc++fs`）。 |
+| `LEAST(:from_id, :to_id)` / `GREATEST(:from_id, :to_id)` + `SELECT ... FOR UPDATE` | MySQL/PostgreSQL 标量函数：取两 ID 较小/较大者，强制所有转账事务**按主键升序加锁**打破循环等待死锁。 | `:from_id` 是 SQL 命名占位符示意，实际业务用预编译绑定参数。 |
+| `innodb_flush_log_at_trx_commit = 1` | MySQL `my.cnf` 参数：每次事务提交成功前确保 Redo Log 写盘并 `fsync`（可通过 Group Commit 合并）。 | **禁在核心账务库设为 `0`**（每秒刷一次，崩溃丢已提交事务）。 |
+| `sync_binlog = 1` | MySQL `my.cnf` 参数：每个提交组提交前对 Binlog 调用 `fsync` 落盘，保证主从一致与 PITR。 | 与上面一项合称生产交易库必须开启的“**双 1**”配置。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -566,6 +606,12 @@ sync_binlog = 1                     # ✅ 事务提交前同步其所属提交�
 
 - **详细原因**：违反 WAL 第二铁律（Commit 前日志必须落盘）会让 ACID 中的 **Durability（持久性）** 彻底失效。在现代 NVMe SSD 上配合 MySQL **Group Commit（组提交）**，开启“双 1”后的吞吐与尾延迟仍需按事务负载实测，切勿拿核心账务数据冒险。
 
+### 4.4 踩坑 4：恢复时“跳过坏行”、先删旧日志再做 checkpoint，或 Windows 删文件前漏关流
+
+- **不要跳过日志中间的未知操作**：末尾无换行的半行可以丢弃，但日志中间出现未知操作或多余 token 必须抛错停止恢复，否则后面的 `COMMIT` 可能错绑到前面的修改。
+- **不要先删旧 WAL 再写 checkpoint**：崩溃若发生在删除后、新快照确认可恢复前，已提交数据会彻底丢失。
+- **Windows 上 `~Scratch()` 删目录前务必先 `in.close()`**：未关闭的文件流句柄会阻止删除文件；析构清理应使用 `std::error_code` 重载避免异常传播。
+
 ---
 
 ## 五、自测与面试追问
@@ -595,6 +641,217 @@ sync_binlog = 1                     # ✅ 事务提交前同步其所属提交�
 ### 实验真实性边界
 
 MiniARIES 的“磁盘”和 WAL 都是进程内容器，没有文件读写、fsync、截断日志处理、真实崩溃重启、DPT/模糊检查点或 END 记录。示例只针对指定日志与事务访问序列；不能据此证明完整 ARIES、任意多事务恢复顺序或真实断电耐久性。实验 1 只是等待图检测和时间戳裁决，也没有实现 S/X 锁管理器。理论图与小程序分别标明范围，避免把跑通内存模拟器当成数据库内核完成。
+
+---
+
+## 巩固自测与动手改写
+
+### 最小单键 WAL 前缀恢复教学机制模型（C++17，非真实 `fsync`/掉电实测）
+
+> [!warning] 实验边界说明
+> 下面的 `Scratch` + `recover` 是**纯教学恢复机制模型**（使用 `std::ofstream` 写临时文件并读回校验前缀恢复规则，**没有调用 Linux `fsync(fd)` / 目录 `fsync` 或 Windows `FlushFileBuffers`，未做真实掉电实验**），适合与上文 `MiniARIES` 模拟器对照阅读。
+
+**预测**：事务 `1` 已提交（`visible = 7`），随后读到 `2 SET tea 9\n3 COMMIT\n`。`recover` 会返回 `7`、返回 `9`，还是报错？如果删去最后那个 `\n`，又会怎样？
+
+> [!hint]- 想忽略最后一行时
+> 先看最后一行有没有结束标记 `\n`；若行完整，再核对 `pending->first` 与提交行的事务号。
+
+> [!tip]- 展开核对
+> 报错！完整行必须校验，事务 `3` 不能提交事务 `2` 的修改。若删去最后一个 `\n`，`find('\n')` 找不到行尾就把最后一段当成未写完尾行直接丢弃，同时结束时舍弃未提交的 `pending`（事务 `2`），反而返回 `7`。
+
+#### 执行轨迹表
+
+| 输入 / 语句 | `pending` | `visible` | 行为说明 |
+| :--- | :--- | :--- | :--- |
+| `"1 SET tea 7\n"` | `{1, 7}` | `nullopt` | 仅暂存候选值，若此时结束则返回空。 |
+| `"1 COMMIT\n"` | `nullopt` | `7` | 事务号匹配，公布到 `visible` 并清空 `pending`。 |
+| `"2 SET tea 9"`（无 `\n`） | `nullopt` | `7` | 尾行不完整，`find('\n')` 返回 `npos` 并跳出循环。 |
+| 若改为 `"2 SET tea 9\n"` | `{2, 9}` | `7` | 完整但无 `COMMIT`，结束时自动舍弃 `pending`。 |
+| 若再追加 `"2 COMMIT\n"` | `nullopt` | `9` | 匹配提交，公布 `9`。 |
+
+```cpp
+// C++17：单写者、单键 WAL 前缀恢复教学模型（未调用 fsync/FlushFileBuffers，非掉电实测）
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+void require(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
+}
+
+// 用目录创建的成功结果取得所有权；只清理自己的精确路径。
+struct Scratch {
+    std::filesystem::path dir;
+    Scratch() {
+        const auto root = std::filesystem::temp_directory_path();
+        for (int i = 0; i < 10000; ++i) {
+            const auto candidate = root / ("cpp17-journal-demo-" + std::to_string(i));
+            if (std::filesystem::create_directory(candidate)) {
+                dir = candidate;
+                return;
+            }
+        }
+        throw std::runtime_error("无法创建独立临时目录");
+    }
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+    ~Scratch() {
+        std::error_code ec;
+        std::filesystem::remove(dir / "journal.txt", ec);
+        std::filesystem::remove(dir, ec); // 只删除空目录，从不递归。
+    }
+};
+
+// 教学格式：单写者、事务不交错、一个 SET 后紧跟同号 COMMIT。
+std::optional<int> recover(const std::string& bytes) {
+    std::optional<std::pair<int, int>> pending;
+    std::optional<int> visible;
+    std::size_t begin = 0;
+    while (true) {
+        const auto end = bytes.find('\n', begin);
+        if (end == std::string::npos) break; // 没有换行的尾行视为未完成。
+        std::istringstream line(bytes.substr(begin, end - begin));
+        int tx = 0;
+        std::string op, key, extra;
+        int value = 0;
+        require(static_cast<bool>(line >> tx >> op) && tx > 0, "损坏的记录头");
+        if (op == "SET") {
+            require(!pending && static_cast<bool>(line >> key >> value), "SET 不完整或交错");
+            require(key == "tea" && !(line >> extra), "SET 字段错误");
+            pending = std::make_pair(tx, value); // 仅暂存，尚不对外可见。
+        } else if (op == "COMMIT") {
+            require(!(line >> extra) && pending && pending->first == tx, "孤立的 COMMIT");
+            visible = pending->second; // 完整提交后才更新恢复结果。
+            pending.reset();
+        } else {
+            throw std::runtime_error("未知操作，停止恢复");
+        }
+        begin = end + 1;
+    }
+    return visible; // 末尾尚未提交的 pending 自动丢弃。
+}
+
+int main() {
+    try {
+        Scratch scratch;
+        const auto file = scratch.dir / "journal.txt";
+        std::ofstream out(file, std::ios::binary);
+        require(static_cast<bool>(out), "打开输出失败");
+        out << "1 SET tea 7\n1 COMMIT\n2 SET tea 9"; // 模拟截断的尾行。
+        out.flush();
+        require(static_cast<bool>(out), "flush 失败");
+        out.close();
+        require(static_cast<bool>(out), "close 失败");
+        // flush/close 不等于 fsync 或断电持久性，此处只验证普通文件读回。
+        std::ifstream in(file, std::ios::binary);
+        require(static_cast<bool>(in), "打开输入失败");
+        const std::string bytes((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+        require(!in.bad(), "读取失败");
+        in.close(); // 在 Scratch 清理之前释放句柄，兼容 Windows。
+        const auto value = recover(bytes);
+        require(value && *value == 7, "恢复暴露了未提交值");
+        std::cout << "recovered tea=" << *value << " incomplete_tail_ignored\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> `ofstream.flush` 成功是否说明掉电后一定保留？
+
+> [!tip]- 回答后核对
+> 不说明。它同步流的缓冲，底层系统和设备还有自己的缓存与协议。需要平台持久化接口、错误处理及明确硬件/文件系统故障假设；本例只验证普通文件读回。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 巩固
+
+> [!question] 检查 2/6
+> 上面的 `recover` 示例为什么恢复为 `7` 而不是 `9`？
+
+> [!tip]- 回答后核对
+> 事务 `1` 有完整 `SET` 与匹配 `COMMIT`，所以公布 `7`；事务 `2` 没有尾部换行，也没有提交记录，不能应用 `9`。`pending` 与 `visible` 分离，完整 `SET` 本身不产生提交。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 新学
+
+> [!question] 检查 3/6
+> 有换行但缺失 `COMMIT` 的末尾 `SET` 怎么办？
+
+> [!tip]- 回答后核对
+> 解析为 `pending`，恢复结束时舍弃，不更改 `visible`。单写者顺序格式下这表示事务未提交；若实际系统允许交错事务，需要按事务表恢复，不能直接套这个单 `pending` 模型。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> Linux `fsync` 文件后，目录项一定也同步了吗？
+
+> [!tip]- 回答后核对
+> 不一定。Linux 手册单独指出目录项持久可能需要对目录描述符 `fsync`。创建、替换、重命名应有完整同步协议；Windows 需对应平台实现，本例没有执行这些底层 API。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 为什么显式 `close` 后还检查 `out`？析构不是会关文件吗？
+
+> [!tip]- 回答后核对
+> 析构负责释放资源，但业务成功判定还需要观察写出或关闭失败。显式 `close` 后检查流状态能把错误带回主路径；检查通过仍不自动获得断电持久性。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 新学
+
+> [!question] 检查 6/6
+> checkpoint 为什么不能先删日志再写快照？
+
+> [!tip]- 回答后核对
+> 崩溃可能发生在删除后、快照可恢复前，已提交数据会两边都丢。必须先建立并确认可恢复快照及其元数据，再按协议回收日志；本例未实现 checkpoint。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的 `Scratch` + `recover` 程序，给 `recover` 增加三个内存字符串用例：完整事务 `2` 恢复为 `9`；事务 `2` 只有完整 `SET` 仍为 `7`；中间未知操作应抛异常。保留真实文件演示和独立临时目录清理。
+
+> [!hint]- 卡住时先看提示
+> 思路：在 `recover` 的三个字符串用例里，分别验证“有提交记录的事务生效”“缺提交记录的未完事务被忽略”“遇到未知操作抛异常”，不要改动原有真实文件演示的清理逻辑。
+
+> [!tip]- 参考方法与验收
+> 在 `main` 调用 `recover("1 SET tea 7\n1 COMMIT\n2 SET tea 9\n2 COMMIT\n")` 并检查 `9`；去掉末尾 `COMMIT` 时检查 `7`；用带换行的 `"1 BAD\n"` 在局部 `try/catch` 中确认 `std::runtime_error`。不要改成跳过坏行。完整性格式与断电持久性仍分开记录。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 
 ## 原始依据与本次核验

@@ -108,6 +108,32 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::unordered_map<int, Node*, SafeIntHash>`（`reserve` / `find` / `end` / `erase` / `size` / `operator[]`） | `<unordered_map>`（C++11） | 链地址法哈希表；自定义第三个模板参数替换默认 `std::hash<int>` 防同余碰撞攻击 | `reserve(cap * 2 + 1)` 锁低负载因子防运行期 Rehash；`find` 未命中返回 `end()`；C++17 可用 `try_emplace`，C++20 可用 `contains`；**`operator[]` 查不到会默认插入** |
+| `std::unique_ptr<Node>` / `std::make_unique<Node>(...)` / `.get()` | `<memory>`（C++14 提供 `make_unique`） | 独占式智能指针，节点放进 `vector` 由 RAII 自动释放；`.get()` 仅借用裸指针，**不转移所有权** | `nodes_.reserve(cap)` 后，即使外部存的是 `Node*`，因节点位于堆上独立地址，不会随 `vector` 内部指针搬迁而失效；但禁止外部 `delete node` |
+| `std::vector<T>`（`reserve` / `push_back` / `back`） | `<vector>`（C++98） | 存储 `unique_ptr<Node>` 的所有权池，析构时自动回收全部节点 | 本类含 `Node head_, tail_` 自引用地址，故显式 `= delete` 拷贝构造与拷贝赋值，防浅拷贝破坏链表指针 |
+| `std::chrono::steady_clock::now().time_since_epoch().count()` | `<chrono>`（C++11） | 取单调时钟时间戳作 `SplitMix64` 随机盐值 | 相比 `system_clock`，`steady_clock` 不会因系统校时回跳 |
+| `uint64_t` | `<cstdint>`（C++11） | 固定 64 位无符号整数，保证 `splitmix64` 溢出回绕行为明确 | 无符号溢出是标准定义的模 $2^{64}$ 运算，区别于有符号 `int` 溢出的 UB |
+| `assert(expr)` / `std::cout` | `<cassert>` / `<iostream>`（C++98） | 断言与标准输出流，用于验证 `get`/`put` 后链表顺序 | `dump_order` 打印时以 `'\n'` 结尾 |
+| `std::list::splice` / `std::shared_mutex` / `std::mutex` / `std::hash`（正文追问） | `<list>` / `<shared_mutex>`（C++17）/ `<mutex>`（C++11）/ `<functional>`（C++11） | `splice(lst.begin(), lst, it)` 零拷贝移动节点且**不使迭代器失效**；分片锁用 `std::mutex` | LRU 的 `get()` 会修改链表顺序，属**写操作**，故 `shared_mutex` 读写锁无法提升并发读吞吐 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo05-lru-cache && cd ...` | `-p` 递归创建目录且已存在时不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请用 `;` 替代 `&&` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | C++20 编译、二级优化、开启常用与额外告警 | 本代码同样兼容 `-std=c++17`（使用了 C++17 `if (auto it = ...; ...)`） |
+| `-o algo05 && ./algo05` | 指定输出二进制文件名为 `algo05`，编译成功后立刻运行 | `./` 显式从当前目录执行 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 手写工业级 LRU Cache 是一道约 80 行的完整数据结构大题。我们**先按 3 个核心功能模块拆开逐段讲透每一行指针操作的生死顺序**，最后再拼装成完整可一键编译运行的程序！

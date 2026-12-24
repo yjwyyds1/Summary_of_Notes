@@ -159,6 +159,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::queue<int>`（`push` / `front` / `pop` / `empty`） | `<queue>`（C++98） | 普通 FIFO 队列，供 Kahn 拓扑排序与无权 BFS 使用 | **与堆区分**：`queue` 取队头用 **`front()`**，`priority_queue` 取极值用 **`top()`**；BFS 入队瞬间就要标 `visited` |
+| `std::priority_queue<P, std::vector<P>, std::greater<P>>` | `<queue>`（C++98） | 小顶堆；`P = std::pair<long long, int>` 默认按 `.first`（累计距离）升序弹出 | 不支持原地 `decrease_key`，故弹出后必写 `if (d > dist[u]) continue;` 做懒删除过滤 |
+| `std::greater<P>` | `<functional>`（C++98） | 函数对象，配合 `priority_queue` 构造小顶堆 | `pair` 自带字典序 `<`/`>` 比较，距离必须放 `.first`、顶点放 `.second` |
+| `std::sort(first, last)` | `<algorithm>`（C++98） | 将边列表 `{w, u, v}` 按权重 `w` 升序排列（Kruskal 核心） | 默认用 `<` 比较 `std::array<int, 3>` 字典序，因此权重 `w` 放第 `0` 维 |
+| `std::array<int, 3>` | `<array>`（C++11） | 定长 3 元组存 `{w, u, v}` 边信息，内存紧凑无堆分配 | 配合 C++17 结构化绑定 `auto [w, u, v]` 可读性极高 |
+| `std::iota(first, last, 0)` | `<numeric>`（C++11） | 一行初始化并查集 `parent[i] = i` | 同族有 `std::accumulate` |
+| `std::pair<T1, T2>` | `<utility>`（C++98） | 存有向边 `(u, v)`、加权邻接表项 `(v, w)` 与堆元素 `(d, u)` | 函数需返回两项结果（如 `{dist, skipped_stale}`）时简洁高效 |
+| `LLONG_MAX` | `<climits>`（C++98） | 64 位有符号最大值；本课设 `INF = LLONG_MAX / 4` 防松弛加法 `dist[u] + w` 溢出 | **切忌**用 `INT_MAX` 直接初始化 `dist` 再做 `dist[u] + w`（有符号溢出变负数 UB） |
+| `std::vector<T>` / `assert` / `std::cout` / `std::boolalpha` | `<vector>` / `<cassert>` / `<iostream>` | 邻接表 `adj(n)` 与 `order.reserve(n)`；`assert(w >= 0)` 校验非负权契约；`boolalpha` 打印 `true/false` | 稀疏图必用邻接表 $O(V + E)$；Kruskal 前置特判 `if (n <= 1) return 0;` |
+| `std::deque<int>`（正文 0-1 BFS 提及） | `<deque>`（C++98） | 双端队列：权 `0` 边 `push_front`，权 `1` 边 `push_back`，免去堆的 $\log V$ | 仅限边权严格属于 `{0, 1}` 的图 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo-09 && cd ...` | `-p` 递归创建目录且重复执行不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请用 `;` 替代 `&&` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 开启 C++20（支持泛型自递归 lambda `auto&& self` 与结构化绑定）、二级优化与常用+额外告警 | 若在 C++17 下编译同样适用（泛型 lambda `auto&&` 为 C++14 起特性） |
+| `-o exp1_topo_cycle && ./exp1_topo_cycle` | 指定生成二进制文件名并在编译成功后执行 | `exp1_topo_cycle` 与 `exp2_dijkstra_kruskal` 分开编译，便于单独修改测试图 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把图论核心算法拆分为**两个独立可编译运行的实验**：

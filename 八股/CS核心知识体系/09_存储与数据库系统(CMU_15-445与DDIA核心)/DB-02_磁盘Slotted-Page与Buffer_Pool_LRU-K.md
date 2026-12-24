@@ -164,6 +164,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本章实现为**纯标准库、跨平台**内存 Slotted-Page 与 LRU-K 替换器（未直接调用 `O_DIRECT`/`fsync` 磁盘 I/O）；文中顺带提到的 PostgreSQL `pageinspect` 扩展 SQL 也一并列出。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::deque<uint64_t>`（`push_back`/`pop_front`/`front`/`size`/`empty`） | `<deque>`（C++11） | 双端队列，保存每个缓冲帧最近最多 `K` 次访问的时间戳。`push_back` 与 `pop_front` 均为 `O(1)`。 | 比 `std::vector` 更适合定长滑动历史窗口（`vector` 头部删除是 `O(N)`）。 |
+| `std::unordered_map<int, Frame>`（`[]`/`erase`） | `<unordered_map>`（C++11） | `frame_id -> Frame` 哈希表映射。`erase(best)` 按键移除被驱逐帧（返回删除个数 `0`/`1`）。 | `RecordAccess`/`SetEvictable` 允许用 `frames_[fid]` 隐式建项；但只读查询是否存在必须用 `find()` / `contains()`(C++20)。 |
+| `std::memcpy(dst, src, n)` | `<cstring>`（C++98） | 把记录字节拷入 Slotted-Page 原始页缓冲 `data_ + free_end`。 | 源/目标不可重叠；避免通过 `reinterpret_cast` 写未对齐记录触发 UB。 |
+| `alignas(Header)` | 语言关键字（C++11） | 强制原始字节数组 `data_[PAGE_SIZE]` 按 `Header` 的对齐要求对齐，保证 `reinterpret_cast<Header*>(data_)` 合法。 | 未加 `alignas` 的 `uint8_t[]` 默认只有 1B 对齐。 |
+| `uint8_t` / `uint16_t` / `uint64_t` / `UINT64_MAX` | `<cstdint>`（C++11） | 固定位宽无符号页内偏移/时间戳与最大值哨兵（`UINT64_MAX`）。 | `uint16_t` 加法易回绕溢出！空间检查必须写成 `free_end >= next_slot_end && (free_end - next_slot_end) >= need`。 |
+| `assert(expr)` | `<cassert>`（C++98） | 验证 `sid < slot_count`、`s->length > 0` 与实验预期结果。 | 开启 `-DNDEBUG` 编译时会被移除，不可承载副作用或生产安全校验。 |
+| `std::string` / `const auto& [fid, f]` | `<string>` / C++17 结构化绑定 | `std::string(ptr, len)` 从页内原始字节构造返回值；结构化绑定直接解包 `unordered_map` 键值对。 | 构造返回串必须带 `len`（槽位内记录不存末尾 `'\0'`）。 |
+
+### 命令与 SQL 关键语法拆解表
+
+| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-02 && cd ~/cs-lab/db-02` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra db02_storage.cpp -o db02_storage` | `-std=c++20` 启用 C++20（结构化绑定亦兼容 `-std=c++17`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告（捕捉无符号比较等隐患）；`-o db02_storage` 输出名。 | — |
+| `./db02_storage` | 运行当前目录可执行文件，核对 `free=215B` 与 LRU-2 淘汰顺序 `2 -> 3 -> 1`。 | — |
+| `CREATE EXTENSION pageinspect;` / `SELECT lower, upper, special, pagesize FROM page_header(get_raw_page('users', 0));` | PostgreSQL 官方扩展 SQL（本章进阶拓展提及）：直接查看真实 8KB 堆页 `lower`（槽尾）/`upper`（数据头）双端指针。 | 需连接到真实 PostgreSQL 库并具扩展安装权限（`pageinspect` 为 contrib 扩展，通常无需额外安装软件包）。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本实验把 CMU 15-445 存储引擎最核心的两个组件拆解实现：① **256B Slotted-Page 变长槽位页**；② **LRU-K 缓冲池替换器**。我们先分模块讲透每一段代码为什么要这么写，再拼接运行。

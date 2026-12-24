@@ -151,6 +151,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本章两个 C++ 实验均为**纯标准库、跨平台**内存算子模拟（无真实数据库连接）；SQL 踩坑对比块中的关键字与子句一并在下方拆解。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::unordered_map<K, V>`（`reserve`/`[]`/`find`/`end`） | `<unordered_map>`（C++11） | Hash Join Build 阶段哈希表（`dept_id -> const Dept*`）。`reserve(n)` 预留桶空间防扩容 rehash；`find(k)` 返回迭代器，未命中等于 `end()`。 | **Build 写表用 `hash_table[k] = &d`，Probe 查表必须用 `find()`**（用 `[]` 会给不存在的 `dept_id=99` 静默插入空指针！）；注意 `hash_table` 存的是 `&d` 裸指针，建表后 `depts` 不可 `push_back` 扩容，否则指针悬垂。 |
+| `std::vector<T>`（`size`/`begin`/`end`） | `<vector>`（C++11） | 连续动态数组，存储 `depts`、`emps`、`rows` 表行批次。 | `push_back` / `emplace_back` 均摊 `O(1)` 尾插；预知大小先 `reserve()` 避免多次搬移。 |
+| `std::sort(first, last, comp)` | `<algorithm>`（C++98） | Window Sort 阶段按复合键排序（平均 `O(N log N)`，非稳定排序）。`comp(a, b)` 须满足**严格弱序**（`a == b` 时返回 `false`）。 | 多列并列时要保持原相对顺序请用 `std::stable_sort`；比较器写 `<=` / `>=` 是 UB！ |
+| `std::string` / `std::cout` | `<string>` / `<iostream>`（C++11） | 存储部门/员工姓名并按制表符 `"\t"` 输出对照表。 | — |
+| `if (auto it = ...; it != ...)` | 语言特性（**C++17**） | 带初始化语句的 `if`，把迭代器 `it` 的作用域严格限制在该 `if`/`else` 块内，防变量名污染。 | 本章以 `-std=c++20` 编译，同样完全支持 C++17 的此语法。 |
+
+### 命令与 SQL 关键语法拆解表
+
+| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-01 && cd ~/cs-lab/db-01` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin> && ./<bin>` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o` 指定可执行文件名；`&& ./<bin>` 编译成功即运行。 | 两个实验亦完全兼容 `-std=c++17`。 |
+| `LEFT JOIN ... ON ...` vs `WHERE ...` | `ON` 在补 `NULL` 前筛右表；`WHERE` 在补完 `NULL` 后筛整行。 | 把右表条件错写进 `WHERE` 会把未匹配左表行杀光，使 `LEFT JOIN` 静默退化为 `INNER JOIN`。 |
+| `WITH cte AS (...)` | 公用表表达式（CTE），把含窗口函数的内层查询包起来，供外层 `WHERE rn <= 3` 过滤。 | 不可在同层 `WHERE` 里引用 `ROW_NUMBER()`/`SUM() OVER (...)` 别名（`WHERE` 早于 `WINDOW` 执行）。 |
+| `ROW_NUMBER()` / `RANK()` / `DENSE_RANK()` + `OVER (PARTITION BY ... ORDER BY ... ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` | 窗口函数：`ROW_NUMBER` 连续不并列；`RANK` 并列跳号（1,1,3）；`DENSE_RANK` 并列不跳号（1,1,2）。显式 `ROWS` 帧按物理行累加。 | **省略帧子句且带 `ORDER BY` 时，SQL 默认是 `RANGE`**，会把同值并列行（同时间戳流水）在第 1 行提前合并累加！ |
+| `NOT EXISTS (SELECT 1 ...)` vs `NOT IN (subquery)` | `EXISTS` 仅返回纯布尔 `TRUE`/`FALSE`；`NOT IN` 受 SQL 三值逻辑（`TRUE`/`FALSE`/`UNKNOWN`）影响。 | 子查询结果只要混入 **1 个 `NULL`**，整个 `NOT IN` 永远返回 `0` 行！生产一律优先 `NOT EXISTS`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 光背 SQL 概念很容易忘，本节我们用 C++20 亲手实现数据库内核里的两个核心物理算子——**实验 1 实现带谓词下推的内存 Hash Join 算子**，**实验 2 实现 WindowAgg 算子并同屏对比 `RANK`/`DENSE_RANK` 与 `ROWS`/`RANGE` 帧差异**。

@@ -29,6 +29,11 @@ tags:
 > - **上一课**：[[DB-04_LSM-Tree_MemTable_SSTable与布隆过滤器]] ｜ **下一课**：[[DB-06_两阶段锁2PL死锁检测与WAL_ARIES恢复]]
 > - **跨学科联动**：[[OS-06_死锁四大条件与锁序破环防线]]（并发互斥与锁竞争）
 
+> [!note] 入门过渡与最低通关（先从两行账户表看懂查询、受影响行数与事务回滚）
+> 假设 `lesson_accounts` 只有两行：`(id=1, balance=100)` 与 `(id=2, balance=20)`。`SELECT balance FROM lesson_accounts WHERE id = 1` 得 `100`；查 `id = 3` 得到**零行**（和“查到余额为 0”含义完全不同）。执行扣 `130` 分的 `UPDATE ... WHERE id = 1 AND balance >= 130` 可以正常结束却**影响 0 行**——若不检查受影响行数就继续给账户 2 加钱，总额会凭空增加！
+> - **最低通关**：能从两行表推算查询结果、更新行数和回滚后的余额，并解释为什么转账前后必须检查两次受影响行数；在代码里能用“先查防溢出、再改副本、最后提交”守住单线程原子边界。
+> - **可暂缓**：MVCC 版本链与各隔离级别细节可在看懂基础事务提交/回滚后再深入。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -134,6 +139,41 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：长事务拖爆 Undo 表空间与 InnoDB vs PostgreSQL 路线之争
 > - **为什么大厂 DBA 最怕 RR 长事务？** 如果一个 RR 事务拍下 ReadView 后挂着不提交，后台 Purge 线程为了保证它随时能顺着 `DB_ROLL_PTR` 回溯，**不敢物理清理这期间全库产生的任何关联 Undo Log**，导致 `History list length` 从几百飙升到百万级，磁盘空间暴涨且全库查询因链条过长而变慢。这也正是许多互联网大厂把 MySQL 默认隔离级别从 RR 调低为 **RC** 的核心原因之一（另一原因是 RC 大幅减少了 Gap Lock 间隙死锁）。
 > - **InnoDB vs PostgreSQL 的 MVCC 物理布局对比**：InnoDB 采用“主表原地更新最新值 + 旧版本剥离到 Undo 段”，主表紧凑但回滚慢；PostgreSQL 没有独立 Undo 段，每次 `UPDATE` 直接在主表堆页里追加写入一条带 `(xmin, xmax)` 事务区间的新元组，`ROLLBACK` 瞬时完成，但高频更新会导致严重的**表膨胀（Table Bloat）**，极度依赖 `autovacuum` 进程后台清扫死元组。
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节覆盖主实验（`MVCCEngine` + `ReadView` + 写偏斜复现）、踩坑 SQL，以及章末 `## 巩固自测与动手改写` 中的 PostgreSQL 17 SQL 片段与 C++17 单线程内存 `transfer` 模型。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::shared_ptr<VersionNode>` / `std::make_shared` | `<memory>`（C++11） | 管理 Undo 版本链节点（允许不同事务/视图共享同一历史节点，无须手动释放）。 | `std::make_shared` 合并控制块与对象分配；注意本实验无环，若双向链表须用 `weak_ptr` 防泄漏。 |
+| `std::unordered_set<uint64_t>`（`insert`/`erase`/`find`/`end`） | `<unordered_set>`（C++11） | 保存活跃未提交事务集合 `active_trxs_` / `ReadView::active_ids`。`find(id) == end()` 判定不在黑名单中。 | C++20 可用 `!active_ids.contains(trx_id)` 更直观。 |
+| `std::unordered_map<std::string, ...>`（`[]`/`find`/`end`） | `<unordered_map>`（C++11） | `key -> 最新版本链头` 映射。`ReadWithView` 必须用 `find()`，严禁用 `rows_[key]` 误插空行。 | — |
+| `std::optional<std::string>` / `std::nullopt` / `std::string` | `<optional>`（**C++17**）、`<string>`（C++11） | 表达行在当前快照下不可见（返回 `std::nullopt`）与存储版本值字符串。 | 解引用 `*opt` 前务必确认 `opt.has_value()` 或用 `value_or(...)`，否则空值解引用是 UB。 |
+| `std::min` | `<algorithm>`（C++98） | 遍历 `active_trxs_` 求最小活跃事务 ID `min_trx_id`。 | — |
+| `std::map<int, long long>`（`find`/`end`/`at`/`swap`） | `<map>`（C++11，章末 C++17 模型） | 有序账户表。**`find()` 只查不插**；`at()` 带边界检查（不存在抛 `out_of_range`）；`db.swap(next)` 为 `O(1)` 不抛异常的指针交换提交点。 | **严禁用 `db[missing_id]` 做查找**（会偷偷插入 `0` 余额账户！）。 |
+| `std::numeric_limits<long long>::max()` | `<limits>`（C++11，章末 C++17 模型） | 在加法之前判断 `b->second > max() - amount`，严防有符号整数溢出 UB。 | 不可写成 `b->second + amount > max()`（溢出本身已触发 UB）。 |
+| `std::runtime_error` / `std::exception` | `<stdexcept>`（C++11，章末 C++17 模型） | `require()` 在 Release 构建下也强制执行检查并抛异常。 | 比会被 `-DNDEBUG` 消除的 `assert` 更适合业务/不变量校验。 |
+| `uint64_t` / `assert` | `<cstdint>` / `<cassert>` | 事务 ID 类型与主实验结果校验断言。 | — |
+
+### 命令与 SQL 关键语法拆解表
+
+| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-05 && cd ~/cs-lab/db-05` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra db05_mvcc.cpp -o db05_mvcc` | `-std=c++20` 启用 C++20（本文件亦兼容 `-std=c++17`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o db05_mvcc` 输出名。 | 编译章末 C++17 单线程模型改用 `-std=c++17`。 |
+| `./db05_mvcc` | 运行实验，验证防脏读、RC/RR 分叉、自写自见与 Write Skew 写偏斜。 | — |
+| `BEGIN;` / `COMMIT;` / `ROLLBACK;` | 开启、提交或回滚数据库事务。 | `UPDATE` 语法成功不等于业务成功，须检查 `affected_rows == 1`，否则必须 `ROLLBACK`！ |
+| `SELECT ... FROM ... WHERE ... FOR UPDATE;` | **加锁当前读**（排他锁 `X`），绕过快照读取最新已提交物理值并锁住命中索引记录。 | **查询列未建索引时会全表扫描聚簇索引，把整表锁死！** 务必先用 `EXPLAIN` 确认命中索引。 |
+| `UPDATE sku SET stock = stock - 1 WHERE id = 42 AND stock >= 1;` | 原子条件当前读更新，一行 SQL 解决并发扣库存超卖。 | 业务代码只需核对受影响行数是否等于 `1`。 |
+| `CREATE TEMP TABLE` / `CHECK (balance >= 0)` / `ORDER BY id FOR UPDATE` | 章末 PostgreSQL 17 教学片段：临时表（会话结束销毁）、非负约束与按 `id` 升序加锁防 AB-BA 死锁。 | — |
+| `EXPLAIN` / `EXPLAIN ANALYZE` | `EXPLAIN` 输出优化器**估计**执行计划（`cost` 非毫秒）；`EXPLAIN ANALYZE` 会**真实执行**语句并报告实测耗时。 | 对写语句（`UPDATE`/`DELETE`）跑 `EXPLAIN ANALYZE` 务必放在测试库的可回滚事务（`BEGIN; ... ROLLBACK;`）中！ |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -407,6 +447,12 @@ BEGIN; SELECT * FROM users WHERE phone = '13800138000' FOR UPDATE;
 
 - **原因说明**：InnoDB 的行锁不是锁“物理数据行”，而是**加在扫描过的索引项（Index Record）上**！一旦索引失效退化为全表聚簇索引扫描，扫描沿途碰到的每一行乃至行间间隙都会被加上排他锁，直接酿成线上P0级锁表事故。
 
+### 4.4 踩坑 4：内存 `std::map` 误用 `operator[]` 查找、忽略 `UPDATE` 受影响行数与误读 `EXPLAIN`
+
+- **不要用 `db[missing_id]` 做查找**：`operator[]` 会偷偷插入一个值为 `0` 的默认账户；必须用 `db.find()` 与 `db.end()` 比较。
+- **SQL `UPDATE` 语法成功不等于业务成功**：即使没有报错，受影响行数也可能是 `0`，必须检查行数后再决定 `COMMIT` 或 `ROLLBACK`。
+- **复合索引 `(balance, id)` 与 `EXPLAIN` 读法**：B-tree 按前导列组织，只筛 `id` 可能要扫很多索引项；小表顺序扫描是成本选择而非“索引失效”。`EXPLAIN` 给出估计计划（`cost` 不是毫秒），而 **`EXPLAIN ANALYZE` 会真实执行语句**（测写语句务必放在隔离测试库的可回滚事务中）。
+
 ---
 
 ## 五、自测与面试追问
@@ -427,6 +473,185 @@ BEGIN; SELECT * FROM users WHERE phone = '13800138000' FOR UPDATE;
 - [ ] 我能默写出 ReadView 4 个核心字段与 4 步可见性判定顺序，并手工推演任意并发事务时序下的读取版本。
 - [ ] 我已独立编译运行 `db05_mvcc.cpp`，验证了防脏读、RC 与 RR 快照分叉、自写自见及 Write Skew 写偏斜复现。
 - [ ] 我能清晰区分“快照读”与“当前读”，并掌握防止库存超卖、长事务 Undo 膨胀与无索引锁表的正确写法。
+
+---
+
+## 巩固自测与动手改写
+
+### SQL 事务对照与 C++17 单线程内存转账模型（教学机制模型，无真实数据库连接）
+
+> [!warning] 实验边界说明
+> 下面的 PostgreSQL 17 SQL 仅作语法展示（未启动或连接数据库）；C++17 `transfer` 函数是**纯单线程内存教学机制模型**（用 `Accounts next = db` 副本修改 + `db.swap(next)` 模拟提交点，**无真实数据库连接、并发事务、MVCC、行锁或磁盘持久性**）。
+
+**预测**：在 SQL 事务里，假设调用方漏查了锁定的行数，而收款账号 `3` 又不存在。已经扣了甲 `30` 分，第二次 `UPDATE` 影响 `0` 行，该怎么办？对照下面 C++ 的 `transfer`，它在哪一步就能拒绝这笔请求？
+
+> [!hint]- 不确定哪些钱动过时
+> 写出扣款前与扣款后的两份余额，再看第一步是否还在尚未提交的事务里。
+
+> [!tip]- 展开核对
+> 必须在同一未提交事务里执行 `ROLLBACK`，甲恢复 `100`、乙仍为 `20`、账户 `3` 仍不存在。而在 `transfer` 里，开头的 `b == db.end()` 检查会在创建副本 `next` 之前就直接返回 `false`，零拷贝拒绝。
+
+```sql
+-- PostgreSQL 17 教学 SQL 片段（未连接真实数据库，故意 ROLLBACK 便于反复推演）
+CREATE TEMP TABLE lesson_accounts (
+    id integer PRIMARY KEY,
+    balance bigint NOT NULL CHECK (balance >= 0)
+);
+INSERT INTO lesson_accounts VALUES (1, 100), (2, 20);
+BEGIN;
+SELECT id FROM lesson_accounts WHERE id IN (1, 2) ORDER BY id FOR UPDATE;
+UPDATE lesson_accounts SET balance = balance - 30 WHERE id = 1 AND balance >= 30;
+-- 应用必须确认前一 UPDATE 受影响行数为 1，否则 ROLLBACK，不能继续加钱。
+UPDATE lesson_accounts SET balance = balance + 30 WHERE id = 2;
+ROLLBACK;
+CREATE INDEX lesson_balance_idx ON lesson_accounts (balance, id);
+EXPLAIN SELECT id FROM lesson_accounts WHERE balance >= 50 ORDER BY balance, id;
+```
+
+#### C++17 单线程 `transfer` 执行轨迹表
+
+| 步骤 | 关键语句 | 执行前状态 | 执行后动作与结果 | 边界说明 |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | `transfer(db, 1, 2, 130)` | `{1:100, 2:20}` | `a->second < amount` 为真，直接 `return false` | 零拷贝拒绝 |
+| 2 | `require(!rejected && ...)` | `rejected == false` | 验证 `{1:100, 2:20}` 原封不动 | 同时校验返回值与状态 |
+| 3 | `b->second > max() - amount` | `b->second=20, amount=30` | 先于加法完成上界判断 | 防有符号整数溢出 UB |
+| 4 | `Accounts next = db;` + `at()` | `db={1:100, 2:20}` | 副本改为 `{1:70, 2:50}`，原 `db` 未受影响 | 若复制抛 `bad_alloc`，原状态仍完整 |
+| 5 | `db.swap(next);` | 各自完整 | `db` 成为 `{1:70, 2:50}` | 仅单线程内存公布点，无持久化 |
+
+```cpp
+// C++17 单线程内存转账模型（教学机制模型，无数据库连接/持久性；练习改写起点）
+#include <iostream>
+#include <limits>
+#include <map>
+#include <stdexcept>
+
+// 数据存于进程内；这不是数据库连接，也没有并发事务或持久性。
+using Accounts = std::map<int, long long>;
+
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message); // Release 构建也执行检查。
+}
+
+bool transfer(Accounts& db, int from, int to, long long amount) {
+    // 先查找而不是使用 []，避免不存在的账户被意外插入。
+    const auto a = db.find(from);
+    const auto b = db.find(to);
+    if (amount <= 0 || from == to || a == db.end() || b == db.end()) return false;
+    if (a->second < amount || b->second < 0) return false;
+    // 在实际加法之前检查上界，拒绝会导致有符号溢出的请求。
+    if (b->second > std::numeric_limits<long long>::max() - amount) return false;
+
+    Accounts next = db; // 所有可能分配的副本工作发生在提交之前。
+    next.at(from) -= amount;
+    next.at(to) += amount;
+    db.swap(next); // 本例的提交点：公布完整新状态，仅在单线程内成立。
+    return true;
+}
+
+int main() {
+    try {
+        Accounts db{{1, 100}, {2, 20}};
+        const bool rejected = transfer(db, 1, 2, 130);
+        require(!rejected && db.at(1) == 100 && db.at(2) == 20, "拒绝路径改变了余额");
+        std::cout << "overdraft=" << rejected << " balances=100,20\n";
+        const bool accepted = transfer(db, 1, 2, 30);
+        require(accepted && db.at(1) == 70 && db.at(2) == 50, "成功路径余额错误");
+        require(db.at(1) + db.at(2) == 120, "总额不守恒");
+        std::cout << "transfer=" << accepted << " balances=70,50 total=120\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> 事务的原子性与持久性分别回答什么问题？
+
+> [!tip]- 回答后核对
+> 原子性回答两次账户修改是否全做或全不做；持久性回答已承诺提交在约定故障后能否恢复。内存副本交换只演示一次完整公布，进程退出后数据消失，不能因此称为持久事务。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 巩固
+
+> [!question] 检查 2/6
+> `130` 分转账和 `30` 分转账依次执行后，两次返回值和余额是什么？
+
+> [!tip]- 回答后核对
+> 先返回 `false`，仍为 `100/20`；再返回 `true`，为 `70/50`，总额 `120`。第一次在副本创建前被拒绝，第二次只在 `swap` 时公布，不能把 `next` 中间的扣款说成数据库已提交。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 新学
+
+> [!question] 检查 3/6
+> 为什么 `UPDATE` 返回成功仍要检查受影响行数？
+
+> [!tip]- 回答后核对
+> 语法执行成功可能更新零行，例如账户不存在或余额条件不满足；继续给对方加钱会破坏守恒。两次更新都需符合预期，再提交；约束违规和并发错误应走回滚或整体重试。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> `(balance, id)` 索引是否保证任意按 `id` 查询都很快？
+
+> [!tip]- 回答后核对
+> 不保证。B-tree 按组合列排序，前导列条件通常决定能缩小的范围，只筛后列可能要扫描很多索引项。是否采用索引由成本和统计决定，小表扫描更合理也很常见。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 为什么先做 `max - amount` 比较，不能先加余额再判断？
+
+> [!tip]- 回答后核对
+> 接收方余额加金额可能触发有符号溢出，发生后再检查已经太晚。`amount` 先保证正数，使 `max - amount` 安全；只有比较通过才执行加法，输入拒绝路径同样必须定义良好。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 新学
+
+> [!question] 检查 6/6
+> `EXPLAIN` 与 `EXPLAIN ANALYZE` 的关键差别是什么？
+
+> [!tip]- 回答后核对
+> 前者展示规划估计，后者实际运行并提供测量，写语句也会真的修改数据。`cost` 不是毫秒；验证写计划需隔离教学环境并用可回滚事务，不能在业务库随意执行。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的 `transfer` 程序，增加独立用例：账户缺失、自转账、金额为零/负数和接收方溢出。每次拒绝后比较整个 `map` 与调用前副本；原有正常转账仍须通过。
+
+> [!hint]- 卡住时先看提示
+> 思路：调用 `transfer` 前先给整个 `map` 拍一份副本；对缺失账户、自转账、金额 `0`、接收方溢出四种失败情况，逐一断言返回 `false` 且 `map` 与副本完全一致。
+
+> [!tip]- 参考方法与验收
+> 每例新建 `Accounts` 并复制 `before`，再调用 `transfer`；用 `require(!结果 && db == before, ...)` 验证。溢出例设置账户 `2` 为 `std::numeric_limits<long long>::max()`，转 `1` 应拒绝；不要对该例求总余额，求和也可能溢出。保持现有先验证后复制再 `swap` 的实现，无需执行任何 UB 反例。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

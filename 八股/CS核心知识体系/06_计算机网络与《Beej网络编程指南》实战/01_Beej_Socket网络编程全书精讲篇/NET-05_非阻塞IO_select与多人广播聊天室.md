@@ -131,6 +131,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、POSIX 非阻塞/`select` 接口与命令；`select` 的 `timeval` 语义与 `FD_SETSIZE` 限制在 Linux/POSIX 与 Windows 间有关键差异，已就地标注。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `select(nfds, readfds, writefds, exceptfds, timeout)` | `<sys/select.h>`（POSIX；Windows `<winsock2.h>`） | 监听多个 fd 的读/写/异常就绪。**`nfds` 必须传 `fdmax + 1`**（不是连接数！）。**返回就绪事件总数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。 | **Linux 会原地修改 `timeout` 为剩余时间**！`timeval` 必须每轮循环重新赋值，否则超时一次后变成 `{0,0}` 退化为 100% CPU 忙轮询。Windows 下 `nfds` 被忽略且 `FD_SETSIZE` 默认仅 `64`。 |
+| `FD_ZERO` / `FD_SET` / `FD_CLR` / `FD_ISSET` | `<sys/select.h>`（POSIX） | 操作固定大小位图 `fd_set`：清空 / 置位 / 清位 / 检测某 `fd` 是否就绪。无失败返回值。 | **`FD_SET` 无越界检查！** Linux `FD_SETSIZE=1024`，必须显式校验 `cfd < FD_SETSIZE` 防写穿栈内存；每轮传给 `select` 前都要从 `master` 复制一份 `read_fds`！ |
+| `fcntl(fd, cmd, ...)`（`F_GETFL` / `F_SETFL` / `O_NONBLOCK`） | `<fcntl.h>`（POSIX；Linux 专用，Windows 用 `ioctlsocket(FIONBIO)`） | 修改打开文件描述符状态标志。`F_GETFL` 读旧标志（失败 `-1`）；`F_SETFL` 写新标志（成功 `0`，失败 `-1`）。 | **必须 Read-Modify-Write**：先 `F_GETFL` 再 `flags \| O_NONBLOCK` 写回，直接 `F_SETFL(O_NONBLOCK)` 会抹掉原有标志位。 |
+| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP 建连与收发。`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`；非阻塞 `recv` 返回 `-1` 时区分 `EAGAIN`/`EWOULDBLOCK`/`EINTR`，`0` 为对端 EOF。 | 广播前先 `FD_CLR(fd, &master)` 再 `close(fd)`。Windows 下无 `MSG_NOSIGNAL`/`SIGPIPE`。 |
+| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>`、`<netinet/in.h>`（POSIX） | IPv4 地址结构与字节序转换；`INADDR_LOOPBACK`（`0x7f000001`）是主机序常量，必须套 `htonl()`。 | 通用双栈代码优先用 `getaddrinfo` + `sockaddr_storage`。 |
+| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | `pipe` 做线程就绪同步；`close` 关 fd；`usleep(usec)` 微秒级休眠（POSIX.1-2008 已标记过时，现代 C++ 推荐 `std::this_thread::sleep_for`）。 | Windows 无 `pipe`/`usleep`。 |
+| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 全局忽略 `SIGPIPE`，防止写入已断开连接时进程被直接终止。 | 生产优先用 `sigaction()`。 |
+| `errno` / `EINTR` / `EAGAIN` / `EWOULDBLOCK` | `<cerrno>`（C++11） | 系统调用失败原因。Linux 上 `EAGAIN == EWOULDBLOCK`，跨平台建议两者都判。 | `EINTR` 可重试，`EAGAIN` 必须保留状态等下次 `select` 就绪（严禁死循环忙等）。 |
+| `std::atomic<bool>` | `<atomic>`（C++11） | 无锁原子标志 `g_stop`，供主线程通知事件循环线程安全退出（`.load()` / `.store()`）。 | 跨线程退出标志不可用普通 `bool`（数据竞争 UB）。 |
+| `std::max` / `std::thread` / `std::string` | `<algorithm>` / `<thread>` / `<string>`（C++11） | `std::max(fdmax, cfd)` 更新最大描述符编号；`std::thread` 启动服务端线程（退出前须 `join()`）。 | — |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-05 && cd ~/cs-lab/net-05` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `cat <<'EOF' > net05_select_chat.cpp` | 原样写入源码，`'EOF'` 单引号禁 Shell 变量替换。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net05_select_chat.cpp -o chat` | `-std=c++20 -O2` 标准与优化；`-pthread` 启用多线程库；`-Wall -Wextra` 严格警告；`-o chat` 输出名。 | — |
+| `./chat` | 运行当前目录的 `chat`，验证单线程监控 `lfd` + 多客户端并广播消息。 | 需观察 `timeval` 归零故障时，按 3.3 节改一处重编译对比。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们要用不到 160 行现代 C++20 代码，实现 Beej 书中最著名的 **多人广播聊天室服务器（`selectserver`）**，并在同一个进程里启动 Alice 和 Bob 两个客户端线程进行全自动建链、群聊广播与断连清理验证。

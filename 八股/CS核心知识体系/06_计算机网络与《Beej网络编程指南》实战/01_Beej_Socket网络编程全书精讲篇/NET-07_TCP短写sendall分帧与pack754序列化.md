@@ -28,6 +28,12 @@ tags:
 > - **课程脉络**：上一课 [[NET-06_poll事件驱动与pollserver动态扩容]] ｜ 下一课 [[NET-08_Linux_epoll_LT与ET及Reactor架构]]
 > - **跨科联动**：[[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]] · [[CSAPP-01_整数补码位运算与溢出边界]]
 
+> [!note] 入门过渡与最低通关（先从 2 字节大端头切出 `cat`）
+> 把两个进程想象成在同一台电脑 `127.0.0.1:8080` 上各自拥有独立内存的程序：不能传递内存地址，只能约定字节含义（**协议**）。如果两次发送 `cat` 和 `dog` 被拼成 `catdog`，接收端光靠切片无法区分 `cat|dog` 还是 `ca|tdog`。
+> - **最小帧直觉**：在每条正文前加 **2 字节无符号大端长度头**（只算正文字节数，不含头）。`cat` 后跟空消息编码为 `00 03 63 61 74 00 00`——`03` 是数值 `3`（不是 ASCII `'3'` 即 `0x33`）；解码用 `(length << 8) | byte` 累积，编码用 `(size >> 8) & 0xff` 与 `size & 0xff` 拆出高低字节。
+> - **最低通关**：能把任意字节切片接回上一片，指出当前还差几个字节，并分清“空消息（`00 00`）”“空字节流”和“半帧截断 EOF”三种状态。
+> - **可暂缓**：手写结构体布局与 `pack754` 浮点序列化细节可先跳过，先吃透增量分帧状态机。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -143,6 +149,38 @@ flowchart TB
 >       bswap rax          ; 单条硬件指令将 64 位小端翻转为网络大端序
 >       ret
 >   ```
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节覆盖主实验（`socketpair` + `send_all`/`recv_all` + IEEE 754 大端二进制分帧）及章末 `## 巩固自测与动手改写` 纯内存增量分帧器用到的全部头文件、API 与命令。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `socketpair(AF_UNIX, SOCK_STREAM, 0, sv)` | `<sys/socket.h>`（POSIX；Linux/macOS 支持，**Windows 不原生提供**） | 创建一对已相互连接的匿名本地全双工字节流套接字 `sv[0]`、`sv[1]`。**成功 `0`，失败 `-1` 置 `errno`**。 | 语义与 TCP 完全一致（无消息边界、可能短写），非常适合单机分帧单元测试；Windows 替代用回环 TCP 连接。 |
+| `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP/Unix 流收发。`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`；返回实际推进字节数（可能 `< len`），`-1` 看 `errno`（`EINTR` 重试，`EPIPE`/`ECONNRESET` 终止）。`recv==0` 表示对端有序 EOF。 | 循环 `send_all`/`recv_all` 必须推进 `data + sent` 并缩减剩余长度 `len - sent`；`recv_all` 遇 `0` 必须立刻返回 `false` 防止死循环！ |
+| `htonl` / `ntohl` / `htons` / `ntohs` | `<arpa/inet.h>`（POSIX） | 32 位（帧长）与 16 位（`symbol_id`）主机序 ↔ 网络大端序。 | 帧长解包后必须先校验上下界（`kMinBodySize <= body_len <= kMaxFrameSize`），防内存炸弹和无符号下溢！ |
+| `htobe64` / `be64toh` | `<endian.h>`（**Linux glibc 扩展**；非 POSIX 标准） | 64 位无符号整数主机序 ↔ 大端序（用于 IEEE 754 `double` 转成的 `uint64_t`）。 | macOS 需用 `<libkern/OSByteOrder.h>` 的 `OSSwapHostToBigInt64`；Windows 用 `_byteswap_uint64`；C++23 起有标准 `std::byteswap`。 |
+| `std::bit_cast<To>(from)` | `<bit>`（**C++20**） | 在两个**大小相等、可平凡复制**的类型间安全按位重解释（如 `double` ↔ `uint64_t`），零 UB、零运行时开销。 | **C++17 无 `std::bit_cast`**，须用 `std::memcpy(&u64, &dbl, sizeof(u64))` 实现同效！严禁 `*reinterpret_cast<uint64_t*>(&dbl)`（违反 strict aliasing）。 |
+| `std::memcpy` | `<cstring>`（C++98） | 按字节写入/读出不对齐的协议字段（如偏移 `+6` 处的 8 字节价格）。 | 避开 ARM/SPARC 上未对齐强转触发的 `SIGBUS` 与未定义行为。 |
+| `std::vector<uint8_t>`（`data`/`size`/`insert`） / `uint8_t`~`uint64_t` | `<vector>` / `<cstdint>`（C++11） | 定宽无符号整数与连续字节缓冲；`merged.insert(merged.end(), f1.begin(), f1.end())` 拼接两帧模拟粘包。 | 按声明 `body_len` 分配前务必先检查上限！ |
+| `std::string`（`assign`/`push_back`/`clear`/`substr`） | `<string>`（C++11） | `out.note.assign(ptr, len)` 从无 `'\0'` 的原始载荷精准赋值；章末模型用 `push_back`/`clear`/`substr` 模拟任意分片。 | 读取 `char` 字节做移位前必须强转 `unsigned char`，防有符号 `char` 负值发生符号扩展污染高位！ |
+| `std::fixed` / `std::setprecision` | `<iomanip>`（C++98） | 固定小数点格式与小数位数（如 `6` 位），均为粘性流状态。 | — |
+| `close` / `usleep` / `errno` / `EINTR` / `std::thread` | `<unistd.h>` / `<cerrno>` / `<thread>` | 关 fd、20ms 人工拆包延迟、`errno` 检查与后台发送线程（须 `join()`）。 | — |
+| `std::length_error` / `std::runtime_error` / `std::logic_error` | `<stdexcept>`（C++11） | 章末 C++17 增量分帧模型用于区分超长帧、截断/失败状态与断言违背。 | — |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-07 && cd ~/cs-lab/net-07` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing` | `-std=c++20` 必需（`std::bit_cast`）；`-O2` 顺带暴露潜在 aliasing UB；`-pthread` 供 `std::thread` 链接；`-Wall -Wextra` 严格警告；`-o framing` 输出名。 | 编译章末 C++17 增量分帧模型改用 `-std=c++17`，无需 `-pthread`。 |
+| `./framing` | 运行实验，验证 4B 长度头被 3B+1B 拆断且两帧粘连时仍能精确还原两帧与负数浮点。 | 若在非 Linux 平台运行需替换 `<endian.h>` 与 `socketpair`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -398,6 +436,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
   std::memcpy(out.data() + 6, &net_px, sizeof(net_px));
   ```
 
+### 4.3 踩坑 3：混淆“空消息 / 空流 / 半帧截断”，或企图跳字节重同步
+
+- **三类结束态不能共用哨兵**：空消息（收到 `\x00\x00`）应向 `messages` 提交一条空正文 `""`；无残留的空流在 EOF 时 `finish()` 正常通过且无消息；残留半个头或正文未齐时 EOF 必须抛错。
+- **超长声明立即锁定失败状态**：长度头声明超过上限时，绝不按不可信输入预分配内存，也不要“跳几个字节找下一帧头”（正文里可能碰巧有像头的字节）。应立刻置 `failed_ = true` 并拒绝后续 `feed()`。
+- **单帧上限不等于总内存上限**：即使单帧限制为 `8` 字节（教学值）或 `1MB`，若上层不及时消费 `messages` 队列，内存仍会持续膨胀。
+- **读取字节先转 `unsigned char`**：避免平台 `char` 为有符号时发生符号扩展，把 `0x80..0xFF` 错当成高位全 `1` 的负数拼入长度。
+
 ---
 
 ## 五、自测与面试追问
@@ -423,6 +468,214 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
 - [ ] 彻底摒弃“一次 `send` 对应一次 `recv`”的错觉，能独立手写带 `EINTR` 重试与 `MSG_NOSIGNAL` 保护的 `send_all` / `recv_all`
 - [ ] 已在本地分步编译运行 `net07_framing.cpp`，验证“第一帧 4B 头部被拆成 3B+1B 且两帧粘连”下的 100% 精确还原
 - [ ] 牢记 `std::memcpy` + `std::bit_cast` + `kMinBodySize/kMaxFrameSize` 防未对齐崩溃、防严格别名 UB、防 OOM 的二进制编解码铁律
+
+---
+
+## 巩固自测与动手改写
+
+### 增量分帧教学机制模型（纯内存 C++17，非真实 socket 实测）
+
+> [!warning] 实验边界说明
+> 下面的 `encode` + `Decoder` 是**纯内存教学机制模型**（用 `substr` 与逐字节循环模拟任意接收切片，**没有创建真实 socket，非真实网络/TCP 实测**），与上文 Linux `socketpair` 实验互补：它专门训练跨任意切片的增量状态机心智。
+
+**预测**：如果只收到 `00 01 00 00` 就遇到字节流结束（EOF），已经交付了几条消息？`finish()` 能通过吗？
+
+> [!hint]- 找不到分界时
+> 先圈出第一个 2 字节头，再按头里声明的长度圈出正文。
+
+> [!hint]- 还分不清零字节用途时
+> 第三个零已被第一帧正文占用；数数第二个头还剩几个字节。
+
+> [!tip]- 展开核对
+> 已交付 `1` 条消息，其正文是单个值为 `0` 的字节（`\x00`）。第四个字节只开了半个头，`header_bytes_ == 1 != 0`，所以 EOF 调用 `finish()` 时抛出截断异常。若再补一个 `\x00`，第二条才是合法空消息。
+
+#### 执行轨迹表（以 7 字节 `encode("cat") + encode("")` 分片喂入为例）
+
+| 喂入字节片段 | `header_bytes_` | `length_` | `body_` | `messages` 输出 | 状态解释 |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| `\x00` | `1` | `0` | `""` | `[]` | 仅收到半个长度头，等待下一片。 |
+| `03 63` | `2` | `3` | `"c"` | `[]` | 头收齐得长度 `3`（`<= 8`），`c` 存入 `body_` 但未满 `3` 字节。 |
+| `at\x00` | `1` | `0` | `""` | `["cat"]` | `a`、`t` 补齐第一帧并提交清零；末字节 `\x00` 开启第二帧头。 |
+| `\x00` | `0` | `0` | `""` | `["cat", ""]` | 第二帧长度头为 `0`，当场提交空消息并重置。 |
+| `finish()` | `0` | `0` | `""` | `["cat", ""]` | 无残留半帧、未失败，正常结束。 |
+
+```cpp
+// C++17 纯内存分帧器（教学机制模型，无真实 socket；练习改写起点）
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+std::string encode(const std::string& body) {
+    if (body.size() > 8) throw std::length_error("frame too large");
+    // 长度是字节数；两字节无符号大端，后跟正文；空消息也合法。
+    std::string wire;
+    wire.push_back(static_cast<char>((body.size() >> 8) & 0xff));
+    wire.push_back(static_cast<char>(body.size() & 0xff));
+    wire += body;
+    return wire;
+}
+
+class Decoder {
+    unsigned header_bytes_ = 0;
+    std::uint16_t length_ = 0;
+    std::string body_;
+    bool failed_ = false;
+public:
+    std::vector<std::string> messages;
+    void feed(const std::string& bytes) {
+        if (failed_) throw std::runtime_error("decoder failed");
+        for (unsigned char byte : bytes) { // 避免 char 的符号扩展。
+            if (header_bytes_ < 2) {
+                length_ = static_cast<std::uint16_t>((length_ << 8) | byte);
+                ++header_bytes_;
+                if (header_bytes_ != 2) continue;
+                if (length_ > 8) { // 在按声明长度分配或等待正文之前检查。
+                    failed_ = true;
+                    throw std::length_error("frame too large");
+                }
+                if (length_ != 0) continue;
+            } else {
+                body_.push_back(static_cast<char>(byte));
+                if (body_.size() != length_) continue;
+            }
+            messages.push_back(body_); // 长度为 0 或正文已完整，恰好提交一帧。
+            body_.clear();
+            header_bytes_ = 0;
+            length_ = 0; // 同一 feed 剩余字节继续作为下一帧解析。
+        }
+    }
+    void finish() const {
+        if (failed_ || header_bytes_ != 0)
+            throw std::runtime_error("truncated or invalid frame");
+    }
+};
+
+int main() {
+    try {
+        const std::string wire = encode("cat") + encode("");
+        // 穷举每个二段切分点，包括空切片；结果应与输入分块无关。
+        for (std::size_t split = 0; split <= wire.size(); ++split) {
+            Decoder decoder;
+            decoder.feed(wire.substr(0, split));
+            decoder.feed(wire.substr(split));
+            decoder.finish();
+            if (decoder.messages != std::vector<std::string>{"cat", ""})
+                throw std::logic_error("split changes messages");
+        }
+        Decoder bytewise;
+        for (char byte : wire) bytewise.feed(std::string(1, byte));
+        bytewise.finish();
+        bool truncated = false, oversized = false;
+        try {
+            Decoder bad;
+            bad.feed(encode("cat").substr(0, 4));
+            bad.finish();
+        } catch (const std::runtime_error&) { truncated = true; }
+        try {
+            Decoder bad;
+            bad.feed(std::string("\0\x09", 2));
+        } catch (const std::length_error&) { oversized = true; }
+        Decoder boundary;
+        boundary.feed(encode(std::string(8, 'x')));
+        boundary.finish();
+        if (!truncated || !oversized || boundary.messages.size() != 1)
+            throw std::logic_error("boundary test failed");
+        std::cout << "splits=8 messages=2 truncated=1 oversized=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> TCP 为什么需要应用层分帧，连续两次 `send` 能否决定两次 `recv` 的边界？
+
+> [!tip]- 回答后核对
+> TCP 提供有序字节流，不保存应用调用对应的消息边界。两次发送可能被一次接收合并，也可能被多次接收拆开；分帧必须依靠协议定义的长度、分隔符或固定格式，不能依靠调用次数或网络包大小。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 新学
+
+> [!question] 检查 2/6
+> 两字节长度头的含义是什么，空消息怎样表示？
+
+> [!tip]- 回答后核对
+> 长度为无符号大端，单位是正文字节，不含两个头字节，教学示例范围限定 `0` 至 `8`。空消息是两个零字节，解析后仍应交付一条空正文；字符串字节数不等于字符数，包含 NUL 时仍要按显式长度处理。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 收到 `0`、`3`、`c` 三个字节后，`Decoder` 为什么不能交付 `cat`？
+
+> [!tip]- 回答后核对
+> 前两个字节只声明正文长度 `3`，随后只有一个正文 `c`，`header_bytes_` 已为 `2`、`body_.size()` 为 `1`。必须保存状态等待剩余两字节；`feed` 返回仅表示当前切片处理完，既不是完整消息也不是 EOF。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> 为什么 `length > 8` 要在完整头读到时立即拒绝，而不是先分配声明的长度？
+
+> [!tip]- 回答后核对
+> 声明来自不可信输入，先按它分配或等待会让对端控制内存与时间预算。完整头到齐就检查上限，非法后标记失败并终止此协议解析；没有重同步定义时不能随便跳字节继续。单帧上限仍不限制 `messages` 累积总量，需要另外消费与限额。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 为什么不能把网络缓冲区强转成 `uint16_t*` 直接取长度？
+
+> [!tip]- 回答后核对
+> 缓冲区可能不满足 `uint16_t` 对齐与对象访问规则，本机字节序也未必是大端。应逐字节按无符号值组合，或用适当复制及 `ntohs`；直接发送结构体内存还会暴露填充、指针与实现相关布局，不能形成可移植协议。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 巩固
+
+> [!question] 检查 6/6
+> `finish` 检查到半帧 EOF、空流 EOF 与一条空消息有什么区别？
+
+> [!tip]- 回答后核对
+> 半个头或声明正文尚未齐全时 `finish` 必须失败；没有残留的空字节流可以正常结束但没有消息；两个零头字节表示一条已完成的空消息。三者不能统一用空字符串作为错误哨兵，应分别保存完成列表与错误状态。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的纯内存 C++17 分帧器，把正文上限改成 `16`，增加含 NUL 的 `std::string("a\0b", 3)` 三字节正文往返测试，穷举单条 `cat` 帧的截断位置。验收：任意切分不改变结果，非法长度与截断均被拒绝。
+
+> [!hint]- 卡住时先看提示
+> 思路：修改正文上限常量为 `16`；用包含 `\0` 的 3 字节内容验证解析依赖“长度字段”而非 C 字符串结尾。穷举每个截断位置，确认未收全前一律不误判为完整帧。
+
+> [!tip]- 参考方法与验收
+> 把 `encode` 与 `Decoder` 的两处 `8` 改为同一个 `16` 上限；增加 `body = std::string("a\0b", 3)`，用 `encode` 后按单字节喂入，比较 `messages[0] == body` 与 `size() == 3`。对 `encode("cat")`，前缀长度 `1`、`2`、`3`、`4` 的 `Decoder.finish()` 都须抛截断错误，长度 `0` 空流合法、长度 `5` 完整帧成功。再测正文长度 `16` 成功、头声明 `17` 立即失败；不要用 `strlen` 或终端显示判断 NUL。异常后丢弃该 `Decoder`，不擅自承诺内存分配失败可恢复。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

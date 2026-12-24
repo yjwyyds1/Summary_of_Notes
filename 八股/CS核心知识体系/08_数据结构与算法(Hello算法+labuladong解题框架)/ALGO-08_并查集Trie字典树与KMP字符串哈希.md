@@ -162,6 +162,32 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::iota(first, last, val)` | `<numeric>`（C++11） | 用从 `val` 递增的连续值填充区间，一行初始化并查集 `parent[i] = i` | 同族有 `std::accumulate`、`std::partial_sum`（求前缀和） |
+| `std::array<int, 26>`（`.fill(-1)`） | `<array>`（C++11） | 定长栈/内嵌数组；`fill(-1)` 将 26 个子节点下标全部置空哨兵 `-1` | 比 `Node* next[26]` 省一半内存，配合 `vector` 数组池避免零散堆分配 |
+| `std::vector<T>`（`emplace_back` / `assign(n, v)` / `push_back` / `size` / `empty`） | `<vector>`（C++98；`emplace_back` C++11） | 动态数组；`assign(n + 1, 0)` 重置长度与初值 | **生死坑**：`nodes_[cur].next[idx] = alloc()` 严禁写在同一语句，先 `emplace_back()` 再通过下标写入，防扩容搬家使左值引用失效 |
+| `std::swap(a, b)` / `std::pair<uint64_t, uint64_t>` | `<utility>`（C++98；`swap` 在 C++11 起从 `<algorithm>` 移入 `<utility>`） | `swap` 交换两变量（按大小合并保证大树作根）；`pair` 封装双模哈希返回值 | `pair` 自带按字典序的 `==` 运算符，可直接比对两子串哈希相等 |
+| `uint64_t` | `<cstdint>`（C++11） | 固定 64 位无符号整数，防 `h * B` 乘法溢出 32 位 | **避坑**：滚动哈希减法前必先 **`+ M1`** 再 `% M1`，防止无符号减法下溢回绕成 $2^{64}$ 量级乱码 |
+| `std::string`（`size()` / `empty()`） | `<string>`（C++98） | 字符串容器；字符转哈希码时先转 `unsigned char` 再 `+ 1ULL` | `+ 1ULL` 避免 `'a'` 映射为 `0` 导致 `"a"` 与 `"aa"` 碰撞 |
+| `assert(expr)` / `std::cout` / `std::boolalpha` | `<cassert>` / `<iostream>`（C++98） | 断言与输出；`std::boolalpha` 让后续 `bool` 输出为 `true`/`false` 而非 `1`/`0` | `boolalpha` 是粘性流操纵符，影响之后的全部布尔输出，可用 `noboolalpha` 恢复 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo-08 && cd ...` | `-p` 递归创建目录且重复执行不报错；`&&` 成功后切目录 | PowerShell 5.1 请拆分执行或用 `;` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 开启 C++20、二级优化及常规+额外告警 | 帮助拦截 `char` 下标或有符号/无符号混比风险 |
+| `-o exp1_dsu_trie && ./exp1_dsu_trie` | 指定生成二进制文件名，编译成功后再运行 | 两个实验各自独立编译，输出互不覆盖 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将四个核心组件拆分为**两个独立可编译运行的实验**：

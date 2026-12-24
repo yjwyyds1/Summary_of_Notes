@@ -29,6 +29,11 @@ tags:
 > - **课程脉络**：上一课 [[NET-07_TCP短写sendall分帧与pack754序列化]] ｜ 下一课 [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
 > - **跨科联动**：[[OS-07_VFS_inode页缓存与WAL崩溃一致性]] · [[OS-06_死锁四大条件与锁序破环防线]]
 
+> [!note] 入门过渡与最低通关（就绪不等于完成，事件要绑定连接代数）
+> 如果唯一线程堵在客户 A 的阻塞 `recv` 上，已发来 `ab` 的客户 B 也被迫等待；全改非阻塞后盲目轮询又会空转烧 CPU。把多个 `fd` 交给 `poll`/`epoll` 集中等待、醒来只处理有通知的对象再回去等，就是**事件循环**。例如 `poll` 返回 `1` 表示有 `1` 个表项的 `revents` 非零（不是读到了 `1` 字节）；哪怕同时带多个标志也只算一个表项。
+> - **最低通关**：能手填每轮事件后的剩余待发字节、`want_write`（写关注）和关闭状态，并说明为什么必须用连接代数（`generation`）过滤 `fd` 复用后的迟到旧事件。
+> - **可暂缓**：主从 Reactor 与多线程异步回调可在掌握单线程事件状态机后再深入。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -121,6 +126,38 @@ flowchart TD
 >   accept4(3, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC) = 5   # 一次调用直接拿到非阻塞 cfd
 >   accept4(3, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC) = -1 EAGAIN (队列已彻底接空)
 >   ```
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] **`epoll` 与 `accept4` 是 Linux 专属接口**（macOS/BSD 用 `kqueue`，Windows 用 IOCP / `WSAPoll`）；本节同时覆盖主实验与章末 `## 巩固自测与动手改写` 纯内存事件循环模型。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `epoll_create1(flags)` | `<sys/epoll.h>`（**Linux 专属**） | 创建 epoll 实例（内核红黑树 + 就绪双向链表）并返回 `epfd`。常用 `flags=EPOLL_CLOEXEC`（`exec` 时自动关闭防泄漏）。**失败 `-1` 置 `errno`**。 | 替代老旧 `epoll_create(size)`（`size` 自 Linux 2.6.8 起已忽略但仍须 `> 0`）。用完须 `close(epfd)`。 |
+| `epoll_ctl(epfd, op, fd, event)` | `<sys/epoll.h>`（Linux 专属） | 增/改/删关注事件：`op` 取 `EPOLL_CTL_ADD` / `EPOLL_CTL_MOD` / `EPOLL_CTL_DEL`。**成功 `0`，失败 `-1` 置 `errno`**（重复添加 `EEXIST`、未注册 `ENOENT`）。 | Linux 2.6.9+ 下 `EPOLL_CTL_DEL` 的 `event` 可传 `nullptr`。**销毁连接应先 `DEL` 再 `close(fd)`**，防多进程/重复 `dup` 导致幽灵事件。 |
+| `epoll_wait(epfd, events, maxevents, timeout_ms)` | `<sys/epoll.h>`（Linux 专属） | 阻塞等待就绪事件，只把**真正就绪**的 `n` 项拷入 `events` 数组（`O(活跃数)`）。`timeout_ms=-1` 永久等待，`0` 非阻塞。**返回就绪数 `n`；`0` 超时；`-1` 失败（`EINTR` 应重试）**。 | `events` 是输出缓冲，无需每次重新传入全量监听表；`maxevents` 必须 `> 0`。 |
+| `EPOLLIN` / `EPOLLOUT` / `EPOLLET` / `EPOLLRDHUP` / `EPOLLHUP` / `EPOLLERR` | `<sys/epoll.h>`（Linux 专属） | `EPOLLIN` 可读；`EPOLLOUT` 可写；`EPOLLET` **边缘触发**（仅状态跳变通知 1 次）；`EPOLLRDHUP` 对端半关闭（`FIN`）；`EPOLLHUP`/`EPOLLERR` 强制上报挂断与错误。 | **`EPOLLET` 必须配非阻塞 fd 并循环 `accept`/`recv` 到 `EAGAIN`！** 切忌常驻注册 `EPOLLOUT`（发送缓冲未满会疯狂空转），应按需 `MOD` 开启、写完即关。 |
+| `accept4(lfd, addr, addrlen, flags)` | `<sys/socket.h>`（**Linux 扩展**） | 比 `accept()` 多一次原子标志设置：传 `SOCK_NONBLOCK \| SOCK_CLOEXEC` 省去额外 `fcntl()` 系统调用。**失败 `-1` 置 `errno`**（`EAGAIN` 表示队列已接空）。 | `socket()` 同样支持直接 `SOCK_STREAM \| SOCK_NONBLOCK \| SOCK_CLOEXEC`。非 Linux 平台须改用 `accept` + `fcntl`。 |
+| `send` / `recv` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `connect` | `<sys/socket.h>`（POSIX） | TCP 建连与收发。ET 模式下 `recv` 须循环到 `EAGAIN`/`EWOULDBLOCK` 或 `0`(EOF)；`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`。 | 若某 `fd` 提前被关闭且号被新连接复用，事件循环应结合逻辑 `generation` 代数过滤陈旧通知（见章末模型）。 |
+| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | 启动同步管道、关闭描述符与收尾等待。 | — |
+| `signal(SIGPIPE, SIG_IGN)` / `htonl` / `htons` / `INADDR_LOOPBACK` | `<csignal>` / `<arpa/inet.h>` / `<netinet/in.h>` | 忽略 `SIGPIPE` 与回环地址大端转换。 | — |
+| `std::vector<epoll_event>` | `<vector>`（C++11） | 就绪事件输出数组（`events.data()`、`events.size()`）。 | 可在 `n == events.size()` 时适度扩容。 |
+| `std::string`（`append`/`empty`/`data`/`size`/`clear`） / `std::atomic<bool>` / `std::thread` / `errno` | `<string>` / `<atomic>` / `<thread>` / `<cerrno>` | 收集分批 `recv` 字节（`received.append(buf, r)`）、原子退出标志与工作线程。 | — |
+| `std::min` / `std::logic_error` | `<algorithm>` / `<stdexcept>` | 章末 C++17 纯内存事件循环模型使用（`std::min<std::size_t>(1, remaining)` 模拟 1B 短写）。 | — |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-08 && cd ~/cs-lab/net-08` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o epoll_et` 输出名。 | 仅限 **Linux**（含 WSL2）编译运行；Windows 原生无法找到 `<sys/epoll.h>`。 |
+| `./epoll_et` | 运行实验，验证 1 次 `epoll_wait` 唤醒后内层 `while` 分 3 次 `recv`（16+16+11）排干 43B 并遇 `EAGAIN` 退出。 | 编译章末 C++17 纯内存事件循环模型用 `-std=c++17`，跨平台可跑。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -400,6 +437,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
   close(fd);                                   // 再 close(fd) 释放描述符
   ```
 
+### 4.3 踩坑 3：`POLLHUP` 直接丢弃待发缓冲、忽略 `epoll_ctl` 失败与裸指针判代数
+
+- **`POLLHUP` 与可读可共存，EOF 后仍需排空待发响应**：`POLLERR`/`POLLHUP`/`POLLNVAL` 即使未订阅也可能出现在 `revents`；应先按非阻塞结果读完可用字节，且若待发队列尚未写空，不能立刻丢弃关闭连接。
+- **`epoll_ctl` 并非永不失败**：`ADD`/`MOD`/`DEL` 都有错误返回值，必须检查并按失败路径清理资源。
+- **不能先解引用已释放裸指针再读 `generation`**：`fd` 会被系统复用，生产环境应通过“稳定槽位表 + 代数 `generation`”验证逻辑连接身份，绝不能把已 `delete` 对象的裸指针留在 `data.ptr` 中等待迟到事件来解引用。
+- **`poll` 被 `EINTR` 打断要按绝对截止时间重算剩余 `timeout_ms`**，防止每次重置相对时长造成总等待无限拉长。
+
 ---
 
 ## 五、自测与面试追问
@@ -425,6 +469,194 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 - [ ] 能脱口而出 `epoll` 内核红黑树 `rbr`、中断回调 `ep_poll_callback` 与就绪双链表 `rdllist` 的协作流程
 - [ ] 已在本地分步编译运行 `net08_epoll_et.cpp`，确认 16B 小缓冲分 3 次循环排干 43B 载荷，并亲手测试去掉 `while` 后的 ET 卡死现象
 - [ ] 牢记 ET 强制 `O_NONBLOCK` 循环至 `EAGAIN`、`EPOLLOUT` 按需启停、先 `DEL` 后 `close` 以及主从 Reactor 架构分工
+
+---
+
+## 巩固自测与动手改写
+
+### 非阻塞事件循环与代数过滤教学机制模型（单线程确定性脚本，非真实 `poll`/`epoll` 实测）
+
+> [!warning] 实验边界说明
+> 下面的代码是**纯单线程确定性就绪事件教学机制模型**（用预设事件列表模拟可读、短写 1 字节、EOF 与旧代数迟到事件，**不是 `poll`/`epoll` 封装或真实 I/O 实测，也不是完整 ET 循环**），专门用于练熟“跨事件保存偏移、按需开关 `want_write`、代数过滤旧事件”的状态机。
+
+**预测**：已经写出 `a`（`pending="ab", offset=1`）后，先收到旧版本 `generation=6` 的可写通知，紧接着当前版本 `generation=7` 读到 EOF。还要等几次有效写通知才能关闭？
+
+> [!hint]- 分不清哪条通知有效时
+> 先删去无权操作当前连接的旧代数事件。
+
+> [!hint]- 还拿不准能否关闭时
+> 用 `pending.size() - offset` 算还剩多少未发送字节。
+
+> [!tip]- 展开核对
+> 还要等 `1` 次。旧事件 `6 != 7` 直接跳过；EOF 只把 `read_eof` 置真，还剩 `b` 未发，不能立刻关闭。直到下次写完 `b` 才清空缓冲、取消写关注（`want_write = false`）并关闭。如果发空后仍订阅可写，空队列也会让事件循环反复醒来空转。
+
+#### 事件轨迹与状态变化表
+
+| 事件序号 | 输入 `(gen, R, W)` | `pending` / `offset` | `sent` | `want_write` | `read_eof` / `closed` | 行为说明 |
+| :---: | :--- | :--- | :--- | :---: | :---: | :--- |
+| 1 | `(7, true, false)` | `"ab"` / `0` | `""` | `true` | `false / false` | `readable()` 连读 `"a"`、`"b"` 直到遇 `again` 停止。 |
+| 2 | `(7, false, true)` | `"ab"` / `1` | `"a"` | `true` | `false / false` | `writable()` 短写 `"a"`，`offset < 2`，保持写关注。 |
+| 3 | `(6, true, true)` | `"ab"` / `1` | `"a"` | `true` | `false / false` | `6 != 7` 命中陈旧代数过滤，`++stale`（变为 `1`），不推任何状态。 |
+| 4 | `(7, true, false)` | `"ab"` / `1` | `"a"` | `true` | `true / false` | 读到 `eof` 置 `read_eof=true`，但 `want_write` 仍为真暂不关闭。 |
+| 5 | `(7, false, true)` | `""` / `0` | `"ab"` | `false` | `true / true` | 排出 `"b"` 后清空缓冲、取消写关注，满足 `read_eof && !want_write` 关闭。 |
+
+```cpp
+// C++17：单线程、确定性就绪事件模拟（教学机制模型，无真实 poll/epoll）。
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+enum class ReadKind { data, again, eof };
+struct Read { ReadKind kind; std::string bytes; };
+struct Event { unsigned generation; bool readable; bool writable; };
+struct Connection {
+    unsigned generation = 7; // 逻辑连接代数，不能只用可复用的 fd 数字。
+    bool read_eof = false, closed = false, want_write = false;
+    std::string pending, sent;
+    std::size_t offset = 0, next_read = 0;
+    std::vector<Read> reads{{ReadKind::data, "a"}, {ReadKind::data, "b"},
+                            {ReadKind::again, ""}, {ReadKind::eof, ""}};
+};
+
+void readable(Connection& connection) {
+    // 每次就绪都读到 again；真实非阻塞 socket 对应读到 EAGAIN。
+    while (!connection.read_eof) {
+        if (connection.next_read == connection.reads.size())
+            throw std::logic_error("read script exhausted");
+        const auto& result = connection.reads[connection.next_read++];
+        if (result.kind == ReadKind::again) break;
+        if (result.kind == ReadKind::eof) {
+            connection.read_eof = true;
+            break; // EOF 后不再读，但已经排队的回声仍需发送。
+        }
+        connection.pending += result.bytes;
+        connection.want_write = true;
+    }
+}
+void writable(Connection& connection) {
+    if (!connection.want_write) return;
+    const auto n = std::min<std::size_t>(1, connection.pending.size() - connection.offset);
+    connection.sent.append(connection.pending, connection.offset, n);
+    connection.offset += n; // 模拟每轮只能短写 1 字节。
+    if (connection.offset == connection.pending.size()) {
+        connection.pending.clear();
+        connection.offset = 0;
+        connection.want_write = false; // 无待发数据，取消可写订阅，避免空转。
+    }
+}
+
+int main() {
+    try {
+        Connection connection;
+        const std::vector<Event> events{
+            {7, true, false}, {7, false, true}, {6, true, true},
+            {7, true, false}, {7, false, true}};
+        int stale = 0;
+        for (const auto& event : events) {
+            if (event.generation != connection.generation) { ++stale; continue; }
+            if (connection.closed) continue;
+            if (event.readable && !connection.read_eof) readable(connection);
+            if (event.writable) writable(connection);
+            if (connection.read_eof && !connection.want_write) connection.closed = true;
+        }
+        if (connection.sent != "ab" || !connection.closed || connection.want_write || stale != 1)
+            throw std::logic_error("event state failed");
+        std::cout << "sent=ab stale=1 closed=1 write_interest=0\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> 非阻塞 I/O 和 `poll` 各自解决什么？就绪为什么不等于完成？
+
+> [!tip]- 回答后核对
+> 非阻塞使当前无法推进的读写返回 `EAGAIN` 而不长期阻塞，多路复用让应用等待多个描述符的就绪机会。机会只表示可尝试，可能得到少量数据、EOF 或错误，也可能因状态变化再次 `EAGAIN`；完整消息、完整发送和业务成功仍由应用状态机判定。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 新学
+
+> [!question] 检查 2/6
+> `poll` 的 `events`、`revents`、返回值怎样读？`POLLHUP` 能否直接丢弃缓冲区？
+
+> [!tip]- 回答后核对
+> `events` 是请求关注，`revents` 是本次实际状态；正返回值为有事件的数组项数，`0` 为等待超时，`-1` 看 `errno`。`POLLERR/POLLHUP/POLLNVAL` 即使未订阅也需处理，`HUP` 可与可读同时出现，先按非阻塞结果处理仍可取出的字节，再检查 EOF 与半帧，不能直接丢弃。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 在上面事件模型中，第一次可读、第一次可写、第二次可读之后分别保存什么？
+
+> [!tip]- 回答后核对
+> 第一次可读把 `a`、`b` 追加 `pending`，读到 `again` 返回；第一次可写只发送 `a`，`offset=1` 且 `want_write=true`；第二次可读取 EOF，只设置 `read_eof`，不立刻关闭，因为 `b` 还待发。最后一次可写排出 `b` 才清缓冲、取消可写关注并关闭。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> 无数据时为什么取消可写订阅？若用 ET，只读一次有何风险？
+
+> [!tip]- 回答后核对
+> socket 可能持续可写，无待发数据仍订阅会造成循环空转。ET 不承诺因旧数据残留就再次通知，通常需非阻塞读到 `EAGAIN`；若为公平性提早让出，应把连接加入应用待处理队列继续推进。脚本模型靠预设后续事件，不能称完整 ET 实现。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> `fd` 数字复用时，仅用 `fd` 识别异步结果为何危险？`generation` 还需要什么寿命保障？
+
+> [!tip]- 回答后核对
+> 旧连接关闭后新连接可能取得同一 `fd`，迟到事件只按数字会误操作新会话。稳定槽位加 `generation` 可检查身份，但不能先解引用已释放的裸指针再读 `generation`；应先通过仍有效的表项验证。示例仅用一个活着的值对象演示代数过滤。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 巩固
+
+> [!question] 检查 6/6
+> 单线程事件循环为什么仍要关闭协议，何时可释放 `Connection`？
+
+> [!tip]- 回答后核对
+> 虽然没有并发数据竞争，仍有跨事件的未完成读写、回调和排队结果。必须停止接纳、按约定排空或取消、撤销关注、使旧身份失效后才能释放。脚本模型选择读 EOF 后排空回声再 `closed`，若业务改成立即取消，验收与失败结果也要一起重订。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的事件循环教学模型，把输入扩成 `abc`，写预算仍每轮 `1` 字节，补足三次可写事件，插入两个旧代数事件。验收：`sent=abc`、`stale=2`、EOF 后排空关闭、`write_interest=0`。
+
+> [!hint]- 卡住时先看提示
+> 思路：输入扩成 `"abc"` 且每轮写 `1` 字节，刚好需要三次可写事件才写完并清除写兴趣。插入两个旧代数事件后确认都被丢弃并记入 `stale=2`。
+
+> [!tip]- 参考方法与验收
+> `reads` 在 `again` 前添加 `{ReadKind::data, "c"}`；`events` 保留首次 `read`，安排三次 `generation=7` 的 `writable`，使第二次 `read`（EOF）发生在仍有字节待发时；插入两条 `generation=6` 事件。更新最终断言为 `sent == "abc"`、`stale == 2`、`closed` 且 `!want_write`。陈旧事件不能推进 `next_read` 或 `offset`，发送仍逐字节推进，不能靠一次全写绕过跨事件状态。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

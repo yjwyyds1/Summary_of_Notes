@@ -128,6 +128,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::array<int, 256> win{}` | `<array>`（C++11） | 栈上定长连续数组，加 `{}` 值初始化为全 `0` | ASCII 滑窗桶首选 `array<int, 256>`（1 KB 命中 L1d Cache），**务必把 `char` 转 `unsigned char` 当下标**防负下标越界 |
+| `std::vector<T>`（构造 `(n + 1, 0)` / `operator[]` / `==`） | `<vector>`（C++98） | 动态数组；前缀和与差分统一开 `n + 1` 槽位消除 `l == 0` / `r == n - 1` 边界特判 | 前缀和元素用 `long long` 累加防 `int` 溢出；`==` 按元素逐个比较两个同类型 `vector` |
+| `std::unordered_map<long long, int>`（`reserve` / `find` / `end` / `operator[]`） | `<unordered_map>`（C++11） | 哈希表；`find(k)` 未找到返回 `end()`，**不会**偷偷插入新键 | `operator[]` 查不到会默认插入 `0`；本题“先 `find` 查 `sum - k`、后 `++prefix_cnt[sum]`”，C++20 可用 `contains(k)` 判断存在性；`reserve(n + 1)` 预留桶减少 rehash |
+| `std::string`（`size()` / `substr(pos, count)`） | `<string>`（C++98） | 字符串容器；`substr(start, len)` 返回从 `start` 起最多 `len` 字符的新副本 | 第二参数是**长度**而非结束下标！`string_view`（C++17）可零拷贝切视图，但不能返回指向局部串的视图 |
+| `INT_MAX` | `<climits>`（C++98） | 32 位有符号 `int` 最大值（常见平台 `2147483647`），用作最小长度初始哨兵 | 同族有 `INT_MIN`、`LLONG_MAX`、`LLONG_MIN`；也可改用 `<limits>` 的 `std::numeric_limits<int>::max()`；**切忌对 `INT_MAX` 做 `+ 1`**（UB） |
+| `assert(expr)` | `<cassert>`（C++98） | 运行期断言宏；`expr` 为假直接中止程序 | 只用于验证契约，加 `-DNDEBUG` 会被移除 |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流 | 批量打印用 `'\n'` 代替 `std::endl` |
+| 结构化绑定 `const auto& [l, r, val]` / 带初始化 `if (auto it = ...; it != end)` | C++17 语言特性 | 直接解包 `array<int, 3>` 成员；把 `it` 作用域限制在 `if` 分支内 | 避免变量名污染外层循环；本课以 `-std=c++20` 编译，向下兼容 C++17 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo02-array-window && cd ...` | `-p` 递归创建目录且已存在不报错；`&&` 确保创建成功后才 `cd` | Windows PowerShell 5.1 请拆分命令或用 `;` |
+| `g++ -std=c++20 -O2` | 启用 C++20 标准与二级优化 | 若要验证 C++17 兼容性，可将 `-std=c++20` 换为 `-std=c++17` |
+| `-Wall -Wextra` | 打开常规与额外编译期警告（如符号混用、未用变量、漏 `return`） | 建议所有实验默认带上，及时发现 `int` 与 `size_t` 混比 |
+| `-g -fsanitize=address,undefined` | `-g` 保留行号；同时挂载 ASan（内存越界）与 UBSan（有符号溢出/负下标等 UB） | 逗号分隔多个消毒器；若在 `exp3` 把 `unsigned char` 改成 `char` 并输入中文，ASan 会立刻报警 |
+| `-o exp1` / `./exp1` | 指定输出可执行文件名为 `exp1`；`./` 执行当前目录程序 | 编译失败时 `&& ./exp2` 不会误运行旧二进制 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将本课三个核心算法拆分为 **3 个独立最小可运行实验**，每看懂一个模板就能立刻在终端编译验证。

@@ -133,6 +133,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本章实现为**纯标准库、跨平台**内存 4 阶 B+ 树（`MiniBPlusTree`），并在踩坑节给出 MySQL DDL/SQL 索引最佳实践对照。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::lower_bound(first, last, val)` | `<algorithm>`（C++98） | 在**已升序**区间二分查找**第一个 `>= val`** 的迭代器（未找到返回 `last`）。本章用于**叶子节点**定位插入/更新位置。 | 若 `*it == key` 表示主键已存在，原地覆盖 `vals[idx]` 而不分裂。 |
+| `std::upper_bound(first, last, val)` | `<algorithm>`（C++98） | 在**已升序**区间二分查找**第一个严格 `> val`** 的迭代器。本章用于**内部节点**路由。 | **核心避坑**：Copy-Up 把右叶最小键复制上推为路标，故 `key == 路标` 时必须进右孩子 `children[idx + 1]`，**严禁错用 `lower_bound`**！ |
+| `std::unique_ptr<Node>` / `std::make_unique<Node>(...)` | `<memory>`（C++11 / **C++14**） | `arena_` 集中托管全部节点所有权，析构时自动释放整棵树零泄漏；树内 `children`/`next` 仅用借用裸指针。 | `arena_.back().get()` 取借用指针，切勿在外部 `delete` 该指针！ |
+| `std::vector<T>`（`insert`/`assign`/`resize`/`push_back`/`back`/`front`） | `<vector>`（C++11） | 存节点 `keys`/`vals`/`children` 与 `arena_`；分裂时 `assign(mid, end)` 拷右半，`resize(mid)` 截左半。 | **内部节点分裂注意**：`cur->children.resize(mid + 1)`（孩子数恒比键数多 `1`）；下标差值强转 `std::ptrdiff_t` 消除 `-Wsign-conversion` 警告。 |
+| `std::string` / `std::to_string` | `<string>`（C++11） | 节点值存储与 `"v" + std::to_string(k)` 构造演示值。 | — |
+| `assert` | `<cassert>`（C++98） | 调试断言头文件（本实验代码未直接触发 `assert`，可自行加不变量断言验证）。 | — |
+
+### 命令与 SQL 关键语法拆解表
+
+| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-03 && cd ~/cs-lab/db-03` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra db03_bptree.cpp -o db03_bptree` | `-std=c++20` 启用 C++20（亦兼容 C++14+）；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o db03_bptree` 输出名。 | — |
+| `./db03_bptree` | 运行程序，查看 `Leaf Chain` 分裂升序链表与 `Range [12, 25]` 扫描结果。 | — |
+| `WHERE created_at >= '...' AND created_at < '...'` | 半开时间范围查询，保持索引列“裸奔”，让 B+ 树正常二分下探。 | **禁写** `WHERE YEAR(created_at) = 2026`（函数计算失效）或 `WHERE varchar_col = 138...`（隐式类型转换全表扫描）。 |
+| `BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY` | InnoDB 聚簇索引推荐主键：8B 紧凑且严格单调递增，总在最右叶子追加写。 | 避免用随机 UUIDv4 `CHAR(36)` 作主键（频繁中间页分裂碎片化 + 所有二级索引体积膨大 4.5 倍）。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们用现代 C++20 从零实现一棵支持 **Copy-Up 叶子分裂**、**Push-Up 内部节点分裂**、**树根自底向上长高** 与 **叶子链表范围扫描（`RangeScan`）** 的 `MiniBPlusTree`。先分四个模块逐段拆解核心逻辑，再编译运行。

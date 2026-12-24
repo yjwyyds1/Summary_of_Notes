@@ -28,6 +28,11 @@ tags:
 > - **课程脉络**：上一课 [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]] ｜ 下一课 [[NET-11_DNS解析HTTP报文状态机与TLS握手]]
 > - **跨科联动**：[[NET-04_TCP可靠收发与UDP_talker_listener实战]] · [[NET-07_TCP短写sendall分帧与pack754序列化]]
 
+> [!note] 入门过渡与最低通关（应用层背压、双超时与安全重试）
+> 即使有 TCP 流量控制，慢连接仍会让应用层发送队列越积越大：假设每轮新收 `3` 字节却只能写出 `1` 字节，三轮后就会积压 `2、4、6` 字节。让上游跟着放慢叫**背压**；用单调时钟把**总超时**和**空闲超时**分开算，以及仅对幂等操作做有界退避重试，是慢连接保护的三道防线。
+> - **最低通关**：能按高低水位历史判断当前是接纳还是暂停，算出剩余等待时间（`min(总截止, 空闲截止) - now`），并说明断线后为何不能默认重放写请求。
+> - **可暂缓**：BBR 内部增益细节与带随机抖动的完整重连框架可在掌握基础保护模型后展开。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -133,6 +138,36 @@ flowchart TD
 >   | `tcpi_rtt` / `tcpi_rttvar` | 平滑往返延迟 `SRTT` 与抖动方差（**单位：微秒 us**） | 零成本实时监控每条 RPC 连接的真实网络耗时，无需业务层打时间戳 |
 >   | `tcpi_rto` | 当前计算出的超时重传阈值（微秒 us） | Linux 默认保底下限约 `200,000 us (200ms)`；若翻倍飙升说明发生连续超时退避 |
 >   | `tcpi_total_retrans` | 自建链以来累计重传的 TCP 段总数 | 用于网关/连接池识别劣化链路并自动摘除重连 |
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节覆盖主实验（Linux `TCP_INFO` / `TCP_CONGESTION` 内核态观测）与章末 `## 巩固自测与动手改写` 纯逻辑时钟背压/超时/重试模型。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len)` + `struct tcp_info` | `<netinet/tcp.h>`、`<sys/socket.h>`（**Linux 专属**；FreeBSD/macOS 字段不兼容） | 把内核 `tcp_sock` 运行快照拷入用户态：`tcpi_snd_mss`(MSS)、`tcpi_snd_cwnd`(拥塞窗口，单位 MSS)、`tcpi_snd_ssthresh`(慢启动阈值)、`tcpi_rtt`/`tcpi_rto`(微秒)、`tcpi_total_retrans`(累计重传)。**成功 `0`，失败 `-1`**。 | `ss -ti` 命令底层即调用此接口！`len` 是值-结果参数，调用前须置为 `sizeof(info)`。 |
+| `getsockopt`/`setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, algo, &alen)` | `<netinet/tcp.h>`、`<sys/socket.h>`（**Linux 专属**） | 读取或按单条连接动态切换拥塞控制算法（如 `"cubic"` / `"bbr"`）。**成功 `0`，失败 `-1` 置 `errno`**（未加载模块报 `ENOENT`）。 | 启用 `bbr` 前需内核已加载 `tcp_bbr`（`sysctl net.ipv4.tcp_available_congestion_control` 核对）。 |
+| `TCP_NODELAY` | `<netinet/tcp.h>`（POSIX 扩展，本章理论/踩坑常联动） | 禁用 Nagle 算法，小包立即发出（低延迟 RPC 常用）。 | 与延迟 ACK 叠加会产生 40ms~200ms 卡顿，交互/交易链路常需开启。 |
+| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | 回环建连与连续推送 4MB 驱动 ACK 时钟；`send` 带 `MSG_NOSIGNAL`，`send`/`recv` 均遇 `EINTR` 重试。 | 4MB 发送也必须用 `while (sent < payload.size())` 循环防短写。 |
+| `std::strncpy(dst, src, n)` | `<cstring>`（C++11） | 回退填充 `"unknown"`；注意 `strncpy` 在源长 `>= n` 时**不会自动补 `'\0'`**。 | 本章 `algo[32]{}` 已零初始化且上限 `sizeof(algo) - 1`，确保末尾恒为 `'\0'`。 |
+| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` / `close` / `errno` | `<arpa/inet.h>` / `<netinet/in.h>` / `<unistd.h>` / `<cerrno>` | IPv4 回环、大端转换、关闭 fd 与 `EINTR` 判断。 | — |
+| `std::vector<char>` / `std::thread` | `<vector>` / `<thread>`（C++11） | 64KB 发送/接收缓冲区与接收线程（退出前 `join()`）。 | — |
+| `std::chrono::milliseconds` / `std::optional` / `std::nullopt` / `std::logic_error` | `<chrono>` / `<optional>` / `<stdexcept>`（**C++17**，章末模型） | 逻辑时长/刻度（`.count()` 取出整数毫秒）、可选退避延时（`std::nullopt` 表示不可重试）与状态异常。 | 生产真实超时计时必须用 `std::chrono::steady_clock`（单调时钟），绝不可用会受 NTP 跳变的 `system_clock`！ |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-10 && cd ~/cs-lab/net-10` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net10_tcp_info.cpp -o tcp_info` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o tcp_info` 输出名。 | 仅限 Linux 编译（`<netinet/tcp.h>` 的 `TCP_INFO`/`TCP_CONGESTION` 为 Linux 扩展）。 |
+| `./tcp_info` | 运行程序，对比刚握手（`cwnd=10`）与推完 4MB 后（`cwnd` 增长、`rto` 下限 `204ms`）的内核快照。 | — |
+| `sysctl net.ipv4.tcp_available_congestion_control net.ipv4.tcp_congestion_control net.core.default_qdisc` | 不带 `-w` 为只读查询 `/proc/sys/` 下多个内核参数：可用算法列表、全局默认算法、默认队列调度器（BBR 需配合 `fq`）。 | 加载 BBR 模块用 `sudo modprobe tcp_bbr`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -399,6 +434,12 @@ net.core.default_qdisc = fq_codel
   // 2. 应用层严格遵守 NET-07 规范：先把 Header 和 Body 拼进同一个连续缓冲区（或用 writev 聚集写）一次发出！
   ```
 
+### 4.3 踩坑 3：应用层背压加法溢出、墙上时钟算超时与盲目重放非幂等写请求
+
+- **无符号加法溢出**：检查发送队列硬上限不能写 `bytes_ + n > hard`（大 `n` 会回绕变小），必须写成 `n > hard - bytes_`（前提 `bytes_ <= hard`）。
+- **用 `system_clock` 或每次 `EINTR` 重置相对 `timeout`**：墙上时钟可能被 NTP 回拨；被信号打断后若每次重置完整相对超时，总等待会远超预算。应以 `std::chrono::steady_clock` 保存绝对 deadline，每次重算剩余毫秒。
+- **把 TCP 段重传混同为应用层请求重试**：`send` 返回成功只说明本地接纳；断线无响应时远端可能已执行但回包丢失。非幂等写请求（如扣款/余额 `+1`）绝不能默认自动重发。
+
 ---
 
 ## 五、自测与面试追问
@@ -425,6 +466,191 @@ net.core.default_qdisc = fq_codel
 - [ ] 能画出发送方滑动窗口 4 区域与 `SND.UNA`/`SND.NXT` 游标关系，并会用 $\text{BDP} = \text{Bandwidth} \times \text{RTT}$ 计算千兆专线所需窗口大小
 - [ ] 已在本地分步编译运行 `net10_tcp_info.cpp`，通过 `TCP_INFO` 亲眼观测到 `cwnd` 从初始值 `10` 慢启动爬升以及 `rto >= 200ms` 的内核实据
 - [ ] 能清晰阐述 CUBIC（基于丢包，易致 Bufferbloat 与弱网降速）与 Google BBR（基于 `BtlBw` $\times$ `RTprop` 模型匀速巡航）的根本差异，以及 Nagle + Delayed ACK 40ms 毛刺的根治方案
+
+---
+
+## 巩固自测与动手改写
+
+### 慢连接背压、双超时与有限重试教学机制模型（纯逻辑时钟，非真实网络/`sleep` 实测）
+
+> [!warning] 实验边界说明
+> 下面的 `Outbox`、`Budget` 与 `retry_delay` 是**纯内存教学机制模型**（通过注入单调递增逻辑刻度验证边界，**没有创建真实 socket，没有 `sleep` 等待、真实网络重连、地址重解析或内核拥塞控制实测**），与上文 Linux `TCP_INFO` 实验互补。
+
+**预测**：请求从时刻 `0` 开始，总预算 `100ms`、空闲预算 `40ms`。如果在 `30`、`60`、`90` 毫秒都真正推进了字节，时刻 `90` 时最后还能等多久？若 `90` 只有就绪通知但没有推进字节，空闲截止停在哪里？
+
+> [!hint]- 不确定哪个时间会变时
+> 分开写下总截止和空闲截止两条线，只有一条线会随真实字节进展右移。
+
+> [!tip]- 展开核对
+> 若 `90` 推进了字节，空闲截止右移到 `130`，总截止仍是 `100`，取较早者 `100 - 90 = 10ms`。若 `90` 只是空就绪没有推进字节，空闲截止仍停在 `60 + 40 = 100`（恰好也撞到 `100`）。
+
+#### 状态与边界验证表
+
+| 模块 | 输入操作 / 逻辑刻度 | 关键状态变化 | 验收结论 |
+| :--- | :--- | :--- | :--- |
+| **`Outbox`** | `admit(3)` → `admit(3)` → `admit(1)` | `bytes_: 0 → 3 → 6` (`paused_=true`) → 拒绝 `1` | 达高水位 `6` 后即使未达硬限 `8` 也暂停接纳。 |
+| **`Outbox`** | `drained(4)` → `admit(7)` | `bytes_: 6 → 2` (`paused_=false`) → 拒绝 `7` | 降到低水位 `2` 恢复；`7 > 8 - 2` 触硬限被拒且保持 `2`。 |
+| **`Budget`** | `progress(10)` → 查 `49` / `50` | 空闲时长 `39ms` vs `40ms` | 按 `>=` 约定，`49` 未超时、`50` 恰好空闲超时。 |
+| **`Budget`** | `progress(90)` → 查 `100` | 总时长 `100 - 0 = 100ms` | 零星进展不可延后总截止时间。 |
+| **`retry_delay`** | `attempt = 0, 1, 2, 3` / `idempotent = false` | `10, 20, 40` → `nullopt` / `nullopt` | 总退避 `70ms`，超限与非幂等均拒绝。 |
+
+```cpp
+// C++17：字节水位、单调逻辑时钟、有限重试（教学机制模型，无 socket、无真实等待）。
+#include <chrono>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+
+using Millis = std::chrono::milliseconds; // duration 表示时长，本例也用作从启动起的逻辑刻度。
+class Outbox {
+    std::size_t bytes_ = 0;
+    bool paused_ = false;
+public:
+    bool admit(std::size_t n) {
+        // n > hard - bytes 防止加法溢出；先检查上限，再修改状态。
+        if (paused_ || n > 8 - bytes_) return false;
+        bytes_ += n;
+        if (bytes_ >= 6) paused_ = true; // 高水位暂停新的上游任务。
+        return true;
+    }
+    void drained(std::size_t n) {
+        if (n > bytes_) throw std::logic_error("drain beyond pending bytes");
+        bytes_ -= n;
+        if (bytes_ <= 2) paused_ = false; // 低水位恢复，避免临界点反复开关。
+    }
+    std::size_t bytes() const { return bytes_; }
+    bool paused() const { return paused_; }
+};
+class Budget {
+    Millis started_{0}, progress_{0};
+public:
+    void progress(Millis now) { progress_ = now; } // 仅在实际推进字节时刷新。
+    bool expired(Millis now) const {
+        return now - started_ >= Millis{100} || now - progress_ >= Millis{40};
+    }
+};
+std::optional<Millis> retry_delay(unsigned attempt, bool idempotent) {
+    if (!idempotent || attempt >= 3) return std::nullopt;
+    // attempt 先限界再移位；生产中再叠加有界随机抖动与总截止时间。
+    return Millis{10 * (1 << attempt)};
+}
+
+int main() {
+    try {
+        Outbox outbox;
+        if (!outbox.admit(3) || !outbox.admit(3) || !outbox.paused() || outbox.admit(1))
+            throw std::logic_error("high water failed");
+        outbox.drained(4); // 从 6 降到 2，恢复接纳。
+        if (outbox.paused() || outbox.admit(7) || outbox.bytes() != 2)
+            throw std::logic_error("low water/hard limit failed");
+        Budget budget;
+        budget.progress(Millis{10});
+        if (budget.expired(Millis{49}) || !budget.expired(Millis{50}))
+            throw std::logic_error("idle deadline failed");
+        budget.progress(Millis{90});
+        if (!budget.expired(Millis{100})) throw std::logic_error("total deadline extended");
+        int total_delay = 0;
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            auto delay = retry_delay(attempt, true);
+            if (!delay) throw std::logic_error("missing retry");
+            total_delay += static_cast<int>(delay->count());
+        }
+        if (retry_delay(3, true) || retry_delay(0, false) || total_delay != 70)
+            throw std::logic_error("unbounded/unsafe retry");
+        std::cout << "pending=2 resumed=1 timeout=1 retry_delays=10,20,40\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> 有 TCP 流控为什么仍需要应用层背压和发送队列上限？
+
+> [!tip]- 回答后核对
+> TCP 流控限制传输到对端的字节进展，不能自动限制应用已经生成的任务、响应和内存队列。生产持续快于消费时应用内存仍会增长，因此需按字节或任务明确限额，并把暂停、拒绝等能力反馈到上游；单连接限额之外还需考虑全局总量。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 新学
+
+> [!question] 检查 2/6
+> 硬上限 `8`、高水位 `6`、低水位 `2` 分别在代码中做什么？
+
+> [!tip]- 回答后核对
+> 硬上限保证接纳后不超 `8`，先用 `n > 8 - bytes_` 检查避免加法溢出；达到 `6` 即暂停新上游任务，只有排到 `2` 或以下才恢复。高低水位之间的滞回减少频繁切换；暂停期间即使尚未达硬上限也按策略拒绝，不把已接纳工作悄悄丢掉。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 巩固
+
+> [!question] 检查 3/6
+> `progress` 在刻度 `10` 更新，`49`、`50`、`100` 的超时结果怎样推导？
+
+> [!tip]- 回答后核对
+> 空闲预算 `40`，总预算 `100`。`49 - 10 = 39`，尚未空闲超时；`50 - 10 = 40`，按 `>=` 触发。即使后来把 `progress` 更新到 `90`，`100 - start = 100` 仍达到总截止时间，少量进展不能无限延长总请求。刻度必须单调，不能使用会被校时回拨的墙上时钟计算预算。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> `poll` 被 `EINTR` 打断后重新使用完整 `timeout` 有何问题？
+
+> [!tip]- 回答后核对
+> 每次重新等完整相对时长会延后总截止时间，频繁中断可能导致实际等待远超预算。应先保存 `steady_clock` 的绝对 deadline，每次按当前时刻重算剩余量，再交给 `poll`；`timeout` 仍会受精度和调度影响，不是硬实时完成承诺。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 连接断开但已 `send` 成功，没有响应，为什么不能默认重发写请求？
+
+> [!tip]- 回答后核对
+> `send` 只代表本地接纳，远端可能已执行但响应丢失，此时结果未知；重连只恢复通道，不撤销先前副作用。自动重试要依赖可安全重复的语义、可靠去重或能确认未执行；TCP 段重传与应用请求重试不是同一层。超时也不证明远端取消成功。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 巩固
+
+> [!question] 检查 6/6
+> `retry_delay` 为什么先检查 `attempt < 3`？本例的退避还缺哪些真实恢复工作？
+
+> [!tip]- 回答后核对
+> 先限界既限定最多三次，也避免无界移位及指数增长。示例只算出 `10`、`20`、`40` 并在不安全重复时拒绝，不进行实际等待或连接；真实系统还需总期限、有界抖动、重新解析与认证、旧连接失效和未完成请求的明确结果。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的逻辑时钟教学模型，将水位改为低 `3`、高 `8`、硬上限 `10`，构造到高水位暂停、降到 `4` 不恢复、降到 `3` 恢复；总时限改 `120`，验证 `119` 与 `120` 边界，并维持三次重试上限。
+
+> [!hint]- 卡住时先看提示
+> 思路：按低水位 `3`、高水位 `8`、硬上限 `10` 追踪状态机：触及 `8` 暂停写入，降到 `4` 仍保持暂停（防抖滞回），降到 `3` 才恢复。总时限 `120` 时分别测试 `119`（未超）与 `120`（超时边界）。
+
+> [!tip]- 参考方法与验收
+> 把硬限检查改为 `n > 10 - bytes_`，暂停阈值 `>= 8`，恢复阈值 `<= 3`。先 `admit(4)` 两次达到 `8` 并暂停，`drained(4)` 剩 `4` 仍暂停，再 `drained(1)` 剩 `3` 恢复；随后 `admit(8)` 必须拒绝且剩余仍为 `3`。`Budget` 总预算改 `120`，测试前在刻度 `110` 更新 `progress` 以避开空闲超时，要求 `expired(119) == false`、`expired(120) == true`；再单测 `40` 毫秒空闲边界。`retry_delay` 第四次与非幂等路径仍 `nullopt`，测试注入刻度，不用 `sleep`。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---
