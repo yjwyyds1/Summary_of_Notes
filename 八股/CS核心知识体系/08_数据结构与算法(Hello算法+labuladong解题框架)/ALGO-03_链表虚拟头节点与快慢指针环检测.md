@@ -137,6 +137,32 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::vector<ListNode>`（`reserve` / `emplace_back` / `push_back` / `operator[]` / `==`） | `<vector>`（C++98；`emplace_back` 为 C++11） | 本课用 `vector` 作对象池存放 `ListNode`，`reserve(5)` 锁定内存防止扩容 | **生死红线**：把节点地址 `&pool[i]` 存进 `next` 指针前必须先 `reserve` 足够容量；否则 `emplace_back` 搬迁内存会让全部旧 `next` 变悬垂指针 |
+| `assert(expr)` | `<cassert>`（C++98） | 运行期断言，检查 `fast != nullptr`、返回值与预期节点一致 | 加 `-DNDEBUG` 会被移除；检查指针空值时仍应依赖逻辑短路 `fast && fast->next` |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流，打印节点值序列 | 链表遍历输出 `p->val` 后记得用 `'\n'` 换行 |
+| `std::list<T>` / `std::unordered_set<T>`（正文对照） | `<list>` / `<unordered_set>`（C++98 / C++11） | 正文用于对比：堆节点 Pointer Chasing 缓存惩罚，以及 $O(N)$ 哈希判环方案 | Floyd 快慢指针将判环空间从 `unordered_set` 的 $O(N)$ 压到 $O(1)$；工程顺序存储首选 `vector` |
+| `explicit` / `nullptr` | C++ 语言关键字（C++11 起支持 `nullptr`） | `explicit` 禁单参构造隐式转换；`nullptr` 为类型安全的空指针字面量 | 绝不再用 `NULL` 或整数 `0` 表示空指针（重载时易误配整型） |
+| 栈对象 `ListNode dummy(0, head)` vs `new`/`delete` | C++ 核心语法 | 栈上局部对象随函数返回自动销毁，零堆分配、零泄漏 | 排雷：`delete cur` 后不可再读 `cur->next`，必须在覆写或释放前先存 `nxt = cur->next` |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo03-linked-list && cd ...` | 递归创建目录并进入；`-p` 已存在时不报错 | Windows PowerShell 5.1 下请用 `;` 替代 `&&` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | C++20 编译、二级优化、开启常见与额外告警 | 帮助捕获未初始化成员与隐式类型转换 |
+| `-g -fsanitize=address,undefined` | `-g` 写入行号；ASan 捕获 `heap-use-after-free` 与越界，UBSan 捕获空指针解引用等未定义行为 | 实验 3 去掉 `pool.reserve(5)` 时 ASan 可当场抓出悬垂指针访问 |
+| `-o exp1 && ./exp1` | 指定生成可执行文件名，编译成功后再运行 | 若使用 `exp1`、`exp2`、`exp3` 不同输出名，便于反复对照 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将单链表三大高频难题拆分为 **3 个独立最小可运行实验**，每学透一个技巧就单独编译验证一次。

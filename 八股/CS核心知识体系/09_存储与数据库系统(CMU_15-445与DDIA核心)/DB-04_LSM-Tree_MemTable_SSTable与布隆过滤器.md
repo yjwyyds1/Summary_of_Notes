@@ -126,6 +126,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本章 `MiniLSM` 实验为**纯标准库、跨平台**内存引擎（位压缩布隆过滤器 + MemTable + SSTable + Compaction）；注意 `std::erase_if(std::map, ...)` 需要 **C++20**。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::map<K, V>`（`[]`/`find`/`end`/`clear`/`size`） | `<map>`（C++11） | 有序红黑树（天然等价 MemTable 与有序 SSTable 模拟）。`find(k)` 返回迭代器，未命中等于 `end()`。 | 查询务必用 `find()` 而非 `operator[]`（后者会插入默认空 `Entry`）；`if (auto it = ...; it != ...)` 为 C++17 语法。 |
+| `std::erase_if(map, pred)` | `<map>`（**C++20**） | 按谓词原地删除满足条件的键值对（本章 Compaction 底层清理全部墓碑）。返回删除条数。 | **C++17 无 `std::erase_if`**，需手写 `for (auto it = m.begin(); it != m.end(); )` 配合 `it = m.erase(it)` 安全删除。 |
+| `std::vector<T>`（`rbegin`/`rend`/`emplace_back`/`clear`/`size`） | `<vector>`（C++11） | 位图 `bits_`（`(m_bits + 7) / 8` 字节）与 `sstables_` 列表。`rbegin()`/`rend()` 反向迭代器保证点查从最新 SSTable 开始。 | `emplace_back(id, std::move(memtable_))` 直接原地构造 `SSTable`，避免复制整个 `map`。 |
+| `std::optional<std::string>` / `std::nullopt` | `<optional>`（**C++17**） | 区分“查到空字符串 value”与“键不存在/已被墓碑删除”（返回 `std::nullopt`）。 | 遇 `tombstone == true` 必须**立刻 `return std::nullopt`**，绝不能 `continue`（否则老 SSTable 旧值诈尸）。 |
+| `std::string_view` / `std::string` | `<string_view>`（**C++17**）、`<string>`（C++11） | `Fnv1a`/`MayContain`/`PrintStats` 零拷贝接收键或阶段标签；`std::string` 持有键值数据。 | 遍历字节哈希时务必用 `unsigned char c : s` 防负值符号扩展。 |
+| `std::move` | `<utility>`（被 `<map>`/`<vector>` 间接引入，建议显式包含） | Flush 与 Compaction 时零拷贝转移 `memtable_` / `merged` 内部树节点。 | `std::move(memtable_)` 后紧接 `memtable_.clear()` 保证对象回到确定空态。 |
+| `uint8_t` / `uint64_t` | `<cstdint>`（C++11） | 位压缩字节与 64 位 FNV-1a 哈希运算（无符号回绕定义良好）。 | `pos >> 3` = `pos / 8`，`pos & 7` = `pos % 8`；`h2 \| 1ULL` 保证步长为奇数。 |
+| `assert(expr)` | `<cassert>`（C++98） | 构造 `BloomFilter` 时断言 `m_bits > 0 && k_hashes > 0`。 | Release 开启 `-DNDEBUG` 时 `assert` 被移除。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/db-04 && cd ~/cs-lab/db-04` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra db04_lsm.cpp -o db04_lsm` | **`-std=c++20` 必需**（因代码调用了 C++20 `std::erase_if`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o db04_lsm` 输出名。 | 若环境仅支持 C++17，需把 `std::erase_if` 改写为经典迭代器 `it = merged.erase(it)` 循环。 |
+| `./db04_lsm` | 运行迷你 LSM 引擎，核对 `BloomSkips=2`（空查零读盘）与 `TotalEntries: 6 -> 3`。 | 可按 3.4 节注释布隆检查或墓碑截断验证读放大与诈尸反例。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们用标准 C++20 从零搭建一个约 130 行的迷你存储引擎 `MiniLSM`，完整包含**位压缩双哈希布隆过滤器**、**MemTable 自动 Flush**、**墓碑删除截断**与**最底层 Compaction 物理回收**。我们先逐个模块讲透设计细节，再拼装运行。

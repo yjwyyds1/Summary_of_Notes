@@ -123,6 +123,33 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::max_element(first, last)` | `<algorithm>`（C++98） | 返回区间 `[first, last)` 最大元素的**迭代器**（需 `*` 解引用） | 同族有 `std::min_element`、`std::minmax_element`；空区间返回 `last`，解引用前须判非空 |
+| `std::lower_bound` / `std::upper_bound`（正文/追问） | `<algorithm>`（C++98） | 分别返回首个 `>= x`、首个 `> x` 的迭代器；要求区间已按相同规则分区 | 均要求满足严格弱序；**传给 `std::list` 虽能编译，但 `std::advance` 导致指针移动总开销退化为 $O(N)$** |
+| `std::accumulate(first, last, init)` | `<numeric>`（C++98） | 按从左到右累加区间元素，返回值类型由**第三参数 `init` 的类型**决定 | **高频坑**：必须写 **`0LL`** 而非 `0`，否则 32 位 `int` 累加会溢出；C++17 同族有 `std::reduce` |
+| `std::pair<int, int>`（与结构化绑定 `auto [l1, r1]`） | `<utility>`（C++98；结构化绑定 C++17） | 轻量二元组，成员 `.first`/`.second` | 多返回值场景常用；亦可用 `std::tie`（`<tuple>`）解包 |
+| `std::vector<int>`（`size()` / `back()`） | `<vector>`（C++98） | 连续数组，支持 $O(1)$ 随机下标访问（二分前提）；`back()` 取末元素 | 调用 `back()` 前须保证 `!empty()`；下标比较时注意 `size()` 为无符号 `size_t` |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流，打印区间边界与二分夹逼轨迹 | 批量输出用 `'\n'` 替代 `std::endl` |
+| `std::list` / `std::advance` / `INT_MAX`（正文提及） | `<list>` / `<iterator>` / `<climits>` | 正文用于说明链表二分退化与 `target + 1` 溢出隐患 | 求首个 `> target` 务必直接写 `a[i] > target`，禁止写成 `a[i] >= target + 1` |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo-06 && cd ...` | `-p` 递归创建目录且已存在不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请拆开执行或用 `;` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20（支持结构化绑定等）、二级优化与常用+额外告警 | 写二分答案时建议保留 `-Wall -Wextra` 捕获符号混用 |
+| `-O1 -g -fsanitize=undefined,address` | `-O1` 保留清晰栈帧；`-g` 写入源码行号；UBSan+ASan 实时捕获有符号溢出与越界访问 | `exp3_rotated.cpp` 若漏判 `lo == n` 越界访问，ASan 会当场报错 |
+| `-o exp1_bounds` / `./exp1_bounds` | `-o` 指定可执行文件名；`./` 显式运行当前目录程序 | 避免覆盖默认 `a.out`，方便三个实验独立重跑 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面我们把三个核心应用场景拆成 **3 个互相独立、每个仅 25~30 行的最小可运行实验**，你可以逐个编写、逐个编译观察现象。

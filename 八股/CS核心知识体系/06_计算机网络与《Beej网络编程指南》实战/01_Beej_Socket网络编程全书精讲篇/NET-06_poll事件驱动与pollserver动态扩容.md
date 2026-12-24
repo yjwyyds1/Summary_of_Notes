@@ -158,6 +158,37 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、`poll` 系统调用、位掩码常量、容器方法与命令；Linux/POSIX 与 Windows（`WSAPoll`）差异已标明。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `poll(fds, nfds, timeout_ms)` | `<poll.h>`（POSIX；Windows 近似为 `<winsock2.h>` 的 `WSAPoll`） | 监控 `pollfd` 动态数组。`timeout_ms` 单位**毫秒**（`-1` 永久阻塞、`0` 立即返回）。**返回 `revents != 0` 的数组项数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。 | 内核只改写 `revents` 不破坏 `events`，无需像 `select` 每轮重建副本；突破 `FD_SETSIZE(1024)` 限制，但仍是 `O(N)` 扫描与用户/内核拷贝。 |
+| `struct pollfd` / `POLLIN` / `POLLHUP` / `POLLERR` / `POLLNVAL` | `<poll.h>`（POSIX） | `{ int fd; short events; short revents; }`。`POLLIN` 可读；`POLLHUP` 挂断、`POLLERR` 错误、`POLLNVAL` 非法 fd（后三者**即使未在 `events` 订阅也会由内核在 `revents` 上报**）。 | 若仅判断 `revents & POLLIN`，遇纯 `POLLERR`/`POLLHUP` 会跳过不删，导致 `poll()` 立即返回并 100% CPU 死循环！`fd < 0` 时内核自动忽略并清零 `revents`。 |
+| `fcntl(fd, F_GETFL/F_SETFL, ...)` + `O_NONBLOCK` | `<fcntl.h>`（POSIX） | 将监听和客户端 fd 设为非阻塞；成功 `0`，失败 `-1`。 | 必须 Read-Modify-Write：`flags \| O_NONBLOCK`。ET/高并发 `accept()` 需循环到 `EAGAIN`。 |
+| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP 建连、非阻塞批量接纳与广播；`MSG_NOSIGNAL` 防 `SIGPIPE`。 | `recv <= 0` 先区分 `EAGAIN`/`EWOULDBLOCK`/`EINTR`，其余情况闭连并执行 Swap-and-Pop 移除。 |
+| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>`、`<netinet/in.h>`（POSIX） | IPv4 回环地址与大端转换。 | — |
+| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | 线程启动同步管道、关闭描述符与短休眠。 | Windows 无 `pipe`/`usleep`。 |
+| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 屏蔽 `SIGPIPE` 防止向已断开客户端发送广播时进程闪退。 | — |
+| `std::vector<pollfd>`（`data`/`size`/`push_back`/`back`/`pop_back`） | `<vector>`（C++11） | 动态管理 `pollfd` 连续数组：`data()` 传给 `poll()`，`back()` + `pop_back()` 实现 `O(1)` Swap-and-Pop 删除。 | **严禁用范围 `for` 遍历的同时 `push_back` 或删除**（扩容导致悬垂引用 UB）！改用下标 `while (i < pfds.size())`，删除时不 `++i` 以原地复查换过来的尾元素。 |
+| `std::atomic<bool>` / `std::thread` / `std::string` / `errno` | `<atomic>` / `<thread>` / `<string>` / `<cerrno>`（C++11） | 跨线程安全退出标志、服务端线程与 `errno`（`EINTR`/`EAGAIN`/`EWOULDBLOCK`）分流。 | — |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-06 && cd ~/cs-lab/net-06` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入目录。 | — |
+| `cat <<'EOF' > net06_pollserver.cpp` | 原样写入 `pollserver` 动态扩容源码（`'EOF'` 禁展开）。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net06_pollserver.cpp -o pollsrv` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o pollsrv` 输出名。 | — |
+| `./pollsrv` | 运行当前目录可执行文件，观察 `index [1]` 断开时队尾元素 Swap-and-Pop 填坑与同轮连续清理。 | — |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 Beej 原书第 7.2 节给出的 `pollserver.c` 用 C 语言手写了繁琐且容易泄漏内存的 `malloc()` 与两倍扩容 `realloc()`。在本实验中，我们将用现代 C++20 的 `std::vector<pollfd>` 重构出工业级安全的动态扩容 `pollserver`，并先拆解 3 个最容易踩坑的代码片段。

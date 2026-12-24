@@ -28,6 +28,11 @@ tags:
 > - **跨课关联**：[[NET-07_TCP短写sendall分帧与pack754序列化]] · [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
 > - **上一课**：[[NET-03_Socket全链路调用与SO_REUSEADDR复用]] ｜ **下一课**：[[NET-05_非阻塞IO_select与多人广播聊天室]]
 
+> [!note] 入门过渡与最低通关（四元组、`fd` 分工与局部推进）
+> 客户端 `127.0.0.1:51000` 和 `127.0.0.1:51001` 同时连向 `127.0.0.1:8080`，系统靠两端 IP+端口这**四个值**区分两条连接；进程内用文件描述符（如监听 `fd 3`、`accept` 返回会话 `fd 4` 与 `fd 5`）操作它们——端口出现在网络地址里，`fd` 只在本进程描述符表里有意义。关闭 `fd 4` 后，`fd 3` 仍继续接客、`fd 5` 仍继续通信。
+> - **最低通关**：能画出一个监听 `fd` 和两条独立会话，根据 `send`/`recv` 返回值正确续写偏移量，并判断“只收齐 2 字节长度头就 EOF”属于缺正文错误。
+> - **可暂缓**：三次握手报文细节与非阻塞多路复用细节可在后续章节展开。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -115,6 +120,49 @@ UDP（User Datagram Protocol，RFC 768）没有连接建立、没有滑动窗口
 > 1. **它不会发送任何网络握手包**：只是在本机内核的 `struct sock` 里把对端的 `IP:Port` 登记为“默认通信目标”。
 > 2. **收益一（收发提速）**：未 `connect` 的 UDP 每次调用 `sendto()`，内核都要走一遍“临时连接路由查找 $\rightarrow$ 发包 $\rightarrow$ 解除路由关联”三步；`connect()` 后路由缓存常驻，可直接用 `send()` / `recv()` 收发。
 > 3. **收益二（捕获异步 ICMP 端口不可达错误）**：如果对端 `19090` 端口根本没启动服务，未 `connect` 的 UDP 调用 `sendto()` 后对端操作系统会回一个 `ICMP Port Unreachable` 差错报文，但内核不知道该把这个异步错误转交给谁，后续 `recvfrom()` 会傻傻永久死等；而调用过 `connect()` 的 UDP 套接字，内核会把该 ICMP 报文精准转化为 `errno = ECONNREFUSED` 让你的下一次 `recv()` 立刻报错返回！
+
+### 2.4 非阻塞 `connect` 与 `send`/`recv` 状态决策边界
+
+- **非阻塞 `connect` 报 `EINPROGRESS` 后不可直接发数据**：描述符变为“可写”只表示连接动作有了结果（可能是成功，也可能是失败），必须先调用 `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)` 确认 `SO_ERROR == 0` 才算连接成功。
+- **返回值分流（针对请求长度 `> 0` 的 TCP 调用）**：
+  - `send > 0`：仅说明本机内核接纳了 `n` 字节，只能推进 `offset += n`（既不能从头重发，也不能按请求长度盲目推进）。
+  - `recv > 0`：仅把本次 `n` 字节喂给应用层分帧器。
+  - `recv == 0`：对端有序 EOF，仍须交给分帧器检查是否残留半帧。
+  - 返回 `-1`：保存 `errno` 区分 `EINTR`（信号打断，偏移不动，按策略重试）、`EAGAIN/EWOULDBLOCK`（暂不可读写，保留偏移等待下次事件，不可忙等）与 `ECONNRESET/EPIPE`（连接破坏/写已关端）。
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节覆盖主实验（UDP `talker`/`listener` + `MSG_TRUNC`）及章末 `## 巩固自测与动手改写` 纯内存 TCP 状态模型用到的全部头文件、API 与命令。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `sendto(fd, buf, len, flags, dest, addrlen)` | `<sys/socket.h>`（POSIX） | 无连接 UDP 发送一个完整数据报。**返回已提交字节数；失败 `-1` 置 `errno`**（超长报 `EMSGSIZE`）。 | Talker 首次 `sendto()` 由内核自动分配临时源端口；勿对未 `connect` 的 UDP 用 `send()`。 |
+| `recvfrom(fd, buf, len, flags, src, addrlen)` | `<sys/socket.h>`（POSIX） | 接收 UDP 数据报并回填发件人地址到 `src`（须用 `sockaddr_storage`，`addrlen` 为值-结果参数）。**传 `MSG_TRUNC` 时返回截断前真实包长**（仍只拷入最多 `len` 字节）。失败 `-1`。 | 缓冲区小且未传 `MSG_TRUNC` 时，超长尾部被内核静默丢弃！若 `raw_len > cap`，只读 `std::min(raw_len, cap)` 字节防越界。 |
+| `send` / `recv` / `shutdown` | `<sys/socket.h>`（POSIX，本章原理与自测提及） | TCP 有连接收发（`MSG_NOSIGNAL` 防 `SIGPIPE`；`recv==0` 表示对端 EOF，`recv==-1` 区分 `EINTR`/`EAGAIN`/`ECONNRESET`）。`shutdown(fd, SHUT_WR)` 仅关写端发 `FIN`（半关闭，仍可 `recv`）。 | `close()` 同时关读写并递减 fd 引用计数；`shutdown()` 在共享 fd 时也会立刻影响对端看到 `FIN`。 |
+| `socket` / `bind` / `setsockopt`（`SO_REUSEADDR`） | `<sys/socket.h>`（POSIX） | 创建 `SOCK_DGRAM` UDP 套接字、复用选项与绑定端口；失败返回 `-1` 置 `errno`。 | 建议在 `bind()` 失败分支及时 `close(fd)`。 |
+| `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)` | `<sys/socket.h>`（POSIX，本章非阻塞建连要点提及） | 非阻塞 `connect()` 返回 `-1 (EINPROGRESS)` 后，等可写再用此调用读取异步建连真实结果（`0`=成功，否则为 `errno` 错误码）。 | 可写不等于连接成功，未查 `SO_ERROR` 直接发数据会掩盖 `ECONNREFUSED`。 |
+| `pipe(pfd)` / `read` / `write` / `close` | `<unistd.h>`（POSIX） | `pipe(pfd)` 创建匿名管道（`pfd[0]` 读端、`pfd[1]` 写端），本章用作线程就绪屏障避免 UDP 早发丢包；失败 `-1`。 | Windows 无 `pipe()`（对应 `_pipe` 或条件变量）。多线程同步通常也可改用 `std::promise`/`std::condition_variable`。 |
+| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 忽略 `SIGPIPE` 信号，防止向对端已关闭的 TCP 连接写入时进程被默认直接杀死（改为 `send` 返回 `-1` + `EPIPE`）。 | 生产级推荐用 `sigaction()` 替代行为跨平台不统一的 `signal()`；Windows 无 `SIGPIPE`。 |
+| `getaddrinfo` / `freeaddrinfo` / `std::unique_ptr` | `<netdb.h>`（POSIX）、`<memory>`（C++11） | 解析 `SOCK_DGRAM` 地址；成功返回 `0`，失败返回 `EAI_*`（用 `gai_strerror` 解释）。 | 配 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>` 自动释放。 |
+| `inet_ntop` / `ntohs` / `perror`（及 `<cstring>` 引入） | `<arpa/inet.h>`（POSIX）、`<cstdio>` / `<cstring>` | 二进制 IPv4 转文本并转换临时端口到主机序；`inet_ntop` 失败返回 `nullptr`。 | `INET_ADDRSTRLEN`(16) 仅够 IPv4，双栈用 `INET6_ADDRSTRLEN`(46)；代码中包含 `<cstring>` 供 C 字符串/内存操作按需使用。 |
+| `std::thread` | `<thread>`（C++11） | 启动并发线程执行 `run_listener`，退出前必须调用 `join()`（或 `detach()`），否则析构直接 `std::terminate()`。 | Linux 下 `g++` 链接须加 `-pthread`（GCC 11+ 对部分环境自动但显式写更稳）。 |
+| `std::min` | `<algorithm>`（C++98） | 取两值较小者（本章确保 `copied = std::min(raw_len, cap)` 不越界写出 `'\0'`）。 | 两侧实参类型必须完全一致，否则模板推导失败。 |
+| `std::vector` / `std::string` / `std::runtime_error` / `std::logic_error` / `std::length_error` | `<vector>` / `<string>` / `<stdexcept>`（C++11） | 章末教学模型用到：`vector`（动态数组）、`string::append(src, pos, count)` / `substr(pos)`、`runtime_error` / `logic_error` / `length_error` 异常分层。 | `string(ptr, len)` 构造含 `'\0'` 的二进制串（如 `std::string("\0\4P", 3)`），不可省略长度参数！ |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-04 && cd ~/cs-lab/net-04` | `-p` 递归创建且存在不报错；`&&` 成功后切入目录。 | — |
+| `cat <<'EOF' > net04_udp_demo.cpp` | 原样写入 UDP 自闭环实验源码（`'EOF'` 禁变量展开）。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net04_udp_demo.cpp -o udp_demo` | `-pthread` 同时定义线程宏并链接 `libpthread`（`std::thread` 必需）；`-std=c++20 -O2 -Wall -Wextra` 标准/优化/警告；`-o udp_demo` 输出名。 | 编译章末 C++17 纯内存模型时把 `-std=c++20` 改为 `-std=c++17` 且可省略 `-pthread`。 |
+| `./udp_demo` | 运行当前目录下的可执行文件，观察 Round 1 全量收包 vs Round 2 截断丢弃（`MSG_TRUNC` 抓真实包长 `22B`）。 | — |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -446,6 +494,199 @@ if (n > 0) {
 - [ ] 能向他人解释清楚为什么 `send()` 返回正数不代表对端已收到，以及两跳触发 `SIGPIPE` 杀进程的完整过程。
 - [ ] 已在本地按步骤 1~4 编译运行 `net04_udp_demo.cpp`，亲眼看到第 2 轮 9B 小缓冲区截断丢弃 13B 数据并被 `MSG_TRUNC` 捕获的输出。
 - [ ] 清晰掌握 TCP 与 UDP 在 `recv/recvfrom` 返回 `0` 时的完全相反含义，以及 `shutdown(SHUT_WR)` 与 `close()` 的本质区别。
+
+---
+
+## 巩固自测与动手改写
+
+### TCP 收发与半关闭教学机制模型（纯确定性脚本，非真实 socket 实测）
+
+> [!warning] 实验边界说明
+> 下面的 `Kind` 枚举和 `send_script`/`receive_script` 是**纯内存确定性教学机制模型**（不创建真实 socket，枚举**不是**系统 `errno`，脚本里的 `continue` 也不代表生产环境应忙等 `EAGAIN`），用于在脱离 Linux 环境时也能推演短写、信号中断、半关闭与截断 EOF 的状态变化。
+
+**预测**：发送 `PING` 依次发生“写入 1 字节 → 被信号打断 → 暂不可写 → 写入 1 字节”。下一次应给系统哪一段？如果从头重发会出什么问题？
+
+> [!hint]- 不确定从哪儿续写时
+> 划掉本地已经接纳的前缀；两次无进展都不动 `offset`。
+
+> [!tip]- 展开核对
+> 偏移依次为 `1 → 1 → 1 → 2`，下一步仍需发送 `NG`。若从头重传，接收方会重复收到前缀 `PI`（`PI` 被写两次）。
+
+#### 执行轨迹表
+
+| 步骤 / 场景 | 脚本动作 | 本地偏移 / `buffer` | 结果与含义 |
+| :--- | :--- | :--- | :--- |
+| `send_script` 第 1 步 | `progress(quota=2)` | `offset: 0 -> 2` (`"PI"`) | 发送缓冲区只接纳 2 字节，不能认为整条 `"PING"` 已发完。 |
+| `send_script` 第 2、3 步 | `interrupted` -> `would_block` | `offset` 维持 `2` | 失败调用不推进偏移；真实非阻塞代码遇 `EAGAIN` 需等可写事件。 |
+| `send_script` 第 4 步 | `progress(quota=99)` | `offset: 2 -> 4` (`"PING"`) | 仅补发剩余 2 字节；完成后模拟 `shutdown(SHUT_WR)`。 |
+| `receive_script` 正常 | `"\0\4P"` -> `would_block` -> `interrupted` -> `"ONG"` -> `eof` | `buffer` 凑满 `2+4=6` 字节 | 写半关闭后仍可收 `"PONG"`；EOF 校验头长 `4` 与正文 `4` 匹配。 |
+| `receive_script` 异常 | 半帧 EOF / `reset` | 缺 `"ONG"` / 遇 `reset` | 均抛错拒绝，不把截断或重置混同为空消息。 |
+
+```cpp
+// C++17：确定性脚本模拟短收发、EINTR、EAGAIN、EOF 和 reset（教学机制模型，无真实 socket）。
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+enum class Kind { progress, interrupted, would_block, eof, reset };
+struct Step { Kind kind; std::string bytes; std::size_t quota = 0; };
+
+std::string send_script(const std::string& message, const std::vector<Step>& script) {
+    std::size_t offset = 0;
+    std::string accepted;
+    for (const auto& step : script) {
+        if (offset == message.size()) break;
+        if (step.kind == Kind::interrupted) continue; // 尚无进展，保留偏移重试。
+        if (step.kind == Kind::would_block) continue; // 模拟等待后续可写机会。
+        if (step.kind != Kind::progress) throw std::runtime_error("send failed");
+        const auto n = std::min(step.quota, message.size() - offset);
+        if (n == 0) throw std::runtime_error("send made no progress");
+        accepted.append(message, offset, n);
+        offset += n; // 只能推进实际接纳的字节，不能推进请求长度。
+    }
+    if (offset != message.size()) throw std::runtime_error("send script exhausted");
+    return accepted; // 只代表模拟本地接纳，不代表服务端业务已经成功。
+}
+
+std::string receive_script(const std::vector<Step>& script) {
+    std::string buffer;
+    for (const auto& step : script) {
+        if (step.kind == Kind::interrupted || step.kind == Kind::would_block) continue;
+        if (step.kind == Kind::reset) throw std::runtime_error("connection reset");
+        if (step.kind == Kind::progress) {
+            if (buffer.size() + step.bytes.size() > 10)
+                throw std::length_error("receive limit");
+            buffer += step.bytes;
+            continue;
+        }
+        // 本例只接收一帧：两字节长度头，正文最大 8 字节。
+        if (buffer.size() < 2) throw std::runtime_error("EOF in header");
+        const auto length = (static_cast<unsigned char>(buffer[0]) << 8)
+                          | static_cast<unsigned char>(buffer[1]);
+        if (length > 8 || buffer.size() != static_cast<std::size_t>(2 + length))
+            throw std::runtime_error("EOF with incomplete or extra frame");
+        return buffer.substr(2);
+    }
+    throw std::runtime_error("missing EOF");
+}
+
+int main() {
+    try {
+        const std::vector<Step> send_steps{
+            {Kind::progress, "", 2}, {Kind::interrupted, "", 0},
+            {Kind::would_block, "", 0}, {Kind::progress, "", 99}};
+        const auto sent = send_script("PING", send_steps);
+        const bool write_half_closed = sent.size() == 4; // 模拟 shutdown(SHUT_WR)。
+        const std::vector<Step> receive_steps{
+            {Kind::progress, std::string("\0\4P", 3), 0},
+            {Kind::would_block, "", 0}, {Kind::interrupted, "", 0},
+            {Kind::progress, "ONG", 0}, {Kind::eof, "", 0}};
+        const auto body = receive_script(receive_steps);
+        bool truncated = false, reset = false;
+        try {
+            (void)receive_script({{Kind::progress, std::string("\0\4P", 3), 0},
+                                  {Kind::eof, "", 0}});
+        } catch (const std::runtime_error&) { truncated = true; }
+        try { (void)receive_script({{Kind::reset, "", 0}}); }
+        catch (const std::runtime_error&) { reset = true; }
+        if (!write_half_closed || sent != "PING" || body != "PONG" || !truncated || !reset)
+            throw std::logic_error("transport state failed");
+        std::cout << "sent=PING response=PONG half_close=1 truncated=1 reset=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> 服务端 `accept` 返回的 `fd` 与 `listen` 使用的 `fd` 有何区别？
+
+> [!tip]- 回答后核对
+> 监听 `fd` 用于接纳新连接，`accept` 返回的新 `fd` 表示某一条已连接会话，应用在新 `fd` 上收发。二者寿命和所有权独立；创建、绑定、监听、接纳各步都可能失败，失败时只释放已经成功取得的资源，不能把监听 `fd` 当作客户端会话。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 巩固
+
+> [!question] 检查 2/6
+> 发送 `PING` 第一次只返回 `2`，之后 `EINTR` 和 `EAGAIN`，下一次应从哪里继续？
+
+> [!tip]- 回答后核对
+> 已接纳 `PI`，`offset` 为 `2`；`EINTR` 和 `EAGAIN` 的失败调用不推进该偏移。后续仅发送 `message + 2` 开始的 `NG`。`EINTR` 可按策略重试，`EAGAIN` 应等可写；从头重发会重复 `PI`，按请求长度推进会丢字节。脚本中的 `continue` 不是生产忙等实现。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 新学
+
+> [!question] 检查 3/6
+> 非阻塞 `connect` 报 `EINPROGRESS` 后，可写就能算连接成功吗？
+
+> [!tip]- 回答后核对
+> 不能。`EINPROGRESS` 表示连接仍在进行，应等待可写再 `getsockopt(SOL_SOCKET, SO_ERROR)` 检查，`SO_ERROR=0` 才表示成功，否则按错误处理并通常关闭重建。可写通知本身可能对应连接失败结果，不能直接发业务数据。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> TCP `recv` 返回正数、`0`、`-1` 分别如何处理？
+
+> [!tip]- 回答后核对
+> 请求长度大于零时，正数是本次有效字节数，只把这些字节喂给解析器；`0` 是有序 EOF，必须检查应用层是否残留半帧；`-1` 才读取并保存 `errno`，区分 `EINTR`、`EAGAIN/EWOULDBLOCK`、`ECONNRESET` 等。零长度请求不能据其结果判断 EOF，UDP 的零长度数据报也不属于这里的 TCP 结论。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 为什么收到 EOF 仍可能是应用协议错误？单帧收完等 EOF 的模型为何不适合直接用于长连接？
+
+> [!tip]- 回答后核对
+> EOF 只描述字节流结束，若两字节头声明 `4` 而只收到 `P`，响应仍截断。脚本示例为了突出传输状态，限制只收一帧并等 EOF 再检验；真实长连接应增量交付完整帧（参见 [[NET-07_TCP短写sendall分帧与pack754序列化]]），不能等每条消息后断开，更不能把 EOF 当万能分隔符。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 新学
+
+> [!question] 检查 6/6
+> `shutdown(SHUT_WR)`、`close`、`send` 成功三件事分别能保证什么？
+
+> [!tip]- 回答后核对
+> `SHUT_WR` 禁止后续发送但仍可接收，适合发完请求再等响应；`close` 释放本进程的一份描述符引用，存在 `dup` 时还可能有其他引用；`send` 正数只说明本地接纳相应字节，不保证对端业务已完成。最终 `close` 应由唯一拥有者负责，`EPIPE/SIGPIPE` 与 `reset` 仍需明确处理。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 在上面内嵌的脚本模型中，把 `PING` 的发送脚本改为 `1`、`1`、`2` 字节三次进展并夹入 `EINTR`/`EAGAIN`，验证无重复无遗漏；新增“完整两字节头 `\0\4` 但缺全部正文”的 EOF 拒绝案例，保留半关闭后读响应 `PONG`。
+
+> [!hint]- 卡住时先看提示
+> 思路：把模拟发送序列改成 `1`、`1`、`2` 字节并插入 `interrupted`/`would_block`，确认只有成功进展才推进已发送偏移；对“头完整但正文 0 字节就 EOF”单独加一条抛错断言。
+
+> [!tip]- 参考方法与验收
+> `send_steps` 改为 `progress` 配额 `1`、`interrupted`、`progress` 配额 `1`、`would_block`、`progress` 配额 `2`，检查 `send_script` 返回恰为 `"PING"`。新增 `receive_script({{Kind::progress, std::string("\0\4", 2), 0}, {Kind::eof, "", 0}})` 并要求抛 `std::runtime_error`；它声明 `4` 字节但没有正文，不能返回空成功。原 `write_half_closed` 与 `PONG` 检查保持。脚本有限，`EAGAIN` 只消费一个预设步骤；接真实 socket 时必须保存偏移并等待事件，而不是立即循环重试。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

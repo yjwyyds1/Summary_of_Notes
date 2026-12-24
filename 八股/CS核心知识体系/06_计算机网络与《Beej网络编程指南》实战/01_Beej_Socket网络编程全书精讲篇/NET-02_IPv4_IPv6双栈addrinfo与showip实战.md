@@ -127,6 +127,40 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、结构体、API、宏与命令；`getaddrinfo` 与 `sockaddr*` 在 Linux/POSIX 与 Windows Winsock2 下语义基本一致，差异处已标注。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `getaddrinfo(node, service, hints, res)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 将主机名/IP 与服务名/端口解析为 `addrinfo` 链表。`node` 可为 `nullptr`（配 `AI_PASSIVE` 得 `0.0.0.0`/`::`）；`service` 如 `"https"` 或 `"8080"`。**成功返回 `0`；失败返回非零 `EAI_*` 错误码**（如 `EAI_NONAME=-2`），仅 `EAI_SYSTEM` 时才看 `errno`。 | `hints` 必须 `{}` 全零初始化！`ai_family=AF_UNSPEC` 兼顾双栈；`ai_socktype=SOCK_STREAM` 避免重复条目；`AI_NUMERICHOST` 禁发 DNS 包防阻塞。 |
+| `freeaddrinfo(res)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 释放 `getaddrinfo` 在堆上分配的整条 `addrinfo` 单向链表；无返回值。 | 建议立刻交给 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>` 托管，防早退/异常泄漏。 |
+| `gai_strerror(errcode)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 把 `getaddrinfo` / `getnameinfo` 的非零 `EAI_*` 错误码翻译为可读文本；返回常量 C 字符串。 | 不要用 `strerror(rc)` 或 `perror()` 解释 `getaddrinfo` 返回值——错误码空间完全不同。 |
+| `getnameinfo(sa, salen, host, hlen, serv, slen, flags)` | `<netdb.h>`（POSIX；本章进阶拓展提及） | 通用反向格式化 `sockaddr` → IP 与端口字符串；成功返回 `0`，失败返回 `EAI_*`。 | 务必传 `NI_NUMERICHOST \| NI_NUMERICSERV`，否则会发起反向 DNS PTR 查询阻塞线程！ |
+| `sockaddr` / `sockaddr_in` / `sockaddr_in6` / `sockaddr_storage` | `<sys/socket.h>`、`<netinet/in.h>`（POSIX；Windows `<ws2tcpip.h>`） | `sockaddr`(16B 通用基类)；`sockaddr_in`(16B IPv4)；`sockaddr_in6`(28B IPv6)；`sockaddr_storage`(128B 对齐通用大容器)。四者首字段 `*_family` 偏移均为 `0`。 | 接 `accept`/`recvfrom` 对端地址**一律用 `sockaddr_storage`**，切忌用 `sockaddr` 接 IPv6（会栈溢出截断）。 |
+| `inet_pton` / `inet_ntop` / `htons` / `ntohs` | `<arpa/inet.h>`（POSIX；Windows `<ws2tcpip.h>`） | 文本 IP ↔ 网络大端二进制（`inet_pton` 返回 `1` 为成功、`0` 为非法、`-1` 为地址族错）；16 位端口主机序 ↔ 网络序。 | `inet_ntop` 失败返回 `nullptr`；IPv6 缓冲区大小至少为 `INET6_ADDRSTRLEN`(46)。 |
+| `offsetof(Type, member)` | `<cstddef>`（C++98） | 编译期计算标准布局结构体中某成员相对起始地址的字节偏移。 | 仅用于标准布局类型（Standard-layout），对非标准布局类型是条件支持/UB。 |
+| `std::memcpy(dst, src, n)` | `<cstring>`（C++98） | 按字节拷贝 `n` 字节（源/目标不可重叠）；返回 `dst`。 | 严格别名安全的字节搬运工具，避免违背 strict aliasing；重叠内存须用 `std::memmove`。 |
+| `std::unique_ptr<T, Deleter>` | `<memory>`（C++11） | 独占式智能指针，析构时自动调用自定义删除器 `Deleter`（如 `&freeaddrinfo`）。 | `res.get()` 借用裸指针不移交所有权；注意删除器类型为函数指针时需传 `freeaddrinfo`/`&freeaddrinfo`。 |
+| `std::string_view` | `<string_view>`（C++17） | 零拷贝只读字符串视图（指针+长度），用于无分配比较 CLI 参数（如 `argv[1] == "--passive"`）。 | 不拥有内存且**不保证以 `'\0'` 结尾**，不能直接传给要求 C 字符串的 POSIX 接口（如 `getaddrinfo`）。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-02 && cd ~/cs-lab/net-02` | `-p` 递归建目录且已存在不报错；`&&` 成功后才执行 `cd`。 | Windows PowerShell 用 `;` 分隔。 |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp1_sockaddr_layout.cpp -o exp1_layout && ./exp1_layout` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o exp1_layout` 指定输出名；`&& ./exp1_layout` 编译通过即运行。 | 本课代码亦兼容 `-std=c++17`（仅用 `<string_view>` 等 C++17 特性）。 |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip` | 编译双栈地址查询工具 `showip`。 | Windows MinGW 需额外链接 `-lws2_32` 并调 `WSAStartup`。 |
+| `./showip localhost https` | 传主机名 `localhost` + 服务名 `https`，验证 `/etc/hosts` 与 `/etc/services`（映射到端口 `443`）双栈解析。 | IPv4/IPv6 返回顺序受 Linux `/etc/gai.conf` 影响。 |
+| `./showip --passive 8080` | 触发程序内 `node=nullptr` + `AI_PASSIVE`，返回服务端 `bind()` 通配地址 `0.0.0.0` 与 `::`。 | `--passive` 是本实验自定义参数，并非系统标志。 |
+| `./showip 2001:db8::8888 9000 --numeric` / `./showip example.com 80 --numeric` | `--numeric` 触发 `AI_NUMERICHOST`：纯数字 IPv6 立即成功，域名 `example.com` 零发包当场报 `rc=-2`。 | 生产低延迟线程解析用户配置的 IP 时推荐常开 `AI_NUMERICHOST`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将本课的动手实验拆成 **2 个由浅入深的独立实验**：

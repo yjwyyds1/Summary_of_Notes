@@ -136,6 +136,38 @@ $$\Phi(D) = 2s - c$$
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::max<size_t>(a, b)` | `<algorithm>`（C++98；显式指定类型防推导歧义） | 返回两实参中较大者的引用；本课用来避免 `cap_=1` 时 `1 * 1.5` 截断为 `1` | 同族有 `std::min`、`std::clamp`（C++17）、`std::swap`（`<utility>`）；`a` 和 `b` 类型不同时必须显式写模板参数 `<size_t>` |
+| `std::is_sorted(first, last)` | `<algorithm>`（C++11） | 检查半开区间 `[first, last)` 是否非递减有序，返回 `bool` | 适合写在 `assert(...)` 中验证循环不变量；若要检查严格升序或降序，可传自定义比较器（如 `std::greater<>()`） |
+| `std::vector<T>`（`push_back` / `reserve` / `size` / `capacity` / `begin` / `end`） | `<vector>`（C++98） | 连续动态数组；`reserve(n)` 只改容量不改 `size()`；`push_back(v)` 均摊 $O(1)$ 尾插 | 同族高频：`emplace_back`（原地构造）、`resize`（同时改 `size` 并填充）、`at(i)`（带越界抛异常）vs `operator[]`（无检查）；**切忌在循环内写 `reserve(v.size() + 1)`**，会废掉指数扩容 |
+| `std::list<T>`（正文对比） | `<list>`（C++98） | 双向链表节点分散在堆上，单次插入/删除节点 $O(1)$ | 不支持随机下标访问，遍历时 Cache Miss 严重；除非需要稳定迭代器或 `splice` 挪节点，否则优先 `std::vector` |
+| `assert(expr)` | `<cassert>`（C++98） | 调试断言：若 `expr` 为假则打印文件/行号并终止进程 | 定义 `-DNDEBUG` 后会被宏完全抹除，因此**绝不能把有副作用的业务代码（如 `pop`）放进 `assert`** |
+| `std::cout` | `<iostream>`（C++98） | 标准输出字符流对象，返回流引用支持链式 `<<` | 算法题高频输出大量行时用 `'\n'` 而非 `std::endl`（后者会额外刷新缓冲区） |
+| `std::ptrdiff_t` / `size_t` | `<cstddef>`（通常被 `<vector>`/`<iostream>` 间接引入，显式包含更稳） | `size_t` 为无符号长度/下标类型；`ptrdiff_t` 为有符号指针/迭代器差值类型 | 倒序循环禁写 `for (size_t i = n - 1; i >= 0; --i)`（下溢死循环），改用 `i-- > 0` 或 `ptrdiff_t` |
+| `explicit` / `constexpr` / `static_cast<T>` | C++ 语言关键字（C++11 起支持 `constexpr`） | `explicit` 禁单参构造隐式转换；`constexpr` 声明编译期常量；`static_cast` 做显式安全类型转换 | 整数与 `double` 相乘或有符号/无符号混算时显式强转，避免 `-Wsign-compare` 或精度截断隐患 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo01-amortized` | 递归创建实验目录，`-p` 表示父目录缺失时自动补建、已存在时不报错 | `~` 在 Bash 中展开为当前用户主目录；PowerShell 中通常用 `$HOME` |
+| `&&` | Bash 短路逻辑与：左侧命令退出码为 `0`（成功）才执行右侧命令 | Windows PowerShell 5.1 不支持 `&&`，需改用 `;` 并检查 `$?` / `$LASTEXITCODE` |
+| `cd <dir>` | 切换当前 Shell 会话的工作目录 | 仅影响当前命令行窗口，不改变文件系统状态 |
+| `g++ -std=c++20` | 调用 GNU C++ 编译器并启用 ISO C++20 语言与库标准 | 若做 C++17 对照，改为 `-std=c++17` |
+| `-O2` / `-O1` | 优化等级：`-O2` 贴近生产性能；`-O1` 轻量优化，常配合消毒器保留清晰调用栈 | 默认未定义 `NDEBUG`，因此 `-O2` 下本课 `assert` 仍生效；线上加 `-DNDEBUG` 才会禁用 |
+| `-g` | 生成 DWARF 源码行号调试符号 | 配合 ASan 报错时能精确打印触发越界的 `.cpp` 行号 |
+| `-fsanitize=address` | 启用 AddressSanitizer（ASan）实时检测堆/栈越界、释放后使用（UAF） | 本实验仅需 `-O1 -g -fsanitize=address` 即可让 `j - 1` 下溢瞬间报 `heap-buffer-overflow`；与部分静态分析器不同，它是**运行期**检测 |
+| `-o exp1 && ./exp1` | `-o` 指定输出可执行文件名；`./` 显式运行当前目录程序 | Linux 默认不把 `.` 放进 `PATH`，直接敲 `exp1` 会报 `command not found` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你彻底看清每一个知识点，我们将动手环节拆分为**两个完全独立、各自仅 30~45 行的迷你实验**，你可以逐个编译、逐个验证！

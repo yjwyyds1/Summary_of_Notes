@@ -134,6 +134,33 @@ $$\text{dp}[i][j] = \max\bigl(\text{dp}[i-1][j],\;\text{dp}[i-1][j - w_i] + v_i\
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::sort(first, last)` | `<algorithm>`（C++98） | 原地升序排序候选数组 `cand`，为剪枝 `break` 和同层去重创造相邻条件 | 回溯去重必先排序；`if (i > start && cand[i] == cand[i - 1]) continue;` 绝不能错写成 `i > 0` |
+| `std::max` / `std::min({...})` | `<algorithm>`（C++98；初始化列表重载 C++11） | 求最值；`std::min({a, b, c})` 一次求三个转移候选最小值 | 传入 `{...}` 的所有元素类型必须完全一致（如全为 `int`） |
+| `std::lower_bound(first, last, x)` | `<algorithm>`（C++98） | 在升序 `tails` 中找首个 **`>= x`** 的槽位迭代器，实现 $O(N \log N)$ LIS | 若改求最长**不下降**子序列（允许相等），换为 `std::upper_bound`（首个 `> x`） |
+| `std::vector<T>`（`push_back` / `pop_back` / `begin` / `end` / `size`） | `<vector>`（C++98） | 存回溯路径 `path`、一维滚动 `dp` 表、二维 `(m+1)x(n+1)` 表及 LIS 的 `tails` | 二维表 `dp(m + 1, std::vector<int>(n + 1, 0))` 预留第 0 行/列代表空串边界，防 `i - 1` 越界 |
+| `std::string`（`size()` / `operator[]`） | `<string>`（C++98） | 编辑距离输入串；`dp[i][j]` 对应字符下标为 `a[i - 1]` 与 `b[j - 1]` | 偏移 1 位是双序列 DP 零特判的核心技巧 |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流 | 批量打印组合结果用 `'\n'` |
+| `INT_MAX` / `INT_MIN` / `std::pair`（正文排雷与拓展） | `<climits>` / `<utility>` | 警示最少硬币数初始化 `INT_MAX` 会因 `+ 1` 溢出（改用 `amount + 1`）；树形 DP 常用 `pair` 返回选/不选状态 | 记忆化搜索若 `-1` 是合法无解返回值，未访问哨兵应改用值域外常数（如 `INT_MIN`） |
+| 自递归泛型 lambda `auto&& self` | C++14 语言特性（本课 `-std=c++20`） | 无需把 DFS 拆出 `main` 即可在局部函数内递归调用 `self(self, ...)` | 注意必须显式写尾置返回类型 `-> void` 避免推导失败 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo-10 && cd ...` | `-p` 递归创建目录且重复执行不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请拆开执行或用 `;` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20、二级优化（贴近 OJ 判题性能）及常规+额外告警 | 若改成 C++17 编译同样可通过 |
+| `-o exp1_backtrack && ./exp1_backtrack` | 指定输出可执行文件名，编译成功后再运行 | 三个实验分别生成 `exp1_backtrack`、`exp2_knapsack`、`exp3_seq_dp` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本节我们将三大核心题型拆成 **3 个独立小实验**（每个约 25~30 行），每理解一个模块就单独编译运行验证一次。

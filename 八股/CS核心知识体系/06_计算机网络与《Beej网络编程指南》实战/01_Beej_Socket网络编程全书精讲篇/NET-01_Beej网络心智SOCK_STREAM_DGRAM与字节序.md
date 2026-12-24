@@ -130,6 +130,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、接口、宏与命令；跨平台差异（Linux/POSIX vs Windows Winsock2）就地标明。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `htons` / `ntohs` | `<arpa/inet.h>`（POSIX；Windows 见 `<winsock2.h>`） | 16 位无符号整数（端口号）主机序 ↔ 网络大端序；参数/返回值均为 `uint16_t`，纯值转换无失败返回。 | 与 `htonl`/`ntohl` 分清位宽：`s`=short(16b)，切勿把 32 位长度塞给 `htons` 导致高 16 位被截断。 |
+| `htonl` / `ntohl` | `<arpa/inet.h>`（POSIX；Windows 见 `<winsock2.h>`） | 32 位无符号整数（帧长、IPv4 地址常量）主机序 ↔ 网络大端序；参数/返回值均为 `uint32_t`，无失败返回。 | 绑定 `INADDR_LOOPBACK`（`0x7f000001`）必须套 `htonl()`；64 位改用 `<endian.h>` 的 `htobe64`/`be64toh`（Linux 扩展，本章表 2 提及）。 |
+| `inet_pton(af, src, dst)` | `<arpa/inet.h>`（POSIX；Windows 见 `<ws2tcpip.h>`） | 文本 IP → 网络大端二进制。`af` 取 `AF_INET` / `AF_INET6`；`src` 为 C 字符串；`dst` 指向 `in_addr` / `in6_addr`。**返回 `1` 成功、`0` 格式非法（不置 `errno`）、`-1` 地址族不支持（置 `errno=EAFNOSUPPORT`）**。 | 极易误判 `== 0` 为成功！输出**已是网络大端序**，严禁再套 `htonl()`。替代已废弃的 `inet_addr()`（`-1` 与 `255.255.255.255` 冲突）。 |
+| `inet_ntop(af, src, dst, size)` | `<arpa/inet.h>`（POSIX；Windows 见 `<ws2tcpip.h>`） | 网络大端二进制 → 文本 IP。`size` 传缓冲区长度（`INET_ADDRSTRLEN=16` / `INET6_ADDRSTRLEN=46`）。**成功返回 `dst`；失败返回 `nullptr` 并置 `errno`**（缓冲过小为 `ENOSPC`，地址族错为 `EAFNOSUPPORT`）。 | 线程安全，替代返回全局静态缓冲区的 `inet_ntoa()`。调用者自备栈数组。 |
+| `sockaddr_in` / `in_addr` / `in6_addr` / `AF_INET` / `AF_INET6` | `<arpa/inet.h>`（POSIX 隐式引入 `<netinet/in.h>`；显式写 `<netinet/in.h>` 更稳） | IPv4/IPv6 地址结构与地址族宏；`INET_ADDRSTRLEN`、`INET6_ADDRSTRLEN` 为对应文本最长缓冲尺寸（含 `'\0'`）。 | 务必 `{}` 零初始化，避免填充字段 `sin_zero` 残留垃圾值。Windows 下需先调用 `WSAStartup()`。 |
+| `std::endian` | `<bit>`（C++20） | 枚举类 `little` / `big` / `native`，可在编译期配合 `if constexpr` 探测本机字节序，零运行开销。 | 若项目仅限 C++17，`<bit>` 不可用，需靠运行时探测或平台宏判断。 |
+| `uint8_t` / `uint16_t` / `uint32_t` | `<cstdint>`（C++11） | 固定位宽无符号整数，避免跨平台 `int`/`long` 宽度歧义。 | 二进制协议与内存转储一律使用定宽类型；打印 `uint8_t` 时要 `static_cast<int>` 否则会被 `cout` 当成字符输出。 |
+| `std::setw` / `std::setfill` / `std::hex` / `std::dec` / `std::left` / `std::uppercase` | `<iomanip>` / `<iostream>`（C++98） | 流格式控制符：`setw(n)` **仅对下一次输出生效**；`hex`/`dec`/`setfill`/`uppercase`/`left` 为粘性状态，持续生效直到改回。 | 十六进制打印完后务必切回 `std::dec << std::setfill(' ')`，否则后续端口/长度全按十六进制且带前导 `0` 输出。 |
+| `std::cout` / `std::cerr` | `<iostream>`（C++98） | 标准输出（有行/全缓冲）与标准错误输出（无缓冲，适合立即打印错误）。 | 调试字节转储用 `'\n'` 而非 `std::endl`，避免无谓 `flush`。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-01` | `-p`（parents）：父目录不存在时递归创建，目标已存在不报错。`~` 展开为当前用户家目录。 | Windows PowerShell 对应 `New-Item -ItemType Directory -Force`。 |
+| `&&` | Bash/POSIX 短路连接符：前一条命令退出码为 `0`（成功）才执行后一条。 | Windows PowerShell 5.1 不支持 `&&`，须用 `;` 配合 `$?` 或 `$LASTEXITCODE`。 |
+| `cd ~/cs-lab/net-01` | 切换当前 Shell 工作目录到实验目录。 | — |
+| `g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin>` | `-std=c++20` 启用 C++20（本课 `<bit>` 必需）；`-O2` 二级优化（`htonl` 会内联成 `bswap` 指令）；`-Wall -Wextra` 开启常规与额外警告；`-o` 指定输出文件名（省略则生成 `a.out`）。 | 检查窄化截断可再加 `-Wconversion`；学习排查 UB 可加 `-fsanitize=undefined`。 |
+| `./exp1_byte_order` / `./exp2_ip_convert` | `./` 明确指定运行当前目录下的可执行文件，避免被 `$PATH` 中同名命令劫持。 | Windows 下可执行文件通常带 `.exe` 后缀。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课的实操拆成 **2 个独立的小实验**：

@@ -135,6 +135,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、POSIX Socket/选项接口与 Linux 诊断/内核参数命令；`ss` 与 `sysctl` 均为 Linux 专属工具。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg))` + `struct linger` | `<sys/socket.h>`（POSIX；Windows 行为近似） | 控制 `close()` 的挥手/复位策略：`{ l_onoff=1, l_linger=0 }` 表示丢弃发送缓冲并**直接发射 `RST`**，主动方跳过 `TIME_WAIT`。**成功 `0`，失败 `-1` 置 `errno`**。 | 生产环境**严禁滥用 `SO_LINGER{1,0}` 规避 `TIME_WAIT`**——可能导致对端丢最后一段数据并收到 `ECONNRESET`！ |
+| `setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, ...)` | `<sys/socket.h>`（POSIX） | 允许服务端 `bind()` 复用处于 `TIME_WAIT` 的端口；成功 `0`，失败 `-1`。 | 必须在 `bind()` 之前调用。 |
+| `socket` / `bind` / `listen` / `accept` / `connect` / `recv` | `<sys/socket.h>`（POSIX） | 本章用 `recv()` 区分优雅关闭与强制复位：**`0` = 对端发 `FIN`（EOF）；`-1` 且 `errno=ECONNRESET (104)` = 对端发 `RST`**。 | 漏调用 `close(cfd)` 会把连接长期滞留在 `CLOSE_WAIT` 直至耗尽 fd（用 RAII `UniqueFd` 兜底，见 4.1 节）。 |
+| `std::strerror(errnum)` | `<cstring>`（C++11） | 把 `errno` 数值（如 `104`）转换为可读字符串（如 `"Connection reset by peer"`）。 | 非严格线程安全（部分实现返回静态缓冲）；多线程生产代码推荐 `strerror_r()`（POSIX）。 |
+| `errno` / `ECONNRESET` | `<cerrno>`（C++11） | Linux 上 `ECONNRESET=104` 表示连接被对端 `RST` 强行重置。 | Windows Winsock2 下对应 `WSAECONNRESET (10054)`。 |
+| `close(fd)` / `usleep(usec)` | `<unistd.h>`（POSIX） | 递减内核文件引用计数（归零发 `FIN` 或受 `SO_LINGER` 控制发 `RST`）；`usleep` 暂停微秒级以等待服务端进入 `recv()`。 | — |
+| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>` / `<netinet/in.h>`（POSIX） | 回环地址与端口大端转换。 | — |
+| `std::thread` | `<thread>`（C++11） | 并发运行服务端线程，主线程退出前 `join()`。 | 编译须加 `-pthread`。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-09 && cd ~/cs-lab/net-09` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net09_fin_vs_rst.cpp -o tcp_state` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o tcp_state` 输出名。 | — |
+| `./tcp_state` | 运行程序，直观对比 Round 1（`FIN`→`recv()==0`）与 Round 2（`RST`→`errno=104`）。 | 结束后 **60 秒内**立刻跑下一条 `ss` 命令才能抓到 `TIME-WAIT`。 |
+| `ss -tan state time-wait '( sport = :19094 or dport = :19094 )'` | `-t` 仅 TCP；`-a` 含非 `LISTEN` 全状态；`-n` 纯数字不反解；`state time-wait` 过滤 `TIME-WAIT`；括号表达式按源/目的端口过滤。 | 外层单引号防止 Shell 误解析圆括号 `(` `)`。 |
+| `sudo sysctl -w net.ipv4.tcp_timestamps=1` | `sudo` 提权；`sysctl -w` 运行时写入内核参数（临时生效，重启后复原，持久化须写 `/etc/sysctl.d/*.conf`）。开启 TCP 时间戳选项（RFC 1323）。 | **切忌**开启已在 Linux 4.12 移除的 `tcp_tw_recycle=1`（NAT 下会静默丢弃 `SYN`）。 |
+| `sudo sysctl -w net.ipv4.tcp_tw_reuse=1` | 在开启 `tcp_timestamps=1` 前提下，允许**出站主动建连方**（客户端/反代）在安全窗口后复用旧的 `TIME_WAIT` 四元组。 | 仅作用于出站 `connect()`，不解决服务端监听端口冲突。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本实验在单机回环网卡上分两轮连接直观对比：

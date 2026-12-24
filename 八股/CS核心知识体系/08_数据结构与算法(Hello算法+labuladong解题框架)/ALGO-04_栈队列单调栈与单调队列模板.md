@@ -119,6 +119,30 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::vector<int>`（`reserve` / `push_back` / `pop_back` / `back` / `empty` / `insert`） | `<vector>`（C++98） | 本课直接拿 `vector` 当物理连续单调栈；`insert(begin(), 0)` 在头部插哨兵（$O(N)$，仅一次） | 相比 `std::stack`，`vector` 可 `reserve(n)` 且无分段间接寻址；**调用 `back()` / `pop_back()` 前必须确认 `!empty()`** |
+| `std::deque<int>`（`push_back` / `pop_back` / `pop_front` / `front` / `back` / `empty`） | `<deque>`（C++98） | 双端队列，首尾插入与弹出均为 $O(1)$，专供单调队列维护窗口候选下标 | 没有 `reserve()` 接口（底层为分段数组 + 中控指针）；同样在读 `front()`/`back()` 前要判空 |
+| `std::max(a, b)` | `<algorithm>`（C++98） | 返回较大值，用于更新柱状图 `max_area` | 同族有 `std::min`；多个值可直接传 `{a, b, c}`（C++11 `initializer_list` 重载） |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流，打印间隔天数、最大面积与滑窗极值 | 多行输出优先用 `'\n'` |
+| `std::stack<T>` / `std::priority_queue<T>` / `std::multiset<T>`（正文对比） | `<stack>` / `<queue>` / `<set>` | `stack` 默认底层就是 `deque`；`priority_queue` 取极值用 **`top()`**（而非 `front()`）；`multiset` 支持重复有序键 | 单调队列求最值严摊 $O(N)$；若求窗口**中位数**则需 `priority_queue` 对顶双堆或 `multiset`（详见 ALGO-07） |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo04-monotonic && cd ...` | `-p` 递归创建目录且重复执行不报错；`&&` 成功后切换工作目录 | Windows PowerShell 5.1 不支持 `&&`，改用 `;` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20 标准、二级优化（将 `vector` 栈操作内联成寄存器操作）及常见+额外警告 | 注意 `nums.size() - k + 1`：当 `nums.size() < k` 时无符号减法会下溢，工程代码需先判 `k <= nums.size()` |
+| `-o exp1 && ./exp1` | 指定输出可执行文件名并在编译成功后运行 | 分别生成 `exp1`、`exp2`、`exp3`，便于单独改写验证哨兵 `0` 的作用 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将单调栈与单调队列的三大经典场景拆成 **3 个最小独立可运行实验**，每看懂一个原理就立刻编译跑通一个短程序！

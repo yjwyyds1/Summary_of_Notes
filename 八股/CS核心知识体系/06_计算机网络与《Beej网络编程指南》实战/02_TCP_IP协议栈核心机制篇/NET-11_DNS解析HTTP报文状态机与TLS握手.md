@@ -29,6 +29,11 @@ tags:
 > - **跨科联动**：[[NET-02_IPv4_IPv6双栈addrinfo与showip实战]] · [[NET-07_TCP短写sendall分帧与pack754序列化]] · [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
 > - **上一课**：[[NET-10_滑动窗口超时重传与拥塞控制BBR]] ｜ **下一课**：无（本模块终章）
 
+> [!note] 入门过渡与最低通关（沿网址拆清 DNS、TCP、TLS 与 HTTP 职责）
+> 把 `https://example.test/health` 拆成三块：`https` 指定受保护的 HTTP（省略端口默认 `443`），`example.test` 是目标主机名，`/health` 是请求路径。DNS 只负责在 TTL 有效期内提供候选 IP（如到期时刻 `100` 时，`99` 可用、`100` 过期）；拿到 IP 后仍必须保留域名——**SNI** 帮服务端选证书，**HTTP `Host`** 帮应用路由，**证书主机名校验**帮客户端确认对端身份，三者绝不能互换。
+> - **最低通关**：能沿网址指出地址、身份、路径各在哪一步使用，并区分“头部错”“正文未齐”与“响应已收齐”。
+> - **可暂缓**：HTTP/2、HTTP/3 与 `chunked` 分块传输可在吃透单请求状态机后拓展。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -128,6 +133,39 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：分块传输 `chunked` 与 HTTP 请求走私攻击（Request Smuggling）
 > - **未知总长度时怎么发响应（`Transfer-Encoding: chunked`）**：当服务端动态生成大模型流式回答或大文件压缩流时，无法预先算出 `Content-Length`。此时头部改发 `Transfer-Encoding: chunked`，Body 被切成若干块：每一块先写**十六进制长度 + `\r\n`**，再写**对应字节数据 + `\r\n`**，最后以 **`0\r\n\r\n`** 宣告流结束。
 > - **为什么严禁同时接受 `Content-Length` 与 `Transfer-Encoding`**：如果恶意请求同时携带这两个头，而前置反向代理（Nginx/CDN）按 `Content-Length` 切分请求边界，后置业务服务器按 `Transfer-Encoding: chunked` 切分边界，双方对“第一条请求在哪里结束”产生分歧，攻击者就能把半条恶意请求“走私”拼接到下一个正常用户的请求前面，造成高危的 **HTTP Request Smuggling。RFC 9112 §6.1/§6.3 允许拒绝，或按 TE 处理且响应后关闭连接；转发前必须移除 CL。本教学实现更严格：拒绝所有 TE（含 TE+CL），错误后调用者关闭连接**。
+
+---
+
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本章 C++ 实验（HTTP/1.1 增量解析状态机）与章末模型（DNS 缓存 + HTTPS 身份门禁 + 响应解析）均为**纯标准库、跨平台**代码，无真实 socket/DNS/TLS 系统调用；命令行实验用 `curl` 观察真实 TLS 1.3 与 ALPN。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::from_chars(first, last, value)` | `<charconv>`（**C++17**） | 零分配、无 locale 依赖的快速十进制整数解析。返回结构体 `{ const char* ptr; std::errc ec; }`。 | **铁律：必须同时校验 `ec == std::errc{} && ptr == last`！** 只查 `ec` 会放过 `"2x"` 这类尾部垃圾。 |
+| `std::errc` | `<system_error>`（C++11） | 标准错误码枚举；`std::errc{}` 表示无错误（成功），失败常见 `invalid_argument` / `result_out_of_range`。 | 与 `errno` 不同，`from_chars` 不修改全局 `errno`。 |
+| `std::string_view`（`find`/`substr`/`front`/`back`/`remove_prefix`/`remove_suffix`/`npos`） | `<string_view>`（C++17） | 零拷贝只读切片视图；`remove_prefix(1)`/`remove_suffix(1)` 只移动首尾指针原地去首尾空白（OWS）。 | 切片不拥有内存且不保证 `'\0'` 结尾；越界调用 `remove_prefix` 是 UB，须先判 `!v.empty()`。 |
+| `std::unordered_map<K, V>`（`count`/`at`/`emplace`） | `<unordered_map>`（C++11） | 哈希表存储 HTTP 头字段（键转小写）。`count(k)` 查存在（`0`/`1`）；`at(k)` 取值（不存在抛 `out_of_range`）；`emplace(std::move(k), std::string(v))` 原地构造插入。 | 查存在**绝不用 `headers[key]`**（会静默插入空值）；C++20 可改用语义更直白的 `headers.contains(key)`。 |
+| `std::string`（`push_back`/`resize`/`clear`/`find`/`compare`/`substr`/`std::to_string`） | `<string>`（C++11） | 行缓冲与请求正文存储；`compare(0, prefix.size(), prefix)` 零分配前缀匹配。 | 分配前先查 `kMaxHeaderBytes` / `kMaxBodyBytes`，防恶意大包 OOM。 |
+| `std::optional` / `std::nullopt` | `<optional>`（C++17，章末模型） | 表达“可能无值”（TTL 过期 DNS 缓存、是否已解析出 `\r\n\r\n` 正文起点）。 | 用 `if (!body_start_)` 判断是否已设值，解引用前必确认有值。 |
+| `std::runtime_error` / `std::length_error` / `std::logic_error` | `<stdexcept>`（C++11，章末模型） | 报告身份门禁失败、超限和逻辑错误。 | — |
+| `assert(expr)` | `<cassert>`（C++98） | 调试断言（边界单元测试核心）。 | **加 `-DNDEBUG` 时 `assert` 会被彻底移除**，切勿把有副作用的调用写进 `assert(...)`！ |
+| `std::move` | `<utility>`（被 `<string>`/`<unordered_map>` 间接引入，建议显式 `#include <utility>`） | 将 `key` 转为右值引用，避免插入 `headers` 时多余字符串拷贝。 | move 后的原对象处于“有效但未指定状态”，不要再读其旧值。 |
+| `std::size_t` | `<cstddef>`（C++98） | 无符号尺寸类型，表示字节计数与下标。 | — |
+| `getaddrinfo` / `gai_strerror` / `freeaddrinfo` | `<netdb.h>`（POSIX，本章误区 5 提及） | DNS 域名解析；返回 `0` 成功、非零为 `EAI_*` 错误码（仅 `EAI_SYSTEM` 再查 `errno`）。 | 详见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-11 && cd ~/cs-lab/net-11` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
+| `curl -v --tlsv1.3 --http2 https://example.com -o /dev/null` | `-v` 输出详细连接/TLS 握手日志（`*` 内核/TLS、`>` 请求、`<` 响应）；`--tlsv1.3` 强制 TLS 1.3；`--http2` 在 ALPN 扩展中通告 `h2`；`-o /dev/null` 丢弃网页正文仅看握手。 | Windows PowerShell 下 `/dev/null` 改写为 `NUL` 且注意 `curl` 默认可能是 `Invoke-WebRequest` 别名，需写 `curl.exe`。 |
+| `g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra -Wpedantic` 开启最严格 ISO C++ 合规检查；`-o http_fsm` 输出名。 | 编译章末 C++17 模型改用 `-std=c++17` 即可（无网络依赖，跨平台可跑）。 |
+| `./http_fsm` | 运行所有切分点与非法报文边界断言测试；若加 `-DNDEBUG` 编译则所有 `assert` 失效，注意不要加！ | — |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -348,6 +386,8 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
 2. 没有计时器与连接预算，限制头大小不能防止慢连接占住 fd。
 3. CL/TE 要在插入会覆盖同名键的 map 前检查；本例直接拒绝重复头和所有 TE。
 4. 单请求 API 不能声称保留并处理下一条请求。若要扩展流水线，应返回精确消费字节数并实现重置，另测剩余字节的生命周期。
+5. `getaddrinfo` 失败返回 `EAI_*` 错误码，必须用 `gai_strerror` 解释（仅 `EAI_SYSTEM` 再看 `errno`），且成功后须 `freeaddrinfo`；同时不可误以为 TLS 会隐藏目标 IP 或包长。
+6. `std::from_chars` 解析 `Content-Length` 时不能只看 `ec == std::errc{}`，还必须确认 `ptr == last`，防止 `"2x"` 这类尾部垃圾被放过；底层 TCP EOF、TLS `close_notify` 与 HTTP 正文完整性分属不同层次。
 
 ---
 
@@ -373,6 +413,205 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
 - [ ] 能不看笔记画出 TLS 1.3 1-RTT 握手时序图，并讲清 `key_share`、`CertificateVerify` 与前向保密（PFS）各自的作用
 - [ ] 已在 `~/cs-lab/net-11` 编译运行 `net11_http_fsm.cpp`，核对单请求边界测试，并能说明未实现网络超时及 chunked 的限制
 - [ ] 能清晰对比 HTTP/1.1、HTTP/2、HTTP/3 在队头阻塞（应用层 vs TCP 层）与移动网络切换（Connection ID）上的本质差异
+
+---
+
+## 巩固自测与动手改写
+
+### DNS 缓存、TLS 身份门禁与受限 HTTP 响应模型（纯内存 C++17，非真实网络/TLS 实测）
+
+> [!warning] 实验边界说明
+> 下面的 `DnsEntry`、`request` 与 `SmallResponse` 是**纯内存教学机制模型**（与上文请求端 `HttpRequestParser` 互补，演示响应端受限解析与分层门禁；**不发起真实 DNS 查询、不建 socket、不做 TLS 加密或证书链验证**）。`192.0.2.1` 为文档保留示例地址，`SmallResponse` 有意仅接受固定起始行与唯一 `Content-Length`。
+
+**预测**：响应头写着 `Content-Length: 2x`，正文刚好是 `OK`。解析器是等到 `finish()` 再报错，还是在头收齐的 `feed()` 就报错？
+
+> [!hint]- 想直接数正文时
+> 先检查头里的数字字符是否全部合法。
+
+> [!hint]- 数字看起来像 2 时
+> `std::from_chars` 返回的 `ptr` 指向首个未消费字符。
+
+> [!tip]- 展开核对
+> 在头收齐的 `feed()` 里就立即拒绝。虽然读到了数字 `2`，但 `parsed.ptr` 停在 `'x'`，不等于 `last`。若长度合法为 `2` 而正文只收到 `"O"`，则可以继续等待后续切片。
+
+#### 执行轨迹与层次门禁状态表
+
+| 阶段 / 调用 | 输入数据 | 内部状态变化 | 输出或拦截结果 |
+| :--- | :--- | :--- | :--- |
+| `cache.lookup(99)` / `lookup(100)` | 逻辑时间 `99`、`100` | `expires_ms = 100` | `99` 返回 `"192.0.2.1"` 副本；`100` 返回 `nullopt`（过期）。 |
+| `request(true, true, false)` | `hostname_match = false` | 未生成任何报文 | 身份门禁抛 `runtime_error`（`blocked = true`）。 |
+| `response.feed(...)` 第 1 片 | `"HTTP/1.1 200 OK\r\nContent-Len"` | `body_start_` 为 `nullopt` | 未见到 `\r\n\r\n`，头未完，暂不解释正文。 |
+| `response.feed(...)` 第 2 片 | `"gth: 2\r\n\r\nO"` | `length_ = 2`, `body_start_` 确定 | 正文目前仅 `"O"`（1 字节），未满 `2` 字节。 |
+| `response.feed("K")` → `finish()` | `"K"` | 正文总长 `2 == length_` | 成功返回 `"OK"`；缺 `"K"` 的 `bad.finish()` 抛截断错。 |
+
+```cpp
+// C++17：DNS 缓存、身份门禁与受限响应子集（教学机制模型，无真实 DNS/socket/TLS）。
+#include <charconv>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+
+struct DnsEntry {
+    std::string address;
+    int expires_ms;
+    std::optional<std::string> lookup(int now_ms) const {
+        if (now_ms >= expires_ms) return std::nullopt;
+        return address; // 返回拥有数据的副本，不借用可能失效的缓存节点。
+    }
+};
+std::string request(bool connected, bool trusted_chain, bool hostname_match) {
+    if (!connected || !trusted_chain || !hostname_match)
+        throw std::runtime_error("HTTPS identity gate failed");
+    // 固定域名与路径，不把用户输入直接拼进头字段。
+    return "GET /health HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n";
+}
+class SmallResponse {
+    std::string bytes_;
+    std::optional<std::size_t> body_start_;
+    std::size_t length_ = 0;
+public:
+    void feed(const std::string& part) {
+        if (part.size() > 512 - bytes_.size()) throw std::length_error("response cap");
+        bytes_ += part;
+        if (!body_start_) {
+            const auto end = bytes_.find("\r\n\r\n");
+            if (end == std::string::npos) return; // 头未到齐，不能猜正文起点。
+            const std::string prefix = "HTTP/1.1 200 OK\r\nContent-Length: ";
+            if (bytes_.compare(0, prefix.size(), prefix) != 0 || end <= prefix.size())
+                throw std::runtime_error("unsupported response grammar");
+            const char* first = bytes_.data() + prefix.size();
+            const char* last = bytes_.data() + end;
+            auto parsed = std::from_chars(first, last, length_);
+            if (parsed.ec != std::errc{} || parsed.ptr != last || length_ > 64)
+                throw std::runtime_error("invalid length or unsupported headers");
+            body_start_ = end + 4; // optional 表示头解析状态，而非用 0 猜测。
+        }
+        if (bytes_.size() - *body_start_ > length_)
+            throw std::runtime_error("unexpected extra bytes");
+    }
+    std::string finish() const {
+        if (!body_start_ || bytes_.size() - *body_start_ != length_)
+            throw std::runtime_error("incomplete HTTP response");
+        return bytes_.substr(*body_start_, length_);
+    }
+};
+
+int main() {
+    try {
+        DnsEntry cache{"192.0.2.1", 100}; // 文档示例地址；不尝试连接。
+        if (!cache.lookup(99) || cache.lookup(100)) throw std::logic_error("TTL failed");
+        bool blocked = false;
+        try { (void)request(true, true, false); }
+        catch (const std::runtime_error&) { blocked = true; }
+        const auto outgoing = request(true, true, true);
+        SmallResponse response;
+        response.feed("HTTP/1.1 200 OK\r\nContent-Len");
+        response.feed("gth: 2\r\n\r\nO");
+        response.feed("K");
+        bool truncated = false;
+        try {
+            SmallResponse bad;
+            bad.feed("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nO");
+            (void)bad.finish();
+        } catch (const std::runtime_error&) { truncated = true; }
+        if (!blocked || !truncated || outgoing.empty() || response.finish() != "OK")
+            throw std::logic_error("layer contract failed");
+        std::cout << "dns_expired=1 identity_blocked=1 body=OK truncated=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> DNS 成功、TCP 成功、TLS 身份验证成功、HTTP `200` 各说明什么？
+
+> [!tip]- 回答后核对
+> DNS 给出名称相关记录与候选地址，TCP 建立字节传输端点，正确 TLS 验证建立受信身份与加密完整性通道，HTTP `200` 是应用响应语义。前一层成功不证明后一层成功，也不自动证明某项业务已持久化。本流程限定 `HTTP/1.1 over TLS over TCP`，不覆盖全部 HTTP 版本实现。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 新学
+
+> [!question] 检查 2/6
+> `getaddrinfo` 为什么不能统一按 `errno` 判断失败？资源怎样释放？
+
+> [!tip]- 回答后核对
+> 它是返回 `EAI_*` 错误码的库接口，通常用 `gai_strerror` 解释，`EAI_SYSTEM` 才再看系统错误。成功给出 `addrinfo` 链表，按候选地址创建连接并在结束时 `freeaddrinfo`；失败不应读取不存在的成功结果。系统配置可能包含 DNS 以外的来源，调用也可能阻塞。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 巩固
+
+> [!question] 检查 3/6
+> 缓存 `expires_ms=100`，在 `99` 和 `100` 有何差别？DNS 地址能否代替服务器身份？
+
+> [!tip]- 回答后核对
+> 模型以 `now >= expires` 判过期，`99` 返回地址副本，`100` 返回 `nullopt` 并要求上层重新取得信息。地址缓存有效也只表示缓存可用，不能替代 TLS 身份校验；DNS 被改变或返回共享地址时仍需核对目标域名。该毫秒模型不是真实 DNS 报文实现。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> 可信证书链为什么仍需要主机名验证？SNI、`Host` 与验证能否互相替代？
+
+> [!tip]- 回答后核对
+> 可信链可能属于另一个域名，HTTPS 客户端还须匹配预期服务身份并检查有效性等条件。SNI 帮服务端选身份，`Host` 用于 HTTP 路由，主机名验证确认对端是预期目标，职责不能互换。布尔门禁只测试控制流，不能证明真实证书或密码安全。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 发现 `CRLFCRLF` 后为什么不能立刻把 HTTP 响应算完整？
+
+> [!tip]- 回答后核对
+> 它只结束头部，正文还可能没收齐。教学子集要求 `Content-Length` 个正文字节，收到一字节 `O` 但声明 `2` 时仍不完整；EOF 后必须报截断。完整 HTTP/1.1 还需考虑请求方法、状态码、`Transfer-Encoding` 和优先级，不能把该长度规则推广到全部响应。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 巩固
+
+> [!question] 检查 6/6
+> `SmallResponse` 为什么拒绝额外头字段和 `chunked`？能否称为通用 HTTP 客户端？
+
+> [!tip]- 回答后核对
+> 它只接受固定起始行加唯一 `Content-Length` 的精确教学语法，长度后任何未消费字符或多余字节都拒绝，以便练习边界。真实 HTTP 允许其他合法格式并要求相应完整解析，所以该模型不能用作通用客户端，更不能把严格子集的拒绝当成 RFC 对所有这些报文的禁止。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 基于上面内嵌的 `DnsEntry` / `request` / `SmallResponse` 教学模型，新增不可信链、未连接的门禁测试，以及长度 `2x`、短正文、多余正文、声明 `65` 的解析拒绝。验收：所有失败均不被算作 HTTP 成功，保留受限子集说明。
+
+> [!hint]- 卡住时先看提示
+> 思路：逐条测试门禁条件（证书链不可信、未连接）和非法长度/短正文/多余正文，确认每一项都被明确拒绝且不会计入 HTTP 成功次数。
+
+> [!tip]- 参考方法与验收
+> 分别调用 `request(true, false, true)` 与 `request(false, true, true)`，要求抛异常且不产生可发送报文。为每个解析反例新建 `SmallResponse`：长度 `2x` 在头完整时失败；长度 `2` 仅 `O` 在 `finish` 失败；长度 `2` 收到 `OKX` 在 `feed` 失败；长度 `65` 在解析头时失败。每个实例失败后丢弃，不靠复用损坏状态通过测试。正常分三段的长度 `2` 响应仍得到 `OK`；不自行补充不完整的 `chunked` 支持，不向真实站点部署该教学解析器。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 
 ## 原始依据与本次核验

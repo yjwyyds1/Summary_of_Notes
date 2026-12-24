@@ -30,6 +30,11 @@ tags:
 > - **关联阅读**：[[DB-03_B+树分裂合并聚簇索引与最左前缀]]（内存红黑树 vs 磁盘 B+ 树）、[[OS-03_CPU调度MLFQ与Linux_CFS红黑树]]（Linux CFS 调度器红黑树）
 > - **上一课**：[[ALGO-06_半开区间二分上下界零Bug模板]] ｜ **下一课**：[[ALGO-08_并查集Trie字典树与KMP字符串哈希]]
 
+> [!note] 入门过渡与最低通关（接口契约与局部 TopK）
+> 若刚从顺序遍历与基础比较过渡过来，可先从有序数组计数切入：面对升序序列 `{1, 4, 4, 7, 8, 9}`，左手停在第一个 `>= 4` 的下标 `1`（`lower_bound`），右手停在第一个 `> 4` 的下标 `3`（`upper_bound`），半开区间 `[1, 3)` 的长度 `3 - 1 = 2` 就是 `4` 的个数。
+> - **最低通关**：能口算缺失值的两个二分边界；面对取前 K 项任务时，先写清“是否去重、K=0/N/>N 怎么处理、是否允许重排原数组”三项契约，再说明为什么 `nth_element` 分区后仍需排序前缀。
+> - **可暂缓**：红黑树旋转细节与手写堆底层代码可先跳过，优先掌握本课的区间不变量与选型边界。
+
 ---
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
@@ -117,6 +122,36 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：Floyd 自底向上建堆为什么是线性 $O(N)$？
 > - 若把 $N$ 个元素逐个 `push` 上浮建堆，底部占总数一半的叶子节点可能一路上浮 $\log_2 N$ 层，总代价为 $O(N \log N)$。
 > - **Floyd 原地建堆法**（如 `std::make_heap`）改为从最后一个非叶节点 `n / 2 - 1` 倒着往根做下沉 `sift_down`：占总数 $50\%$ 的底层叶子下沉 `0` 层，倒数第二层 $25\%$ 的节点最多下沉 `1` 层，倒数第三层 $12.5\%$ 最多下沉 `2` 层……由错位相减级数 $\sum_{h=0}^{\log N} \frac{N}{2^{h+1}} \cdot h < N$，总比较次数严格 $< 2N$，实现精确 $O(N)$ 线性建堆！
+
+---
+
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::priority_queue<T, Container, Compare>`（`push` / `pop` / `top` / `size` / `empty`） | `<queue>`（C++98） | 二叉堆适配器，默认三参为 `<T, std::vector<T>, std::less<T>>`（**大顶堆**）；传 **`std::greater<int>`** 变**小顶堆** | **极易错**：取极值用 **`top()`** 而非 `front()`！且比较器方向与 `std::sort` 相反：`comp(parent, child) == true` 表示 `parent` 优先级更低需下沉；`pop()`/`top()` 前必须判 `!empty()` |
+| `std::greater<int>` | `<functional>`（C++98；透明版 `std::greater<>` C++14） | 函数对象，计算 `a > b` | 在 `sort` 中是降序，在 `priority_queue` 中却构造小顶堆（求 Top K 大） |
+| `std::nth_element(first, nth, last, comp)` | `<algorithm>`（C++98） | 原地部分重排，使 `nth` 位置恰好放着排好序时该位置的元素，且左侧均不落后于它（期望 $O(N)$） | **分区不等于有序**：左侧前 `k` 项内部仍可能乱序，必须再对 `[begin, boundary)` 调 `std::sort` |
+| `std::sort` / `std::lower_bound` / `std::upper_bound` / `std::min` | `<algorithm>`（C++98） | 排序（$O(N \log N)$）、二分上下界（`upper - lower` 即出现次数）、取较小值 | 自定义比较器必须满足**严格弱序**（禁写 `>=`）；同族还有 `std::make_heap`（$O(N)$ Floyd 建堆）与 `std::reverse` |
+| `std::vector<int>`（`begin` / `end` / `resize` / `size` / `difference_type`） | `<vector>`（C++98） | 底层连续数组；`resize(k)` 裁剪或填充长度 | **避坑**：TopK 必须在 `nth_element` + `sort` **之后**再 `resize(k)`，提前裁剪会丢掉尾部的更大元素 |
+| `LLONG_MIN` / `LLONG_MAX` | `<climits>`（C++98） | 64 位有符号 `long long` 极值，作 BST 合法性开区间 `(lo, hi)` 初值 | 用 `long long` 防节点值恰为 `INT_MIN` / `INT_MAX` 时被误判；同族有 `<limits>` 的 `std::numeric_limits` |
+| `std::size_t` | `<cstddef>`（C++98） | 无符号对象大小/容器长度类型 | 与迭代器相加减时需转为 `difference_type`（有符号差值类型） |
+| `std::cout` | `<iostream>`（C++98） | 标准输出流 | 多行输出优先用 `'\n'` |
+| `std::map` / `std::set` / `std::list`（正文对比） | `<map>` / `<set>` / `<list>` | 红黑树有序关联容器（`O(log N)`）；双向链表 | `std::lower_bound` 传 `std::list` 会退化为线性步进 |
+
+### 2. 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/algo-07 && cd ...` | `-p` 递归建目录且重复执行不报错；`&&` 成功后切目录 | PowerShell 5.1 下请拆开或用 `;` |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 主实验 `exp1`、`exp2` 用 C++20 编译，开启二级优化与常规+额外告警 | 巩固自测区的 `top_k` 示例显式采用 **`-std=c++17`** |
+| `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic` | 禁用优化（`-O0`）便于单步调试；`-Wpedantic` 严格检查 ISO C++17 标准合规性，拦截 GCC 私有扩展 | 确认 C++17 对照代码未误用 C++20 特性（如 `contains`） |
+| `-O1 -g -fsanitize=undefined,address` | 开启 UBSan + ASan 实时监测有符号溢出与越界访问 | 验证 `exp3_median_heaps` 偶数求均值强转 `double` 无溢出 |
+| `-o <name>` / `./<name>` | 指定输出二进制文件名；`./` 执行当前目录可执行文件 | `exp1_bst_lca`、`exp2_topk_heap`、`exp3_median_heaps` 独立编译运行 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -390,6 +425,13 @@ if (lo_max_.size() < hi_min_.size()) { lo_max_.push(hi_min_.top()); hi_min_.pop(
 
 - **原因说明**：双堆法有两条生命线——**数值有序**与**规模平衡**。无论用 `if/else` 路由还是“过筛交换法”，都必须保证任何时刻 `lo_max_.top() <= hi_min_.top()`。
 
+### 4.4 踩坑 4：违背严格弱序、忽略容器迭代器代价与混淆“插入点”与“命中”
+
+- **违背严格弱序**：把比较器写成 `>=` 会破坏算法前提；升序排序后却用降序比较器做二分，或排序后插入元素破坏有序性，都会让二分结论失效。
+- **在链表上依赖二分性能**：向 `std::lower_bound` 传入 `std::list` 迭代器时，比较次数虽为 `O(log N)`，但迭代器前进总开销可能达 `O(N)`。
+- **非 `end()` 不等于一定找到**：在 `{1, 4, 4, 7, 8, 9}` 中查 `0`（均指 `begin`）、查 `10`（均指 `end`）、查 `5`（均指 `7`），上下界差均为 `0` 但插入位置不同；命中与否必须二次验证等价性（如 `it != end && *it == target`），不能把下标 `0` 当失败哨兵。
+- **忽略预处理与复制成本**：百万条数据只查一次时，先 `O(N log N)` 排序未必比单次线性扫描划算；按值传参保留原数组虽安全，但本身带来 `O(N)` 复制与空间开销。
+
 ---
 
 ## 五、自测与面试追问
@@ -410,6 +452,161 @@ if (lo_max_.size() < hi_min_.size()) { lo_max_.push(hi_min_.top()); hi_min_.pop(
 - [ ] 我已分清二叉树“前序传参遍历”与“后序汇总分解”双思维，并独立跑通了 `exp1_bst_lca` 跨层校验实验。
 - [ ] 我能用 2-3-4 树粘合直觉解释红黑树为何树高不超过 $2\log_2(N+1)$，以及它与 AVL 树、B+ 树的选型边界。
 - [ ] 我已编译运行 `exp2_topk_heap` 与 `exp3_median_heaps`，彻底掌握“前 K 大用小顶堆”和对顶双堆两条不变量。
+
+---
+
+## 巩固自测与动手改写
+
+### 契约先行补充：半开区间二分与 `nth_element` TopK 对照（C++17）
+
+下面这段独立的 C++17 短程序聚焦**接口契约**（允许重复、按值传参不改原数组、`K` 越界夹紧到 `N`）：在 `{7, 4, 9, 4, 1, 8}` 上，把切线放在下标 `3` 分区后，`7 9 8 | 4 4 1` 是允许的中间布局，必须再对 `[begin, begin + k)` 排序才得到 `{9, 8, 7}`。
+
+**预测**：在升序序列 `{1, 4, 4, 7, 8, 9}` 中查 `5` 时，`lower_bound` 指向元素 `7`（下标 `3`），`upper_bound` 在哪里？如果改取**最小 3 项**，两处比较方向怎么改？空表取 `3`、六项取 `99` 分别怎么走？
+
+> [!tip]- 先判断范围，再处理顺序
+> 查 `5` 时两界都是下标 `3`，差为 `0`（无匹配元素）。取最小 3 项时，`nth_element` 与 `sort` 都改为 `a < b`，得到 `{1, 4, 4}`。空表将 `k` 裁到 `0` 后直接返回 `{}`；六项取 `99` 将 `k` 裁到 `6`，跳过 `nth_element` 分区，直接排序全部六项。
+
+```cpp
+// C++17 独立可运行对照代码（练习改写起点）
+#include <algorithm>
+#include <cstddef>   // size_t 表示容器长度
+#include <iostream>
+#include <vector>
+
+bool larger_first(int a, int b) { return a > b; }
+
+// 按值接收：允许内部重排，但调用者的原数据不变。
+// K 超过数量时取全部；重复成绩作为不同元素保留。
+std::vector<int> top_k(std::vector<int> values, std::size_t k) {
+    k = std::min(k, values.size());
+    if (k == 0) return {};
+    // difference_type 用于合法迭代器位移。
+    const auto boundary = values.begin()
+        + static_cast<std::vector<int>::difference_type>(k);
+    if (k < values.size()) {
+        std::nth_element(values.begin(), boundary, values.end(), larger_first);
+    }
+    // 分区不等于排序，只对已选中的前缀排序。
+    std::sort(values.begin(), boundary, larger_first);
+    values.resize(k);
+    return values;
+}
+
+int main() {
+    const std::vector<int> original{7, 4, 9, 4, 1, 8};
+    auto ordered = original;
+    std::sort(ordered.begin(), ordered.end());
+    const auto first = std::lower_bound(ordered.begin(), ordered.end(), 4);
+    const auto last = std::upper_bound(ordered.begin(), ordered.end(), 4);
+    std::cout << "count4=" << (last - first) << '\n';
+    const auto best = top_k(original, 3);
+    for (int score : best) std::cout << score << ' ';
+    std::cout << '\n';
+    std::cout << "k0=" << top_k(original, 0).size()
+              << " k99=" << top_k(original, 99).size() << '\n';
+    const bool ok = best == std::vector<int>{9, 8, 7}
+        && top_k({}, 3).empty() && original[0] == 7;
+    return ok ? 0 : 1;
+}
+```
+
+| 执行阶段 | 关键语句 | 数据状态变化 | 结果 / 复杂度说明 |
+| :--- | :--- | :--- | :--- |
+| 1. 排序与二分 | `sort` + `lower_bound` / `upper_bound` | `ordered` 变为 `{1, 4, 4, 7, 8, 9}` | `first` 下标 `1`，`last` 下标 `3`，输出 `count4=2` |
+| 2. 边界夹紧 | `k = std::min(k, values.size())` | 对 `top_k(original, 3)` 夹紧为 `3` | 覆盖 `K > N` 与空输入 `N = 0`；`K == 0` 提前返回 `{}` |
+| 3. 分区前缀 | `nth_element(begin, boundary, end, larger_first)` | 前 3 个位置汇集 `{9, 8, 7}`（内部不保证有序） | 平均线性复杂度，不承诺每次最坏线性 |
+| 4. 前缀排序与裁剪 | `sort(begin, boundary, larger_first); resize(k);` | 前 3 项排成 `{9, 8, 7}`，截掉尾部 | `sort` 开销 `O(K log K)`；先 `resize(3)` 会提前丢掉 `9` 和 `8` |
+| 5. 极端参数验收 | `top_k(original, 0 / 99)`、`top_k({}, 3)` | 返回长度 `0`、`6`、`0`；`original[0]` 仍为 `7` | 按值传参保护原数组，返回值 `ok` 验证结果 |
+
+> [!info] 预期输出（`g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic`，退出码 `0`）
+> `count4=2`、`9 8 7 `、`k0=0 k99=6`
+
+### 六道自测检查题（教学自编）
+
+#### Q01 · 新学
+
+> [!question] 检查 1/6
+> `lower_bound` 返回不是 `end`，就一定查到目标了吗？
+
+> [!tip]- 回答后核对
+> 不一定。它返回首个不小于目标的位置，也可能指向更大的值；应再检查等价。本例整数可比 `==`，一般比较器检查双向都不领先，前提是范围按相同规则分区。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q02 · 巩固
+
+> [!question] 检查 2/6
+> 本例升序查询 `4` 时为什么 `upper_bound - lower_bound` 等于 `2`？
+
+> [!tip]- 回答后核对
+> 升序结果 `1, 4, 4, 7, 8, 9` 中，`lower_bound` 下标 `1`、`upper_bound` 下标 `3`。半开范围 `[1, 3)` 恰含两个 `4`；相减合法是因为位置来自同一 `vector`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q03 · 新学
+
+> [!question] 检查 3/6
+> `nth_element` 之后为什么还要 `sort` 前缀？
+
+> [!tip]- 回答后核对
+> `nth_element` 只保证分区和边界秩，不保证分区内部有序。题目要求最大的 `K` 项降序输出，所以还要按相同比较器排序 `[begin, begin+K)`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q04 · 新学
+
+> [!question] 检查 4/6
+> `K=0`、`K=N`、`K>N`、`N=0` 如何处理？
+
+> [!tip]- 回答后核对
+> 先夹 `K` 到 `N`；`K=0` 返回空，同时覆盖 `N=0`。`K=N` 时直接排序全部；`K>N` 按合同取全部，不构造越界迭代器。其他接口若选择拒绝 `K>N` 也可，但必须明说。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q05 · 复习
+
+> [!question] 检查 5/6
+> 把比较器改成 `>=`，或先 `resize` 再选，分别错在哪里？
+
+> [!tip]- 回答后核对
+> `>=` 违反严格弱序，破坏算法前提；先 `resize` 会提前丢掉可能更大的候选。前者是比较合同错误，后者是数据保留错误，不能靠多跑几次判断。
+
+- [ ] 能独立回答，并说明适用边界。
+
+#### Q06 · 新学
+
+> [!question] 检查 6/6
+> 一百万条数据只查询一次，与重复查询一万次，是否都应先排序？
+
+> [!tip]- 回答后核对
+> 单次查询可线性扫描，先排序的 `O(N log N)` 开销未必划算；多次查询可一次排序再多次二分。还要计入副本内存、更新频率与是否保留输入顺序。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### 动手改写练习（EX）
+
+> [!question] 改写任务
+> 以上面内嵌的 C++17 `top_k` 程序为起点，把它改为 `bottom_k`，返回最小 `K` 项（升序并保留重复）。输入 `{7, 4, 9, 4, 1, 8}` 时，`K=3` 应得 `{1, 4, 4}`；补充空输入、`K=0`、`K=1`、`K=N` 和 `K>N` 检查，并验证原输入未改变。
+
+> [!hint]- 卡住时先看提示
+> 思路：保留原数组不修改（按值传参或先拷贝）；选最小 `K` 项时把比较规则换成升序（或维护容量为 `K` 的大顶堆）。最后把边界 `K=0`、`K=1`、`K=N`、`K>N` 与空输入逐一断言。
+
+> [!tip]- 参考方法与验收
+> 比较器改为 `a < b`，`nth_element` 与 `sort` 都使用它，裁剪逻辑保留。比较结果 `vector`：`K=1` 得 `{1}`；`K=6` 和 `99` 均得 `{1, 4, 4, 7, 8, 9}`。按值参数保证原输入不被重排，不要额外去重。
+
+### 自测打分表（0–3 分）
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| :--- | :---: | :--- | :--- |
+| Q01 |  |  |  |
+| Q02 |  |  |  |
+| Q03 |  |  |  |
+| Q04 |  |  |  |
+| Q05 |  |  |  |
+| Q06 |  |  |  |
+| EX |  |  |  |
+
+> 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

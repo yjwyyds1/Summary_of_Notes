@@ -131,6 +131,42 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、API 与命令参数速查
+
+> [!note] 本节只列本章实际出现的头文件、POSIX Socket API、错误码与 Linux 诊断命令；Windows Winsock2 下关闭套接字用 `closesocket()`，错误码用 `WSAGetLastError()`。
+
+### 头文件与 API 速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `socket(domain, type, protocol)` | `<sys/socket.h>`（POSIX） | 创建内核套接字并返回最小可用非负 fd。`domain` 如 `AF_INET`/`AF_INET6`；`type` 如 `SOCK_STREAM`；`protocol` 通常取 `0` 或 `p->ai_protocol`。**失败返回 `-1` 置 `errno`**。 | 遍历 `getaddrinfo` 链表时，若后续 `bind()` 失败必须 `close(lfd)` 再 `continue`，否则泄漏 fd。 |
+| `setsockopt(fd, level, optname, optval, optlen)` | `<sys/socket.h>`（POSIX） | 设置套接字选项。本章 `level=SOL_SOCKET`、`optname=SO_REUSEADDR`、`optval=&yes(int=1)`。**成功返回 `0`；失败返回 `-1` 置 `errno`**。 | **必须在 `bind()` 之前调用**！只允许复用 `TIME_WAIT` 端口，绝不绕过活跃 `LISTEN` 端口（仍报 `EADDRINUSE`）。 |
+| `bind(fd, addr, addrlen)` | `<sys/socket.h>`（POSIX） | 将套接字与本地 IP:Port 绑定。**成功返回 `0`；失败返回 `-1` 置 `errno`**（端口被占常见 `EADDRINUSE`）。 | `addr` 传 `p->ai_addr`、`addrlen` 传 `p->ai_addrlen` 以兼容 IPv4(16B) 与 IPv6(28B)。 |
+| `listen(fd, backlog)` | `<sys/socket.h>`（POSIX） | 将主动套接字转为被动监听套接字。`backlog`（如 `SOMAXCONN=4096`）限制**全连接队列**上限（实际取 `min(backlog, net.core.somaxconn)`）。**成功 `0`，失败 `-1`**。 | Linux 5.4+ 默认 `somaxconn=4096`；全连接队列满时行为受 `net.ipv4.tcp_abort_on_overflow` 控制。 |
+| `accept(fd, addr, addrlen)` | `<sys/socket.h>`（POSIX） | 从全连接队列摘取 1 条已完成三次握手的连接，返回**全新的已连接 `cfd`**；`addrlen` 是**值-结果参数**。**失败返回 `-1` 置 `errno`**（信号打断 `EINTR`）。 | 每次循环调用前必须重置 `peer_len = sizeof(peer)`；遇 `EINTR` 应重试而非退出。 |
+| `send(fd, buf, len, flags)` | `<sys/socket.h>`（POSIX） | 向已连接 TCP 套接字写数据。`MSG_NOSIGNAL`（Linux）：对端关闭时不发 `SIGPIPE`，改为返回 `-1` 并置 `errno=EPIPE`。**返回本次内核接纳字节数（可能 `< len`），失败 `-1`**。 | macOS 不支持 `MSG_NOSIGNAL`（用 `SO_NOSIGPIPE`）；Windows 无 `SIGPIPE`。 |
+| `close(fd)` | `<unistd.h>`（POSIX） | 递减内核文件表项引用计数；归零后对 TCP 发起四次挥手（或关闭监听 socket）。**成功 `0`，失败 `-1`**。 | Windows 必须用 `closesocket()`（`<winsock2.h>`），不可调用 `close()`。 |
+| `getaddrinfo` / `freeaddrinfo` / `gai_strerror` / `std::unique_ptr` | `<netdb.h>`（POSIX）、`<memory>`（C++11） | 域名/端口解析、`addrinfo` 链表释放与 `EAI_*` 错误码转文本；`getaddrinfo` 成功返回 `0`。 | `AI_PASSIVE` + `node=nullptr` 生成通配监听地址；推荐 `std::unique_ptr` 自动调用 `freeaddrinfo`。 |
+| `inet_ntop` / `ntohs` | `<arpa/inet.h>`（POSIX） | 二进制 IP → 文本（成功返回指针，失败 `nullptr`）；16 位端口大端 → 主机序。 | 用 `INET6_ADDRSTRLEN`(46) 兼容 IPv4/IPv6。 |
+| `errno` / `EINTR` / `EADDRINUSE` | `<cerrno>`（C++11） | 线程局部最近一次系统调用错误码；`EINTR`=被信号中断；`EADDRINUSE`=地址/端口已被占用。 | 仅在系统调用返回 `-1` 后读取，且应立即保存避免被后续库调用（如 `std::cout`）覆盖。 |
+| `std::string` / `std::to_string` / `std::string_view` | `<string>` / `<string_view>`（C++11 / C++17） | `std::string` 拼装返回值，`std::to_string` 整数转十进制串，`std::string_view` 零拷贝常量视图（`.data()`/`.size()`）。 | `string_view` 仅借用字面量或外部缓冲，注意寿命且不保证末尾 `'\0'`。 |
+| `perror(msg)` | `<cstdio>`（被 `<iostream>`/`<cstring>` 间接引入，建议显式 `#include <cstdio>`） | 根据当前 `errno` 向 `stderr` 打印 `msg: 错误描述`。 | 仅用于解释 `errno`，不要用来打印 `getaddrinfo` 的 `EAI_*` 返回值。 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
+| :--- | :--- | :--- |
+| `mkdir -p ~/cs-lab/net-03 && cd ~/cs-lab/net-03` | `-p` 递归建目录已存在不报错；`&&` 成功后切入目录。 | — |
+| `cat <<'EOF' > net03_server.cpp` | Here-Document 重定向写入源码；`'EOF'` 加单引号禁止 Shell 展开 `$`、反引号和反斜杠转义。 | 不加引号会把代码里的 `$var` 误当 Shell 变量替换。 |
+| `g++ -std=c++20 -O2 -Wall -Wextra net03_server.cpp -o srv` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o srv` 输出可执行文件 `srv`。 | — |
+| `./srv &` | 末尾 `&` 让进程在当前终端后台运行并立即返还提示符，输出 `[作业号] PID`。 | 结束前可用 `fg` 拉回前台或 `kill <PID>` 终止。 |
+| `ss -lnt sport = :8080` | `ss` 读取内核套接字表：`-l` 仅 `LISTEN`；`-n` 纯数字端口不反解；`-t` 仅 TCP；`sport = :8080` 过滤本地源端口 `8080`。 | 监听态下 `Send-Q` 是全连接队列容量上限，`Recv-Q` 是当前队列待 `accept` 连接数（与已连接态含义不同！）。 |
+| `nc 127.0.0.1 8080` | Netcat 向本机回环 `8080` 发起 TCP 连接并打印收到的数据。 | 无 `nc` 时可用 `curl --http0.9 127.0.0.1:8080` 替代；亦见正文提及 `netstat -s \| grep -i "listen"`（`-s` 按协议统计，`grep -i` 忽略大小写筛选监听溢出计数）。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本实验我们将构建一个支持 IPv4/IPv6 双栈自动适配的现代 C++20 TCP 服务端。为了让你彻底看懂每一处工业级防御细节，我们先**按功能拆成 3 个核心代码片段逐一讲透**，最后再拼装成完整程序并分步执行验证。
