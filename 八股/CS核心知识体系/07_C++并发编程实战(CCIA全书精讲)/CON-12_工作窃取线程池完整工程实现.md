@@ -63,6 +63,35 @@ flowchart TD
 
 本地队列的任务发布前先增加 pending，入队失败则回退计数，防止窃取者先执行完成造成计数下溢。close 与外部 submit 由同一个 gate 串行化：先入队的任务被排空，后到的提交明确失败。
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::packaged_task<void()>` / `<R()>` | `<future>`（C++11） | 统一可移动任务槽（内层 `packaged_task<R()>` 捕获返回值或异常进 `future`，外层 `void()` 类型擦除进队列） | 仅可移动不可拷贝；**先 `get_future()` 再 `std::move`**；需用 `[r = std::move(result)]() mutable { r(); }` |
+| `std::future::wait_for(0s)` | `<future>` + `<chrono>`（C++11/14） | 协同等待时零时长探测任务是否 `std::future_status::ready`，未就绪则主动调用 `run_pending_task()` | **坑**：工作线程内直接 `child.get()` 阻塞极易饥饿死锁（尤其线程池仅 1~2 线程时） |
+| `std::jthread` / `std::stop_token` | `<thread>` + `<stop_token>`（**C++20**，C++17 无） | 启动失败时遍历已启动线程调 `request_stop()` + `join()`；**正常 `close()` 不先 `request_stop()`** 而是等 `pending_ == 0` 排空 | `threads_` 必须声明在队列与锁**之后**（最后声明最先析构），但构造展开仍须显式 `catch` 停止并回收 |
+| `std::thread::hardware_concurrency()` | `<thread>`（C++11） | 返回硬件并发线程数；**规范允许返回 `0`**，故代码必写 `if (!count) count = 2;` 兜底 | 容器限流场景下它常返回宿主机核数而非 cgroup 配额 |
+| `std::invoke_result_t<Func&>` | `<type_traits>`（**C++17**；替代 C++11 `result_of_t`） | 编译期推导 `Func` 调用后的返回类型 `R`，用于 `submit` 的返回类型 `std::future<R>` | 必须 `#include <type_traits>` |
+| `std::deque<Task>` / `std::queue<Task>` / `std::vector<std::unique_ptr<Q>>` | `<deque>` / `<queue>` / `<vector>` / `<memory>` | 本人 `push_front`/`pop_front`（LIFO 保局部性），窃取者 `pop_back`（FIFO 减竞争）；队列装 `unique_ptr` 因为内部 `std::mutex` 不可移动 | 本教学版两端共用一把 `mutex`，未宣称消除锁争用 |
+| `inline static thread_local` | C++17 语言特性（`inline static` + C++11 `thread_local`） | 缓存当前线程的 `owner_`（所属池指针防多实例串线）、`local_` 与 `index_`；RAII `Context` 守卫在退出时自动恢复原值 | 漏存 `owner_` 会导致向池 B 提交任务时误投递进池 A 的本地队列 |
+| `std::atomic<std::size_t>` (`pending_`) | `<atomic>`（C++11） | 统计排队 + 执行中的任务总数；**必须在入队发布前 `++pending_`**，入队异常回退 `--pending_` | 先发布后计数会导致窃取者先执行完并 `--pending_` 造成无符号下溢 |
+| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；C++17 CTAD） | `gate_` 串行化外部 `submit()` 与 `close()` 状态切换及 `global_` 队列访问 | 严禁在池内任务中调用本池 `close()`（代码主动检查 `owner_ == this` 抛 `logic_error`） |
+| `std::iota` / `std::accumulate` | `<numeric>`（C++98/11） | `iota(begin, end, 1)` 填充 `1..200000`；`accumulate(..., 0LL)` 累加（初值必写 `0LL` 防 32 位 `int` 溢出） | 写 `0` 会按 `int` 累加溢出 |
+| `assert` / `std::size_t` / `std::cout` / `std::runtime_error` / `std::move` | `<cassert>` / `<cstddef>` / `<iostream>` / `<stdexcept>` / `<utility>` | 回归测试断言 / 下标与计数类型 / 输出结果 / 关闭后拒绝与异常注入 / 任务所有权移动 | `assert` 仅在未定义 `NDEBUG` 时生效 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic con12_work_stealing_pool.cpp -o con12` | `-std=c++20`（`jthread`/`stop_token` 必需）；`-O2` 二级优化；`-pthread` 链接 POSIX 线程库；`-Wall -Wextra -Wpedantic` 全量告警并严查 ISO C++ 兼容性 |
+| `./con12` | 运行验证并行求和、异常传播、1000 任务排空、关闭后拒绝及跨池路由 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、单文件教学实现
 
 保存为 `con12_work_stealing_pool.cpp`。本节是唯一实现，避免分段示例与完整代码不一致。

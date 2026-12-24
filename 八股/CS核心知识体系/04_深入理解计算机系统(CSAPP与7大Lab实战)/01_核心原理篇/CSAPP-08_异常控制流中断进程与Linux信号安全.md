@@ -110,6 +110,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `fork()` | `<unistd.h>`（**Linux/POSIX**，Windows 无） | 复制当前进程（内存页采用 COW 写时复制）；**父进程返回子进程 PID（`> 0`），子进程返回 `0`，失败返回 `-1` 并置 `errno`**（如 `EAGAIN`/`ENOMEM`） | Windows 需用 `CreateProcess`；`fork` 前未刷新的 `stdio`/`cout` 缓冲会被子进程原样继承，可能导致双倍输出 |
+| `_exit(status)` vs `exit(status)` | `<unistd.h>`（POSIX）/ `<cstdlib>`（C++） | `_exit` 直接陷入内核结束进程（**不冲刷 stdio 缓冲、不跑 `atexit`**）；`exit` 会先冲刷缓冲再退出 | 子进程在 `fork()` 后失败或退出务必调用 **`_exit()`**，防止重复刷新父进程缓冲 |
+| `waitpid(pid, &status, options)` | `<sys/wait.h>`（Linux/POSIX） | 回收子进程防止僵尸进程；`pid=-1` 等任意子进程，`WNOHANG` 非阻塞；**成功返回回收到的 PID，无已退出子进程（`WNOHANG`）返回 `0`，失败返回 `-1` 并置 `errno`**（`ECHILD`/`EINTR`） | 异步信号安全！`SIGCHLD` 会合并，Handler 里必须 `while (waitpid(-1, nullptr, WNOHANG) > 0)` 捞干；注意 `EINTR` |
+| `sigaction(signum, &act, &oldact)` | `<csignal>` / `<signal.h>`（POSIX） | 安装信号处理器（替代行为不统一的 `signal()`）；`act.sa_flags` 常用 `SA_RESTART`（自动重启被中断的系统调用）、`SA_NOCLDSTOP`；成功 `0`，失败 `-1` 并置 `errno` | **注意**：`epoll_wait`/`poll`/带超时的 socket 即使设了 `SA_RESTART` 仍可能返回 `-1` 且 `errno == EINTR` |
+| `sigemptyset(&set)` / `sigaddset(&set, sig)` | `<csignal>`（POSIX） | 初始化空信号集 / 向集合添加指定信号（如 `SIGCHLD`）；成功 `0`，失败 `-1` | 切勿未调用 `sigemptyset` 就直接把栈上未初始化的 `sigset_t` 传给 `sigprocmask` |
+| `sigprocmask(how, &set, &oldset)` | `<csignal>`（POSIX，**仅限单线程**） | 修改进程信号阻塞掩码：`SIG_BLOCK` 添加屏蔽、`SIG_UNBLOCK` 解除、`SIG_SETMASK` 替换；成功 `0`，失败 `-1` | **多线程行为未定义！** 多线程程序必须改用 `pthread_sigmask` |
+| `sigsuspend(&mask)` | `<csignal>`（POSIX） | **原子地**将当前阻塞掩码临时替换为 `mask` 并休眠等待任意未屏蔽信号，Handler 返回后自动恢复原掩码；始终返回 `-1` 且 `errno == EINTR` | 彻底消灭 `while (!flag) pause();` 检查与休眠之间的信号丢失竞态 |
+| `pthread_sigmask` / `sigwait` / `signalfd`（踩坑与追问提及） | `<signal.h>` / `<sys/signalfd.h>`（Linux） | 多线程服务端推荐方案：先用 `pthread_sigmask` 屏蔽信号，再由专职线程 `sigwait` 同步等待，或用 `signalfd` 把信号转成 fd 交给 `epoll` | 同步接收后处于普通线程上下文，可安全调用 `std::cout`/`malloc`/加锁，彻底规避异步信号安全陷阱 |
+| `usleep(usec)` | `<unistd.h>`（POSIX 已标记废弃） | 微秒级休眠；成功 `0`，失败或被信号打断返回 `-1`（`errno == EINTR`） | 现代替代为 `nanosleep` 或 C++ `std::this_thread::sleep_for` |
+| `volatile sig_atomic_t` / `errno` | `<csignal>` / `<cerrno>`（C++，跨平台） | `sig_atomic_t` 是唯一保证在信号 Handler 中单指令读写不被撕裂的整型；`errno` 保存最近一次系统调用错误码 | Handler **第一行先保存 `errno`，返回前恢复**，否则 `waitpid` 等调用会破坏主线程的 `errno` |
+| `std::printf` / `std::fflush` | `<cstdio>`（C++98，跨平台） | 带用户态缓冲的格式化输出（**非异步信号安全**）；实验 1 重定向到文件时默认为全缓冲 | Handler 内严禁 `printf`/`malloc`/`free`/`std::cout`，只能调 `write`/`_exit`/`waitpid` 等异步信号安全函数 |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流（**非异步信号安全**），仅在主流程中打印收割统计 | 绝不可在信号 Handler 内调用 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-08 && cd ~/cs-lab/csapp-08` | 递归创建目录并进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out` | C++20 二级优化编译并开启全面告警 |
+| `./exp1_fork_exit > out1.txt && cat out1.txt` | `>` 将标准输出 `fd=1` 重定向到文件 `out1.txt`（触发 `stdio` **全缓冲**）；`&&` 成功后用 `cat` 打印文件内容 |
+| `strace -f ./exp3_safe_reap` | **Linux 专属**系统调用追踪器；`-f` 追踪 `fork`/`clone` 产生的子进程，可直接观察 `clone`、`--- SIGCHLD ---`、`wait4` 和 `rt_sigreturn` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把核心知识点拆成 **3 个独立小实验**，每个实验代码不超过 35 行，写完即编即跑，逐个验证一条核心规律。

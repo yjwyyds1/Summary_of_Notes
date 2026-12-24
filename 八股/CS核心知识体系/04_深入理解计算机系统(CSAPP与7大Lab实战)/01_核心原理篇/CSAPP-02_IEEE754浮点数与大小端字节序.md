@@ -135,6 +135,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::bit_cast<To>(from)` | `<bit>`（**C++20**，跨平台） | 在 `sizeof(To) == sizeof(From)` 且均为可平凡复制类型时，零 UB 按比特重解释值，编译为单条寄存器指令 | C++17 无此接口，需用 `std::memcpy(&to, &from, sizeof(to))`；禁止用 `*(uint32_t*)&f` 强转（违反严格别名） |
+| `std::endian` | `<bit>`（**C++20**，跨平台） | 枚举类，比较 `std::endian::native == std::endian::little` 可在编译期判定主机字节序 | 还有 `std::endian::big`；C++23 `<bit>` 新增 `std::byteswap` |
+| `uint32_t` / `uint8_t` / `int64_t` | `<cstdint>`（C++11，跨平台） | 固定位宽整数类型；允许通过 `uint8_t*`/`unsigned char*`/`std::byte*` 读取任意对象的底层字节 | 读字节流不会违反 Strict Aliasing，但 `int32_t*` 读取 `float` 会违反 |
+| `std::numeric_limits<float>::denorm_min()` / `infinity()` / `quiet_NaN()` | `<limits>`（C++98，跨平台） | 分别返回最小正非规格化数（$2^{-149}$）、正无穷 `+Inf`、安静非数值 `NaN`（`NaN != NaN`） | 还有 `epsilon()`（1.0 附近的 1 ULP 间隔）；浮点 `min()` 是最小正规格化数而非负无穷 |
+| `std::setw(n)` / `std::setfill(c)` / `std::left` / `std::hex` / `std::dec` / `std::fixed` | `<iomanip>` / `<ios>`（C++98，跨平台） | 控制流输出宽度、填充字符、对齐、进制与定点小数格式；注意 `setw` 仅对**紧随其后的一项**生效 | `hex`/`setfill`/`fixed`/`left` 均为粘性状态，打印完十六进制记得用 `std::dec` 与 `std::setfill(' ')` 复位 |
+| `std::fabs(x)`（踩坑示例提及） | `<cmath>`（C++98，跨平台） | 计算浮点数绝对值，返回与参数同精度的非负值（`NaN` 仍返回 `NaN`） | 浮点判等需结合绝对容差与相对容差，不能只写固定 `1e-6`；切忌用 `std::abs(int)` 截断小数 |
+| `htonl(hostlong)` / `ntohl(netlong)`（正文与追问提及） | `<arpa/inet.h>`（Linux/POSIX）；Windows 为 `<winsock2.h>` 链接 `ws2_32` | 32 位主机序与网络大端序互转（Host TO Network Long / Network TO Host Long），无失败返回值 | 16 位用 `htons`/`ntohs`；64 位 Linux 用 `htobe64`/`be64toh`（`<endian.h>`）；传输 `float` 先 `bit_cast<uint32_t>` 再 `htonl` |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流，用于打印 IEEE 754 字段拆解、精度丢失及字节序结果 | 配合 `'\n'` 避免不必要刷新 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-02` | 创建目录；`-p` 递归创建不存在的父目录且已存在时不报错 |
+| `cd ~/cs-lab/csapp-02` | 切换当前工作目录至实验目录 |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp1_ieee754_bits.cpp -o exp1` | `-std=c++20`：`std::bit_cast` 与 `std::endian` 必需；`-O2`：二级优化；`-Wall -Wextra`：开启全面警告；`-o exp1`：指定输出文件名 |
+| `-ffast-math`（踩坑提及） | 激进放松 IEEE 754 规则（假设无 `NaN`/`Inf`、允许重排结合律），会导致 `x != x` 被折叠成 `false` 并可能污染进程 MXCSR |
+| `./exp1` / `./exp2` / `./exp3` | 运行当前目录下对应编译产物 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把实验拆成 **3 个独立的小程序**，每一步都只做一件清晰的事。

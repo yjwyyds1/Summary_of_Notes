@@ -122,6 +122,39 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `open(path, flags, mode)` | `<fcntl.h>`（**Linux/POSIX**，Windows 近似 `_open`） | 打开/创建文件返回 `fd`；标志如 `O_WRONLY \| O_CREAT \| O_TRUNC`、`O_RDONLY \| O_DIRECTORY`（打开目录用于 `fsync`）、`O_DIRECT`（绕过 Page Cache）；**成功返非负 `fd`，失败返 `-1` 并置 `errno`** | **坑**：判错务必写 `if (fd < 0)`（`0` 是合法 stdin）；含 `O_CREAT` 时必传第 3 参数权限（如 `0644`） |
+| `write(fd, buf, count)` | `<unistd.h>`（Linux/POSIX） | 将字节拷贝进内核 Page Cache（**不代表已落盘**）；**成功返实际写字节数（可能 `< count` 即短写），失败返 `-1` 并置 `errno`**（注意 `EINTR`） | 工程写入需封装 `write_all` 循环推进指针并重试 `EINTR` |
+| `fsync(fd)` vs `fdatasync(fd)` | `<unistd.h>`（Linux/POSIX） | `fsync` 刷脏数据 + 全量元数据（含 `mtime`）；`fdatasync` 仅刷数据 + 读回必需元数据（如 `i_size` 变大时）；成功 `0`，失败 `-1` 并置 `errno` | 预先固定大小的 WAL 用 `fdatasync` 延迟更低；高并发需配合 **Group Commit** |
+| `lseek(fd, offset, whence)` | `<unistd.h>`（Linux/POSIX） | 移动打开文件描述的读写偏移量；`SEEK_SET` 从头、`SEEK_CUR` 从当前、`SEEK_END` 从尾；成功返新偏移量，失败返 `(off_t)-1` 并置 `errno` | 管道与 Socket 不支持 `lseek`（返 `ESPIPE`） |
+| `close(fd)` / `unlink(path)` | `<unistd.h>`（Linux/POSIX） | `close` 释放 `fd` 槽位；`unlink` 删除目录项使 `i_nlink` 减 1（仅 `i_nlink==0 && i_count==0` 才真正释放磁盘块）；成功 `0`，失败 `-1` | 切勿对 `close` 遇到 `EINTR` 盲目重试；`unlink` 正被进程打开的日志会导致 `df` 满但 `du` 小 |
+| `rename(oldpath, newpath)` | `<stdio.h>`（POSIX 原子语义） | **同文件系统内**原子切换目录项指向新 `inode`；成功 `0`，失败 `-1` 并置 `errno`（跨挂载点报 **`EXDEV`**） | 崩溃安全保存四步法：同目录写 `.tmp` → `fsync(file)` → `rename` → `fsync(父目录)` |
+| `stat(path, &st)` | `<sys/stat.h>`（Linux/POSIX） | 读取文件元数据至 `struct stat`（含 `st.st_ino` 即 inode 号）；成功 `0`，失败 `-1` 并置 `errno` | 符号链接本身信息用 `lstat()`，已打开 `fd` 用 `fstat()` |
+| `clock_gettime(CLOCK_MONOTONIC, &ts)` | `<time.h>`（POSIX） | 单调高精度时钟计时，换算为微秒比较 Page Cache / `fsync` / `fdatasync` 耗时 | 避免使用受校时影响的 `CLOCK_REALTIME` |
+| `memset(ptr, val, n)` | `<string.h>`（C89，跨平台） | 将 `n` 字节填充为 `val`（此处初始化 4KB `'X'` 缓冲） | 注意第 2 参数按字节填入，不可用于把 `int[]` 设为非 `0`/`-1` 值 |
+| `uint64_t` | `<stdint.h>`（C99，跨平台） | 64 位无符号微秒时间戳类型 | 打印或转浮点计算单次平均耗时 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/os07-wal && cd ~/cs-lab/os07-wal` | 递归建目录并进入 |
+| `ln a.txt b.txt` / `ln -s a.txt c.txt` | 无 `-s` 创建**硬链接**（共享 inode）；`-s` 创建**软链接**（独立 inode 存路径文本） |
+| `stat -c "%n -> inode=%i links=%h type=%F" a.txt b.txt c.txt` | **Linux GNU `stat`**；`-c` 自定义格式：`%n` 文件名、`%i` inode 号、`%h` 硬链接数、`%F` 文件类型 |
+| `rm a.txt && cat b.txt && cat c.txt` | 删除 `a.txt` 验证硬链接 `b.txt` 仍可读、软链接 `c.txt` 变悬空死链（`No such file or directory`） |
+| `gcc -O2 -Wall src.c -o out && ./out` | 编译并直接运行测试程序 |
+| `strace -e trace=openat,write,fsync,rename ./exp3_atomic_rename 2>&1 \| grep -E "cfg\.json\|fsync\|\."` | `strace -e trace=...` 只跟踪指定系统调用；`2>&1` 将 `strace` 默认输出到 `stderr(2)` 合并到 `stdout(1)` 以便管道过滤；`grep -E` 扩展正则保留关键路径行 |
+| `df -h` / `du -sh *` / `lsof \| grep deleted`（面试追问提及） | `df -h` 查分区总占用、`du -sh *` 统计可见目录大小、`lsof \| grep deleted` 揪出已 `rm` 但未 `close` 的占盘进程 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 下面拆成 **3 个独立小实验**：先用命令实操透视 `inode` 与硬/软链接 $\rightarrow$ 再用程序对比缓冲写、`fsync` 与 `fdatasync` $\rightarrow$ 最后实测四步原子文件替换并用 `strace` 看系统调用路径。

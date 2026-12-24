@@ -111,6 +111,32 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `printf` | `<stdio.h>`（C89，跨平台） | 格式化打印仿真阶段报告与对齐表格 | 注意 `%-15s` 左对齐占 15 列、`%5.2f` 保留两位小数 |
+| `bool` / `true` / `false` | `<stdbool.h>`（C99；C++ 内置） | 在 C 代码中引入标准布尔类型（用于 `Task.runnable` 字段） | 纯 C89 没有 `bool`，写 C 仿真程序记得显式 `#include <stdbool.h>` |
+| `DBL_MAX` | `<float.h>`（C89，跨平台） | `double` 可表示的最大有限正数，用于初始化 `min_v` 哨兵值 | C++ 推荐用 `std::numeric_limits<double>::max()`（`<limits>`） |
+| `sysconf(_SC_NPROCESSORS_ONLN)`（踩坑提及） | `<unistd.h>`（**Linux/POSIX**） | 返回在线逻辑 CPU 核心数；失败返回 `-1` 并置 `errno` | **容器大坑**：在 Docker/K8s 限流 2 核的容器里常返回宿主机 64 核，须优先读取 cgroup `cpu.max` |
+| `setpriority(PRIO_PROCESS, 0, -5)`（踩坑提及） | `<sys/resource.h>`（Linux/POSIX） | 调整当前进程（`who=0`）的 `nice` 值（范围 `-20` 到 `+19`，越小权重越高）；成功 `0`，失败 `-1` 并置 `errno` | 调高优先级（负 `nice` 值）需要 `CAP_SYS_NICE` 或 root 权限 |
+| `pthread_setschedparam(tid, SCHED_FIFO, &sp)`（踩坑提及） | `<pthread.h>`（Linux/POSIX） | 设置实时调度策略；成功 `0`，**失败直接返回正错误码（不置 `errno`）** | 实时线程一旦死循环会饿死普通进程与 sshd，业务服务默认用 CFS/EEVDF + `nice` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/os-03 && cd ~/cs-lab/os-03` | 递归建目录并切换进入 |
+| `gcc -O2 -Wall cfs_sim.c -o cfs_sim` | 编译纯 C 仿真程序 `cfs_sim.c`（**跨平台纯用户态仿真，不调用内核调度接口**） |
+| `./cfs_sim` | 运行 10 秒（10000ms 步进）CFS 虚拟运行时间收敛模拟 |
+| `head -n 15 /proc/self/sched` | **Linux 专属**；`head -n 15` 仅看前 15 行，读取内核暴露的真实 `se.vruntime`、`nr_voluntary_switches` 等统计字段 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们先按功能把 `cfs_sim.c` 拆成 **3 个核心模块** 看透原理，再拼装成完整程序，最后分步编译、运行并查看 Linux 实机调度账本。

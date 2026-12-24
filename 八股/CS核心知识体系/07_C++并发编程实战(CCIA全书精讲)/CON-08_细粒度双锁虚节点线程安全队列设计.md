@@ -131,6 +131,33 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::unique_ptr<node>` / `std::make_unique<node>()` | `<memory>`（C++11/14） | 独占单向链表后继节点所有权；锁外预分配新虚节点，弹出后移至锁外销毁 | **大坑**：默认析构沿 `next` 递归易爆 8MB 线程栈，必须手写 `while (head_) head_ = std::move(head_->next);` |
+| `std::shared_ptr<T>` / `std::make_shared<T>` | `<memory>`（C++11） | 存节点数据指针（虚节点为空指针无需默认构造 `T`），锁外分配保证强异常安全 | 返回 `shared_ptr<T>` 移动零异常，避免 `pop` 拷贝返回值抛异常丢数据 |
+| `std::mutex` / `std::lock_guard` / `std::unique_lock` | `<mutex>`（C++11；C++17 CTAD） | 头尾双锁 `head_mutex_`、`tail_mutex_` 各自加 **`alignas(64)`** 防伪共享；`wait_for_data()` 按移动语义返回已锁定的 `unique_lock` | **锁序铁律**：`push` 只锁 `tail_mutex_`；`pop` 严格按 `head_mutex_` → `tail_mutex_`，**绝不能**在锁 `head_mutex_` 前先调 `get_tail()` |
+| `std::condition_variable`（`wait` / `notify_one`） | `<condition_variable>`（C++11） | 关联 `head_mutex_` 阻塞等待 `head_.get() != get_tail()`；`push` 解锁 `tail_mutex_` 后调 `notify_one()` | 拓展提醒：双锁分离下极端时序存在唤醒丢失窗口，工程可用 `wait_for(head_lock, 1ms, ...)` 或空→非空时短暂持头锁通知 |
+| `alignas(64)` | C++11 关键字（无需头文件） | 强制头尾两把锁各自独占独立 64B 缓存行，消除高频并发加解锁引发的 MESI 伪共享乒乓 | Apple Silicon (M 系列) 缓存行是 128B，极致场景可用 `alignas(128)` |
+| `std::atomic<T>::fetch_add` / `load` | `<atomic>`（C++11） | 实验 `main()` 中用 `relaxed` 统计认领消费计数与校验和 | 生产/消费同步本身由双锁 `mutex` 建立 |
+| `std::jthread` / `std::vector::emplace_back` / `reserve` | `<thread>`（**C++20**）/ `<vector>` | 启动并自动汇合 2 生产 + 2 消费线程；C++17 环境须改用 `std::thread` 并手动 `join()` | `reserve(4)` 预分配避免 `vector` 扩容搬移 |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 打印压测数学守恒校验结果 | 汇总打印放在所有 `jthread` 汇合之后 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-08 && cd ~/cs-lab/con-08` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread con08_fine_queue.cpp -o con08 && ./con08` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化；`-pthread` 链接线程库；校验 `1250025000` 守恒 |
+| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_tsan && ./con08_tsan` | `-fsanitize=thread` 启用 **TSan** 验真零数据竞争与零死锁锁序逆转（Linux/macOS 支持） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 本课是一个**完整的工业级并发数据结构项目**。我们先按功能模块将它拆成 **4 个核心代码片段**逐个讲透“为什么这么写、不这么写会怎样”，然后再分步建目录、编译运行并用 ThreadSanitizer 做竞态验真。

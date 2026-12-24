@@ -134,6 +134,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `puts(s)` | `<stdio.h>`（C89，跨平台） | 向 `stdout` 输出以 `'\0'` 结尾的字符串并自动追加 `'\n'`；成功返回非负值，失败返回 `EOF` | 编译器常把末尾带 `'\n'` 且无格式占位符的 `printf("...\n")` 自动优化为 `puts` |
+| `dlopen(filename, flags)` | `<dlfcn.h>`（**Linux/POSIX**，非 Windows；需 `-ldl`） | 运行时动态加载共享库 `.so` 到进程地址空间；`RTLD_LAZY` 延迟绑定符号、`RTLD_NOW` 加载时立即全量解析；**失败返回 `nullptr`**（原因用 `dlerror()` 读取） | Windows 对应 `LoadLibrary`；若未传路径分隔符则按 `LD_LIBRARY_PATH` / RPATH / 系统默认目录搜索 |
+| `dlsym(handle, symbol)` | `<dlfcn.h>`（Linux/POSIX） | 从已加载共享库句柄查找符号地址；**注意**：符号合法值可能为 `nullptr`，判错必须先调一次 `dlerror()` 清旧错，调用后再查 `dlerror() != nullptr` | `handle` 传 `RTLD_NEXT` 可查加载链中下一个同名符号（`LD_PRELOAD` 拦截后转发原函数常用）；C++ 函数需加 `extern "C"` 防止 Name Mangling |
+| `dlerror()` | `<dlfcn.h>`（Linux/POSIX） | 返回自上次调用以来最近一次动态加载错误的字符串指针（无错返回 `nullptr`），**调用即清空错误状态** | 多线程环境下旧版实现需注意线程安全性，现代 glibc 已为每线程独立存储错误缓冲 |
+| `dladdr(addr, &info)` | `<dlfcn.h>`（GNU/POSIX 扩展） | 根据函数指针/地址反查所属 `.so` 文件路径（`info.dli_fname`）、映射基址（`info.dli_fbase`）及符号地址（`info.dli_saddr`）；成功返回非 0，失败返回 `0` | 需链接 `-ldl`；常用于崩溃堆栈打印与插件诊断 |
+| `dlclose(handle)` | `<dlfcn.h>`（Linux/POSIX） | 将共享库引用计数减 1，归零时卸载（`munmap`）；成功返回 `0`，失败返回非 0 | 仍有活跃指针/对象引用该 `.so` 内的虚表或代码时严禁 `dlclose`，否则调用即段错误 |
+| `extern "C" __attribute__((visibility("default")))` | C++ 语言 + GCC/Clang 扩展 | `extern "C"` 禁用 C++ 名字修饰；`visibility("default")` 确保编译加 `-fvisibility=hidden` 时该入口符号仍对外导出 | Windows DLL 对应 `__declspec(dllexport)` |
+| `std::cout` / `std::cerr` | `<iostream>`（C++98，跨平台） | 标准输出/错误流，打印各节区虚拟地址与 `dlopen`/`dlsym` 报错信息 | 打印函数指针前先 `reinterpret_cast<void*>` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `ls -lh exp1` | 列出文件属性；`-l` 长格式（权限/大小/时间），`-h` 按 KB/MB 人类可读单位显示（对比 `.bss` 4MB 数组实际磁盘仅 ~20KB） |
+| `readelf -S exp1 \| grep -E "Name\|data\|bss\|got\|plt"` | `readelf -S` 查看 ELF 节区头表（Sections）；`grep -E` 启用扩展正则，`\|` 表示“或”匹配多个节区关键字 |
+| `gcc -c -O2 exp2_reloc.c -o exp2_reloc.o` | `-c`：只编译汇编生成可重定位目标文件 `.o`，**不执行链接**，保留未填坑的 `0x00000000` 与重定位条目 |
+| `objdump -dr exp2_reloc.o` | `-d` 反汇编代码段，`-r` 同步打印**重定位记录**（如 `R_X86_64_PLT32 puts-0x4`） |
+| `objdump -d -j .plt exp2` | `-j .plt` 只反汇编指定的 `.plt` 节区，聚焦查看延迟绑定跳板桩 |
+| `g++ -std=c++20 -O2 -Wall -Wextra exp3_dlopen.cpp -ldl -o exp3` | `-ldl`：链接 POSIX 动态加载库 `libdl`（glibc 2.34+ 已并入 libc，保留可兼容旧发行版） |
+| `-Wl,--start-group ... -Wl,--end-group` / `-Wl,-z,relro,-z,now` | `-Wl,` 将逗号后选项透传给链接器 `ld`；`--start-group/--end-group` 反复扫描解决静态库循环依赖；`-z,relro,-z,now` 开启 **Full RELRO** 启动时填完 GOT 并置只读 |
+| `-fno-common` / `-fcommon` / `-static-pie`（拓展提及） | GCC 10+ 默认 `-fno-common` 禁止跨文件同名未初始化全局变量合并；`-static-pie` 生成静态链接且支持 ASLR 的独立可执行文件 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 ### 步骤 0：建立本地实验目录

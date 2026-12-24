@@ -129,6 +129,34 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `atomic_long` / `atomic_int` / `atomic_fetch_add_explicit` / `atomic_exchange_explicit` / `atomic_load_explicit` / `atomic_store_explicit` | `<stdatomic.h>`（**C11**，非 C++ `<atomic>`） | C11 标准原子类型与显式内存序操作（`memory_order_relaxed` / `acquire` / `release`）；`fetch_add`/`exchange` 均返回**修改前的旧值** | 加锁用 `acquire`（防止临界区上移），解锁用 `release`（保证临界区写先可见）；C++ 对应 `std::atomic<T>`（`<atomic>`） |
+| `_Alignas(64)` | C11 关键字（无需头文件） | 将结构体/成员按 64 字节缓存行对齐，隔离跨线程计数器防伪共享 | C++11 对应 `alignas(64)` |
+| `__builtin_ia32_pause()` / `__asm__ volatile("yield" ::: "memory")` | GCC/Clang 内建（x86 / ARM64） | 自旋等待提示指令（x86 `pause` / ARM `yield`），降低功耗并减少超线程流水线冲突 | 仅用在极短 TTAS 自旋等待体内 |
+| `pthread_create(&th, attr, fn, arg)` / `pthread_join(th, &ret)` | `<pthread.h>`（**Linux/POSIX**，需 `-pthread`） | 创建 OS 线程并阻塞回收线程资源；**成功返 `0`，失败直接返回正错误码（不置 `errno`）** | **高频坑**：`pthread_*` 系列绝不能用 `if (rc == -1)` 或 `perror` 判错，要用 `strerror(rc)` |
+| `pthread_mutex_lock` / `pthread_mutex_unlock` / `PTHREAD_MUTEX_INITIALIZER` | `<pthread.h>`（Linux/POSIX，底层 `futex`） | 互斥锁静态初始化与加解锁；无竞争走用户态（~5ns），有竞争走 `futex` 休眠；成功 `0`，失败返正错误码 | 用户态长临界区（含 `malloc`/I/O）禁用自旋锁，一律用互斥锁 |
+| `pthread_cond_wait(&cv, &mtx)` / `pthread_cond_broadcast(&cv)` / `PTHREAD_COND_INITIALIZER` | `<pthread.h>`（Linux/POSIX） | `wait` 在持锁前提下**原子解锁并挂起**，唤醒后自动重加锁；`broadcast` 唤醒全部等待者（`signal` 唤一个） | **铁律**：`wait` 外层必用 `while` 循环重检业务条件，防虚假唤醒与被其他线程截胡 |
+| `clock_gettime(CLOCK_MONOTONIC, &ts)` | `<time.h>`（POSIX） | 单调高精度时钟计时 | 与 `CLOCK_REALTIME` 区分，避免 NTP 校时引起耗时负数 |
+| `usleep(50000)` | `<unistd.h>`（POSIX 已标记废弃） | 微秒级休眠（实验 3 中 `50000` = 50ms）；失败返 `-1`（`EINTR`） | 现代代码建议用 `nanosleep` |
+| `printf` | `<stdio.h>`（C89，跨平台） | 打印并发计数器结果、基准耗时与消费日志 | 格式化 `long` 用 `%ld` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/os05-locks && cd ~/cs-lab/os05-locks` | 递归建目录并进入 |
+| `gcc -O2 -Wall -pthread src.c -o out` | `-pthread` 同时启用编译期多线程宏定义与链接期 `libpthread`（缺了报 `undefined reference to pthread_create`） |
+| `taskset -c 0 ./exp2_tas_vs_ttas` | **Linux 专属**；修改进程 CPU 亲和性，`-c 0` 将进程所有线程绑死到第 0 号逻辑核上运行，复现单核自旋锁灾变 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把实验拆成 **3 个各自独立、仅 25~40 行的最小程序**：先看普通加法如何丢数据 $\rightarrow$ 再测 TAS 与 TTAS 自旋锁差距与单核灾变 $\rightarrow$ 最后实操条件变量 `while` 范式。

@@ -117,6 +117,33 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::atomic<void*>` / `std::atomic<std::thread::id>` | `<atomic>` + `<thread>`（C++11） | 存储全局风险指针地址与槽位归属线程 ID；挂牌、二次校验与查表扫描均须使用 **`memory_order_seq_cst`** | **`release/acquire` 挡不住 Store-Load 重排**，会导致 UAF；`empty_id` 必须在 `for` 循环内重新构造（CAS 失败会覆盖它） |
+| `exchange(nullptr, memory_order_acq_rel)` | `<atomic>`（C++11） | 原子将整条全局待回收链表替换为 `nullptr` 并返回旧链表头，实现线程私有无竞争遍历 | 遍历待回收链表时第一件事必须先备份 `next = current->next`，绝不能先 `delete current` 再读 `next` |
+| `compare_exchange_strong` / `compare_exchange_weak` | `<atomic>`（C++11） | `HPOwner` 抢槽位用 `strong`；头插待回收链表与栈顶重试循环用 `weak` | CAS 夺取栈顶节点后，**务必先 `hp.store(nullptr, release)` 摘牌**，再查全局 HP 表决定当场 `delete` 还是延迟回收 |
+| `std::function<void(void*)>` | `<functional>`（C++11） | 类型擦除保存真实 `delete static_cast<T*>(d)` 删除器，规避直接 `delete void*` 的 UB | 有轻微堆/拷贝开销，工业级（Folly/C++26）常用基类虚函数或模板侵入节点 |
+| `std::shared_ptr<T>::swap` / `std::make_shared<T>` | `<memory>`（C++11） | `res.swap(old_head->data)` 零异常移出数据并置空节点内指针 | `delete old_head` 时不再二次释放用户数据 |
+| `thread_local` / `alignas(64)` | C++11 关键字（无需头文件） | `thread_local HPOwner` 让每个线程自动借还一个独立槽位；`alignas(64)` 隔离相邻槽位防伪共享 | 线程析构归还时**先清 `pointer`，再清 `id`** |
+| `std::jthread` / `<hazard_pointer>` | `<thread>`（**C++20**）/ `<hazard_pointer>`（**C++26**） | 本课为 C++20 手写教学版（使用 `jthread`）；C++26 计划正式纳入标准库 `<hazard_pointer>` 与 `<rcu>` | C++17 环境下改用 `std::thread` 并显式 `join()` |
+| `std::cout` / `std::vector<std::jthread>` | `<iostream>` / `<vector>`（C++98） | 打印校验和与回收计数 / 托管 4 个并发工作线程 | 线程退出后统一排空并回收剩余待删节点 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-10 && cd ~/cs-lab/con-10` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread con10_hazard_pointers.cpp -o con10 && ./con10` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化暴露并发重排窗口；`-pthread` 链接线程库 |
+| `g++ -std=c++20 -O1 -g -fsanitize=address -pthread con10_hazard_pointers.cpp -o con10_asan && ./con10_asan` | `-fsanitize=address` 启用 **ASan + LSan**（捕获哪怕 1 字节 `heap-use-after-free` 与退出内存泄漏）；删掉内层二次校验可当场复现 UAF |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们先将整个系统拆成 **3 个独立职责的核心代码模块**逐一讲透，再拼装成单文件程序分步编译与消毒验证。

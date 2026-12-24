@@ -113,10 +113,60 @@ sequenceDiagram
 | `std::condition_variable` | 只能搭配 `std::unique_lock<std::mutex>` | 不支持 C++20 `std::stop_token` 自动中断 | 零额外开销，95% 场景的默认首选 |
 | `std::condition_variable_any` | 可搭配任意自定义锁，且 `wait` 原生支持传入 `std::stop_token` | 内部额外维护一把自旋/互斥锁，开销略高 | 配合 `std::jthread` 协作取消阻塞等待时使用 |
 
+### 2.5 渐进过渡：从“单槽”到“两格环形有界队列”
+
+写有界队列前，先遮住数组，只想象**一个只能放 1 个整数的槽位**。只记两个状态：`full`（槽里有没有值）和 `closed`（以后还接不接收）。注意整数 `0` 也是合法业务值，**不能**用 `0` 或 `-1` 当空槽哨兵。
+
+| 当前状态 | 放一个值 `push` | 取一个值 `pop` |
+| :--- | :--- | :--- |
+| 开着，空 | 放入，改成满 | 等待（`readable_`） |
+| 开着，满 | 等待（`writable_`） | 取出，改成空 |
+| 关闭，满 | 拒绝（返回 `false`） | 取走剩下的值（排空） |
+| 关闭，空 | 拒绝（返回 `false`） | 返回 `std::nullopt`，结束 |
+
+从表中直接读出两条谓词：放的人只在“开着且满”时等，故结束等待的谓词是 **`closed || !full`**；取的人只在“开着且空”时等，故谓词是 **`closed || full`**。谓词为真只表示“可以继续往下判断”，关闭时生产者仍须拒绝写入。
+
+**预测**：槽里有 `7`，另一个 `push(8)` 请求已在 `writable_` 上等待。此时先完成 `close()`，再让双方继续。最终能取出几个值？
+
+> [!question]- 对照表格最后两行
+> 只能取到 **`7`**。`close()` 通知两端后，等待中的 `push(8)` 醒来看到 `closed == true`，直接返回失败；消费者取完 `7` 后再 `pop()` 才得到 `std::nullopt`。且仅发通知不代表消费者已退出，销毁队列前仍须 `join()`。
+
+**从单槽过渡到两格环形队列**：把 `full` 拆成容量（`data_.size() == 2`）和已有个数 `size_`。`!full` 变成 `size_ < data_.size()`，`full` 变成 `size_ != 0`，等待与关闭规则完全不变。队尾写入位置用 **`(head_ + size_) % data_.size()`** 取余绕回，队首弹出后 **`head_ = (head_ + 1) % data_.size()`**。满时该公式会指回队首，因此必须先由容量谓词保证 `size_ < data_.size()`。
+
+**最低通关**：能判断单槽状态下双方何时等待、何时退出，并手算一次环形队列的取余绕回下标。
+
 > [!note]- 🔎 进阶拓展：有界队列为何必须拆成两个 `condition_variable`？
 > 如果你要实现容量上限为 `N` 的**有界阻塞队列（Bounded Blocking Queue）**，队列满时生产者也要 `wait` 等待空位。此时**绝不能只用一个 `cv_` 配合 `notify_one()`**！
 > - **死锁推演**：假设容量为 1，生产者 P1 塞满后，生产者 P2 因队满睡在 `cv_` 上；随后消费者 C1 取走元素后，消费者 C2 因队空也睡在同一个 `cv_` 上。若 C1 出队后调用 `cv_.notify_one()`，内核如果不小心唤醒了同为消费者的 C2，C2 发现队空继续睡，而真正该醒来的生产者 P2 却没人叫醒，全场永久死锁！
 > - **标准解法**：有界队列必须拆成两个条件变量——`not_empty_cv_`（由生产者 `push` 后调用 `notify_one` 专叫消费者）与 `not_full_cv_`（由消费者 `pop` 后调用 `notify_one` 专叫生产者）。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::condition_variable` | `<condition_variable>`（C++11，底层 `pthread_cond_t`） | 等待/通知原语；**只能配 `std::unique_lock<std::mutex>`**，不支持 `stop_token` | 门铃无状态！修改共享谓词状态（哪怕是 `atomic<bool>`）**也必须加同一把 `mutex`** 防 Lost Wakeup |
+| `wait(lk, pred)` | `<condition_variable>`（C++11） | 等价于 `while (!pred()) wait(lk);`——原子解锁并挂起，唤醒后自动重锁并复检谓词 | **铁律**：绝不能用 `if` 代替 `while`/谓词，以防御虚假唤醒与多消费者抢占 |
+| `wait_for(lk, rel_time, pred)` / `wait_until(lk, abs_time, pred)` | `<condition_variable>`（C++11） | 带超时的谓词等待；返回 `bool`（`true` 表谓词成立，`false` 表超时且谓词仍假） | 无谓词版遇虚假唤醒会误返 `no_timeout`；`wait_until` 务必配 **`steady_clock`**（严禁用 `system_clock`） |
+| `notify_one()` / `notify_all()` | `<condition_variable>`（C++11） | `notify_one` 唤醒 1 个等待者（单任务入队）；`notify_all` 唤醒全部（队列 `close()` 广播） | 建议**先释放锁再通知**；有界队列须拆为 `readable_` 和 `writable_` 两个 CV，防止 `notify_one` 唤错角色死锁 |
+| `std::queue<T>` / `std::array<T, 2>` | `<queue>` / `<array>`（C++98/11） | 实验 1 无界队列底层用 `queue`；实验 2（C++17）有界环形队列用定长 `array<int, 2>` | 环形下标推进用 `(head_ + size_) % data_.size()`，须先由容量谓词保证未满 |
+| `std::optional<int>` / `std::nullopt` | `<optional>`（**C++17**） | 区分合法业务值（如 `0`、负数）与“队列已关闭且空”（`std::nullopt`） | C++11/14 需改用 `bool pop(T& out)` 或 `std::shared_ptr<T>` |
+| `std::jthread` vs `std::thread` | `<thread>`（**C++20** vs C++11） | 实验 1 用 C++20 `std::jthread`；实验 2 用 **C++17 `std::thread`** + `std::exception_ptr` | `close()` 后仍必须 `join()` 所有工作线程再销毁队列对象 |
+| `std::lock_guard` / `std::unique_lock` / `std::mutex` | `<mutex>`（C++11；C++17 支持 CTAD） | `wait` 端必用 `unique_lock`；`push`/`close` 端用 `lock_guard` 锁住状态更新后提前释放 | C++17 可用 `lock.unlock()` 在 `notify_one()` 前显式释放锁 |
+| `std::atomic<long long>` / `std::cout` / `std::vector` / `std::exception_ptr` / `std::runtime_error` / `assert` | `<atomic>` / `<iostream>` / `<vector>` / `<exception>` / `<stdexcept>` / `<cassert>` | 消费者原子累加校验和 / 输出结果 / 托管消费者线程 / 跨线程异常传递 / `P069` 断言验收 | `assert` 在 `NDEBUG` 下会被剔除，验证时勿定义 `NDEBUG` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-04 && cd ~/cs-lab/con-04` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread con04_cv_queue.cpp -o con04 && ./con04` | `-std=c++20` 启用 `jthread` 与 CTAD；`-O2` 二级优化；`-pthread` 链接线程库；`&& ./con04` 立即运行 |
+| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 2 的 Windows C++17 对照编译参数 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -302,6 +352,117 @@ g++ -std=c++20 -O2 -pthread con04_cv_queue.cpp -o con04 && ./con04
    - 把 `wait_and_pop()` 里的 `if (queue_.empty()) return false;` 改成 `if (closed_) return false;`，重新编译运行。
    - **现象**：打印出的合计值常常远小于 `50005000`——因为生产者一调用 `close()`，消费者看到 `closed_ == true` 立刻罢工退场，队列里还没取完的存量数据直接被丢弃了！
 
+### 3.4 实验 2（C++17 对照短例）：容量为 2 的双条件变量环形队列与排空关闭
+
+本课 3.2 节展示的是 **C++20 `std::jthread` + 无界队列**；下面这段 **C++17 代码**（使用 `std::thread` 与显式模板参数 `std::unique_lock<std::mutex>`）实现**固定容量为 2 的双 CV 环形有界队列**，并用 `std::optional<int>` 区分有效整数 `0`/负数与“已关闭且空”。
+
+```cpp
+// C++17：容量为 2 的环形队列，close 后拒绝入队、排空后退出。
+#include <array>
+#include <condition_variable>
+#include <exception>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+
+class Queue {
+    std::array<int, 2> data_{}; // 固定存储，不在工作线程中动态分配节点。
+    std::size_t head_ = 0, size_ = 0;
+    bool closed_ = false;
+    std::mutex mutex_;
+    std::condition_variable readable_, writable_;
+public:
+    bool push(int value) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        writable_.wait(lock, [&] { return closed_ || size_ < data_.size(); });
+        if (closed_) return false; // 唤醒后仍要区分关闭与有空位。
+        data_[(head_ + size_) % data_.size()] = value;
+        ++size_;
+        lock.unlock(); // 先提交状态，再让对方竞争锁。
+        readable_.notify_one();
+        return true;
+    }
+    std::optional<int> pop() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        readable_.wait(lock, [&] { return closed_ || size_ != 0; });
+        if (size_ == 0) return std::nullopt; // 此时必定已经关闭。
+        int value = data_[head_];
+        head_ = (head_ + 1) % data_.size();
+        --size_;
+        lock.unlock();
+        writable_.notify_one();
+        return value; // 有值与“关闭且空”由 optional 区分。
+    }
+    void close() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true; // 幂等：重复关闭不会重新打开或丢弃数据。
+        }
+        readable_.notify_all();
+        writable_.notify_all(); // 两种等待者都必须得到退出机会。
+    }
+};
+
+int main() {
+    try {
+        Queue queue;
+        int count = 0, sum = 0;
+        std::exception_ptr worker_error;
+        std::thread consumer([&] {
+            try {
+                while (auto value = queue.pop()) { // 每次迭代重新取一项。
+                    ++count;
+                    if (*value != count) throw std::logic_error("FIFO violated");
+                    sum += *value;
+                }
+            } catch (...) {
+                worker_error = std::current_exception();
+                queue.close(); // 消费失败也必须唤醒可能阻塞的生产者。
+            }
+        });
+        try {
+            for (int i = 1; i <= 5; ++i)
+                if (!queue.push(i)) throw std::runtime_error("queue closed early");
+            queue.close(); // 生产完毕不是直接析构队列。
+        } catch (...) {
+            queue.close();
+            consumer.join();
+            throw;
+        }
+        consumer.join(); // join 前不能读消费者独占的 count、sum、错误槽。
+        if (worker_error) std::rethrow_exception(worker_error);
+        queue.close();
+        if (count != 5 || sum != 15 || queue.push(6) || queue.pop())
+            throw std::logic_error("close/drain failed");
+        std::cout << "count=" << count << " sum=" << sum << " closed=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+**预期输出**（退出码 `0`）：`count=5 sum=15 closed=1`
+
+| 操作步骤 | `head_` | `size_` | `closed_` | `data_[0], data_[1]` | 状态变化与唤醒动作 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 初始状态 | `0` | `0` | `false` | `0, 0` | 队列空，消费者若先到会在 `readable_` 挂起 |
+| `push(1)`、`push(2)` | `0` | `2` | `false` | `1, 2` | 下标 `(0+0)%2=0`、`(0+1)%2=1`，各通知读端 |
+| `push(3)` 遇满队列 | `0` | `2` | `false` | `1, 2` | 谓词为假，在 `writable_` 释放锁等待，不覆盖 `1` |
+| `pop()` 取出 `1` | `1` | `1` | `false` | `1, 2` | `head_` 推至 `1`，解锁后 `writable_.notify_one()` |
+| `push(3)` 醒来写入 | `1` | `2` | `false` | `3, 2` | 写入 `(1+1)%2=0` 槽，不覆盖队首 `2` |
+| 取 `2`，再放 `4` | `0` | `2` | `false` | `3, 4` | 下次先取 `3` |
+| 取 `3`，再放 `5` | `1` | `2` | `false` | `5, 4` | 下次先取 `4` |
+| `close()` | `1` | `2` | `true` | `5, 4` | 幂等置 `true`，对双端均 `notify_all()` |
+| 依次取 `4`、`5` | `1` | `0` | `true` | 旧数值保留但无效 | 排空存量 |
+| 再次 `pop()` | `1` | `0` | `true` | 已逻辑出队 | 返回 `std::nullopt`，消费循环退出 |
+
+> [!note] 验证与版本边界说明
+> - **本机 Windows 已验证（C++17）**：`g++ (GCC) 13.1.0` 使用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译运行通过（退出码 `0`）。
+> - **验证范围**：覆盖单生产者与单消费者固定容量 `2` 的 FIFO、计数总和、`close` 后拒绝入队与排空退出及重复 `close`；未遍历所有线程调度或使用线程分析器。
+
 ---
 
 ## 四、高频踩坑逐个排雷
@@ -473,6 +634,97 @@ int main() {
 **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
 
 <!-- roadmap135:end -->
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 C++17 工作草案 N4659 33.5.3 `condition_variable`。先独立作答，再展开核对。
+
+### CON-04-Q01 · 新学
+
+> [!question] 检查 1/6
+> 条件变量为什么不能当作存储通知次数的队列？
+
+> [!tip]- 回答后核对
+> 条件变量只负责阻塞与唤醒，不保存业务元素或条件真值。业务状态必须存放在同一 `mutex` 保护的 `size_`、`closed_` 等字段中，进入等待前先检查谓词；通知先发生也无妨，只要后来能读到已提交的状态。只通知而不保存状态会让后来者无从判断。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-Q02 · 新学
+
+> [!question] 检查 2/6
+> `push` 和 `pop` 的等待谓词为什么都必须包含 `closed_`？
+
+> [!tip]- 回答后核对
+> 生产者等 `closed_` 或有空位，消费者等 `closed_` 或有元素。关闭必须让两类等待者都能从 `wait` 返回，然后分别拒绝入队或排空后退出；若谓词只看容量或元素，即使 `close` 发通知，醒来后仍可能继续睡眠。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-Q03 · 巩固
+
+> [!question] 检查 3/6
+> `head = 1`、`size = 1`、`capacity = 2` 时，下一次入队写到哪里？为什么不会覆盖队首？
+
+> [!tip]- 回答后核对
+> 写入下标 `(1 + 1) % 2 = 0`，当前队首在下标 `1`，另一个位置为空。计算与写入、增大 `size_` 都在同一锁内，容量谓词保证 `size_ < 2`；若未先等空位，取模只防止下标越界，不能防止覆盖尚未消费的数据。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-Q04 · 新学
+
+> [!question] 检查 4/6
+> 为什么 `wait` 使用 `std::unique_lock` 而不是 `std::lock_guard`，醒来为什么还要重查？
+
+> [!tip]- 回答后核对
+> `wait` 要原子地释放锁并进入等待，随后重新获得锁，`unique_lock` 支持这种暂时释放与重获；`condition_variable` 的接口也要求 `unique_lock<mutex>`。存在虚假唤醒，状态也可能被其他等待者先修改，所以要在重获锁后循环检查谓词，不能用一次 `if` 代替。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-Q05 · 巩固
+
+> [!question] 检查 5/6
+> `close()` 后为什么还可能 `pop()` 到一个值？`std::nullopt` 表示什么？
+
+> [!tip]- 回答后核对
+> 本课实现的是排空关闭：已接纳元素保留，`close()` 只禁止新 `push()`。`pop()` 返回 `std::nullopt` 的条件是队列已关闭且空，不是某个特殊整数；`0`、负数都可正常传输。若要立即丢弃需另订取消协议，不能混用本课答案。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-Q06 · 复习
+
+> [!question] 检查 6/6
+> `close()` 中 `notify_all()` 之后为什么仍须 `join()` consumer，才允许销毁队列？
+
+> [!tip]- 回答后核对
+> 通知只让等待者有机会继续，它可能还在等待重新获取锁、取最后一项或读取 `closed_`。`join()` 等待线程真正结束，使队列与同步对象在全部访问结束后销毁；仅通知不构成对象寿命收尾，也不能在持队列锁时 `join()`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-04-EX · 动手改写练习
+
+基于上文**实验 2（C++17 容量为 2 的双 CV 环形队列）**的代码进行改写：
+
+> [!question] 一个练习
+> 把环形存储容量改成 `3`，验证 `1` 至 `5` 的 FIFO、`count = 5`、`sum = 15`、关闭后 `push` 失败；另测空队列先 `close()` 后 `pop()` 返回 `std::nullopt`，不依靠 `sleep`。
+
+> [!hint]- 卡住时先看提示
+> 思路：只把容器容量从 `2` 改成 `3`，推送 `1~5` 并用 `(head_ + size_) % data_.size()` 追踪绕回。空队列先 `close()` 再 `pop()` 应直接因 `closed_` 返回 `std::nullopt`，不需要 `sleep`。
+
+> [!tip]- 参考方法与验收
+> 将 `std::array<int, 2>` 改为 `std::array<int, 3>`，所有容量判断和取模继续使用 `data_.size()`，无需手改其他常量。保留消费者顺序校验和主线程 `join()` 后统计；新增独立 `Queue empty;`，调用 `empty.close()`，检查 `!empty.pop()` 且 `!empty.push(1)`，再 `close()` 一次检查幂等。满队列等待与调度次序不靠睡眠推断，正确性来自谓词、同锁状态更新和关闭唤醒两类等待者。异常路径继续 `close()` 后 `join()`。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| CON-04-Q01 |  |  |  |
+| CON-04-Q02 |  |  |  |
+| CON-04-Q03 |  |  |  |
+| CON-04-Q04 |  |  |  |
+| CON-04-Q05 |  |  |  |
+| CON-04-Q06 |  |  |  |
+| CON-04-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

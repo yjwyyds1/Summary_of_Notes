@@ -111,10 +111,84 @@ flowchart TD
 | **`vfork()`** | 借父地址空间并挂起父进程 | 极快，但子进程改栈变量会破坏父进程 | 极少数老嵌入式代码（不推荐手写） |
 | **`posix_spawn()`** | 优先走 `clone(CLONE_VM\|CLONE_VFORK)` | 避开大页表卡顿与多线程死锁风险 | **JVM / Redis / 多线程 C++ 服务端** |
 
+### 2.4 文件描述符三层模型、短读写契约与 `EINTR` 边界
+
+理解管道与重定向前，先把**文件描述符 `fd`**、**打开文件描述（Open File Description）**和**底层文件**三层拆开。假想普通文件内容为 `"ABCDE"`：
+
+- `int other = fd;` **只抄编号**：若 `fd` 是 `3`，两个整数变量都只是数字 `3`。关掉 `3` 后，`other` 里的数字还在，却已不能代表原文件（且编号可能很快被复用）。
+- `dup(3)` 返回 `4`：进程描述符表里多出一格，但 **`3` 和 `4` 指向同一份打开文件描述**，共享同一个 `offset`（偏移量）。
+- 独立 `open` 同一路径拿到 `5`：会创建另一份打开文件描述，拥有**独立 `offset = 0`**。
+
+```mermaid
+flowchart TD
+    subgraph TBL["进程描述符表 (table)"]
+        FD3["fd = 3"]
+        FD4["fd = 4 (dup 复制)"]
+        FD5["fd = 5 (独立 open)"]
+    end
+    OF1["OpenFile 1: bytes='ABCDE', offset (共享)"]
+    OF2["OpenFile 2: bytes='ABCDE', offset=0 (独立)"]
+
+    FD3 --> OF1
+    FD4 --> OF1
+    FD5 --> OF2
+```
+
+在下面实验 4 的教学模型里，约定单次读取量取 `min(请求量, 上限 2, 剩余量)`：经 `3` 读得 `min(4, 2, 5) = 2`（取走 `"AB"`），经 `4` 再读剩 `3` 字节故取走 `"CD"`，此时即使请求 `4` 也只剩 `"E"`。
+
+**预测**：最后一次经 `4` 取到 `"E"`（返回长度 `1`）后立即结束，会漏掉哪个判断？改用独立的 `fd = 5` 读取会得到什么？
+
+> [!question]- 展开核对
+> 返回 `1` 只说明本次取得 1 字节，**短读本身不能证明已到 EOF**；应继续经 `4` 请求正数长度，在本例得到空（`0`）才判定结束。`fd = 5` 的偏移仍为 `0`，首次读取得到 `"AB"`。
+
+**短写切分直觉（`AB|CDE`）**：让竖线左边始终等于接收方已拿到的前缀。写完 `"AB"` 后是 `AB|CDE`，下次起点向后移 `2`（`done = 2`），剩余长度从 `5` 减到 `3`（`source.size() - done`）。只改长度会重发 `"ABC"`，只改起点却仍传 `5` 可能越过有效数据。
+
+| 对比维度 | 情况 A | 情况 B | 边界与正确处理 |
+| :--- | :--- | :--- | :--- |
+| 判断 `open` 失败 | `if (fd < 0)` | `if (!fd)`（错误） | `0`（stdin）也是合法描述符，不能用布尔假判断失败 |
+| `read` 返回 `0` | 正长度读普通文件/字节流 | `count == 0` 或特殊字符设备 | 前者表示 EOF；`count == 0` 返回 `0` 不能推断 EOF，特殊设备须看其契约 |
+| `-1` 错误类型 | 阻塞调用 `errno == EINTR` | 非阻塞 `EAGAIN` / `EWOULDBLOCK` | `EINTR` 可重试剩余段；非阻塞不可无限忙等，应保留进度等待就绪 |
+| `close` 遇到 `EINTR` | `read` / `write` 重试剩余段 | `close` 盲目无限重试（危险） | Linux 上 `close` 编号可能已释放，盲目重试会误关被复用的新描述符 |
+| `write`/`close` 成功 | 接口已接收字节 | 持久化到存储介质 | 成功不自动等于已刷盘；`errno` 也仅在返回 `-1` 后才有意义 |
+
+**最低通关**：能在纸上分别追踪共享打开描述的下一次读取位置，以及调用者尚未写出的剩余前缀。
+
 > [!note]- 🔎 进阶拓展：Linux `clone()` 统一模型与大内存多线程 `fork()` 禁用边界
 > - **进程线程一家亲**：用 `strace` 跟踪会发现，`fork()` 底层调的是 `clone(SIGCHLD)`，而 `pthread_create()` 调的是带上 `CLONE_VM | CLONE_FILES | CLONE_SIGHAND` 标志的 `clone()`，内核里全是同一个 `task_struct`。
 > - **128GB 内存服务器慎用裸 `fork()`**：哪怕开启 CoW，128GB 内存光 **4KB 页表本身就有 256MB**！`fork()` 同步拷贝页表会阻塞主线程几十毫秒，甚至因内存水位检查触发 `ENOMEM`。
 > - **多线程禁用裸 `fork()`**：POSIX 规定 `fork()` 只克隆当前调用线程，其他线程在子进程里瞬间消失；若消失的线程正好持有 `malloc` 内部锁，子进程只要调一次 `malloc` 就会永久死锁，生产中必须用 `posix_spawn()`。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `fork()` | `<unistd.h>`（**Linux/POSIX**，Windows 无） | 克隆当前进程（CoW 页表 + 复制 FD 表）；**父返子 PID（`>0`），子返 `0`，失败返 `-1` 并置 `errno`** | 多线程程序慎用裸 `fork()`（易因消失线程持锁而死锁），生产推荐 `posix_spawn()`；Windows 用 `CreateProcess` |
+| `getpid()` / `getppid()` | `<unistd.h>`（Linux/POSIX） | 返回当前进程 PID / 父进程 PID（`pid_t`），总是成功 | 若父进程先退出成为孤儿，子进程 `getppid()` 会变成 `1`（或 subreaper） |
+| `waitpid(pid, &status, options)` | `<sys/wait.h>`（Linux/POSIX） | 回收子进程防僵尸；`options=0` 阻塞、`WNOHANG` 非阻塞；**成功返子 PID，失败返 `-1` 并置 `errno`**（`ECHILD`/`EINTR`） | `status` 不是裸退出码，须用 `WIFEXITED(status)` 判断并由 `WEXITSTATUS(status)` 取低 8 位退出码 |
+| `pipe(pfd)` | `<unistd.h>`（Linux/POSIX） | 创建匿名内核管道缓冲（`pfd[0]` 读端、`pfd[1]` 写端）；成功 `0`，失败 `-1` 并置 `errno` | **死锁铁律**：父与子都必须 `close()` 自己不用的读/写端，所有写端关光读端才收到 `EOF` |
+| `dup2(oldfd, newfd)` | `<unistd.h>`（Linux/POSIX） | 原子关闭 `newfd`（若打开）并使其指向 `oldfd` 同一打开文件描述（共享 `offset`）；成功返 `newfd`，失败 `-1` 并置 `errno` | 常用 `STDIN_FILENO`(0) / `STDOUT_FILENO`(1) / `STDERR_FILENO`(2)；Windows CRT 近似为 `_dup2` |
+| `execlp(file, arg0, ..., NULL)` | `<unistd.h>`（Linux/POSIX） | 在 `PATH` 中搜索并覆盖当前进程映像（保留 PID 与 FD 表）；**成功永不返回，失败返 `-1` 并置 `errno`** | 末尾必须用 `(char *)NULL` 终止可变参数；失败后必须调 **`_exit(127)`** 而非 `exit()`；同族有 `execve`/`execvp` |
+| `close(fd)` | `<unistd.h>`（Linux/POSIX） | 关闭进程 FD 表项并递减内核打开文件描述引用计数；成功 `0`，失败 `-1` 并置 `errno` | **避坑**：Linux 上 `close()` 报 `EINTR` 时编号可能已释放，**绝不能像 `read`/`write` 那样盲目循环重试** |
+| `_exit(status)` / `fflush(NULL)` | `<unistd.h>` / `<stdio.h>` | `_exit` 直接退出不冲刷用户态缓冲；`fflush(NULL)` 在 `fork()` 前清空全部 `FILE*` 缓冲防双重输出 | 写管道/重定向文件时 `stdout` 默认全缓冲，忘记 `fflush` 极易打印两遍 |
+| `sleep(sec)` / `perror(msg)` | `<unistd.h>` / `<stdio.h>` | `sleep` 休眠秒数（被信号打断返剩余秒数）；`perror` 根据当前 `errno` 打印可读错误描述 | 仅在系统调用刚返回 `-1` 后读 `errno` 或调 `perror` |
+| `std::map` / `std::shared_ptr` / `std::min` / `std::vector` / `std::string` | `<map>` / `<memory>` / `<algorithm>` / `<vector>` / `<string>`（C++17 模拟实验 4） | 实验 4 纯内存模拟模型：用 `shared_ptr<OpenFile>` 模拟 `dup` 共享打开文件描述、`table.at(fd)` 查槽位（**抛异常并非真实 `EBADF`**） | `std::min({a, b, c})` 需 `<algorithm>` 与花括号列表；模拟程序不代表真实 POSIX 调用 |
+| `std::size_t` / `std::cout` | `<cstddef>` / `<iostream>`（C++17 模拟实验 4） | 无符号字节偏移量与长度 / 打印模拟读结果与尝试次数 | 无符号长度减法前需确保 `offset <= size` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/os-02 && cd ~/cs-lab/os-02` | 递归建目录并切换进入 |
+| `gcc -O2 -Wall src.c -o out` | 开启二级优化与常用告警，输出指定文件名 |
+| `./exp2_zombie &` | 末尾 `&` 将任务放到后台异步运行，立刻交还 Shell 提示符以便抓拍 `Z+` 僵尸进程 |
+| `ps -o pid,ppid,stat,comm` | 查看进程快照；`-o` 自定义输出列：`pid`（进程号）、`ppid`（父进程号）、`stat`（状态，`Z+` 为僵尸）、`comm`（命令名） |
+| `strace -e trace=openat,read,write,close`（真机验收提醒） | Linux 专属系统调用追踪，`-e trace=...` 只打印指定的文件 I/O 系统调用 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -308,6 +382,99 @@ gcc -O2 -Wall exp3_pipe.c -o exp3_pipe
 
 ---
 
+### 实验 4（C++17 跨平台内存模拟模型）：`fd` 三层共享与 `send_all` 短写重试
+
+> [!warning] 模拟模型与真机实测边界
+> 以下代码是**纯 C++17 内存状态模型**，**不调用任何 POSIX API**（未调用真实 `open`/`dup`/`read`/`write`/`close`）。其中 `std::shared_ptr<OpenFile>` 只用来表达 `dup` 共享打开文件描述的引用关系——Linux 内核并非用 `shared_ptr` 实现，直接赋值 `int other = fd;` 也不会增加内核引用。本例已在 Windows `g++ 13.1.0`（`-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`）编译运行通过（退出码 `0`），**不等同于 Linux/POSIX 真机实测**。
+
+```cpp
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+// 内存模型，不调用任何POSIX API；shared_ptr只表达别名关系。
+struct OpenFile {
+    std::string bytes;
+    std::size_t offset = 0;
+};
+
+std::string read_some(std::map<int, std::shared_ptr<OpenFile>>& table,
+                      int fd, std::size_t requested) {
+    OpenFile& file = *table.at(fd);  // 本例只传有效编号；at异常不是EBADF
+    const auto count = std::min({requested, std::size_t{2}, file.bytes.size() - file.offset});
+    const auto result = file.bytes.substr(file.offset, count);
+    file.offset += count;
+    return result;
+}
+
+struct ScriptedSink {
+    std::string bytes;
+    std::vector<int> steps{-1, 2, 1, 2};  // -1在模型中代表“未传输便中断”
+    std::size_t attempts = 0;
+    int write_some(const std::string& source, std::size_t done) {
+        const int step = attempts < steps.size() ? steps[attempts] : 2;
+        ++attempts;
+        if (step < 0) return -1;
+        const auto count = std::min(source.size() - done, static_cast<std::size_t>(step));
+        bytes.append(source, done, count);
+        return static_cast<int>(count);  // 模型每次不超过2
+    }
+};
+
+bool send_all(ScriptedSink& sink, const std::string& source) {
+    std::size_t done = 0;
+    while (done < source.size()) {
+        const int count = sink.write_some(source, done);
+        if (count == -1) continue;  // 仅此有限脚本中的中断，不代表任意错误都重试
+        if (count == 0) return false;
+        done += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+int main() {
+    std::map<int, std::shared_ptr<OpenFile>> table;
+    table[3] = std::make_shared<OpenFile>(OpenFile{"ABCDE", 0});
+    table[4] = table[3];  // 模拟dup，共享offset
+    table[5] = std::make_shared<OpenFile>(OpenFile{"ABCDE", 0});  // 独立open
+    const auto first = read_some(table, 3, 4);
+    const auto second = read_some(table, 4, 4);
+    table.erase(3);  // 只撤销一个引用，4仍然拥有打开状态
+    const auto tail = read_some(table, 4, 4);
+    const auto separate = read_some(table, 5, 4);
+    std::cout << first << ' ' << second << ' ' << tail
+              << " independent=" << separate << '\n';
+    ScriptedSink sink;
+    const bool sent = send_all(sink, "ABCDE");
+    std::cout << "written=" << sink.bytes << " attempts=" << sink.attempts << '\n';
+    return first == "AB" && second == "CD" && tail == "E"
+        && separate == "AB" && sent && sink.bytes == "ABCDE" ? 0 : 1;
+}
+```
+
+**预期输出**（退出码 `0`）：
+
+```text
+AB CD E independent=AB
+written=ABCDE attempts=4
+```
+
+| 执行阶段 | 关键调用 | 模型状态变化 | 核心机制说明 |
+| :--- | :--- | :--- | :--- |
+| 1. `fd=3` 首读 | `read_some(table, 3, 4)` | `OpenFile1.offset: 0 -> 2`，得 `"AB"` | 请求 `4` 字节被模型上限限制为 `2`（模拟短读） |
+| 2. `fd=4` 续读 | `read_some(table, 4, 4)` | `OpenFile1.offset: 2 -> 4`，得 `"CD"` | `3` 与 `4` 共享同一打开状态，从 `2` 继续前进 |
+| 3. 关闭 `fd=3` 再读 `fd=4` | `table.erase(3); read_some(table, 4, 4);` | `OpenFile1.offset: 4 -> 5`，得 `"E"` | 移除 `3` 号槽位后 `4` 仍持有 `shared_ptr`，可继续读到尾 |
+| 4. `fd=5` 独立读 | `read_some(table, 5, 4)` | `OpenFile2.offset: 0 -> 2`，得 `"AB"` | 独立 `open` 互不干扰 |
+| 5. 脚本短写 | `send_all(sink, "ABCDE")` | `steps` 依次为 `-1, 2, 1, 2`；`done: 0 -> 0 -> 2 -> 3 -> 5` | 第 1 次中断不加 `done`，后续分别写 `"AB"`、`"C"`、`"DE"`，共 `4` 次尝试 |
+
+**Linux 真机对照验收提醒**（本机 Windows 未执行）：真实阻塞文件复制需在 Linux 下用 `open(2)`/`read(2)`/`write(2)`/`close(2)` 编写，并按 `errno == EINTR`（`close` 除外）区分错误，再用 `cmp` 与 `strace -e trace=openat,read,write,close` 验收（`open` 的 libc 封装常表现为 `openat`，且会混入动态加载器自身的 `read`）。
+
+---
+
 ## 四、高频踩坑逐个排雷
 
 ### 4.1 踩坑 1：`fork()` 前不清空缓冲 + 子进程失败用 `exit()`
@@ -363,6 +530,97 @@ gcc -O2 -Wall exp3_pipe.c -o exp3_pipe
 - [ ] 已分步运行 `exp1_fork.c`、`exp2_zombie.c` 和 `exp3_pipe.c`，亲眼看到 CoW 隔离与 `ps` 里的 `Z+` 僵尸状态。
 - [ ] 已完成“注释父进程 `close(pfd[1])` 制造管道死锁”对照实验，彻底理解内核引用计数归零才发 `EOF`。
 - [ ] 能脱口讲出 `fork + exec` 分离设计的“黄金窗口期”、`_exit()` vs `exit()`、多线程 `fork()` 死锁隐患及 `posix_spawn()` 替代方案。
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 Linux man-pages `open(2)`、`dup(2)`、`read(2)`、`write(2)` 与 `close(2)`。先独立作答，再展开核对。
+
+### OS-02-Q01 · 新学
+
+> [!question] 检查 1/6
+> `fd`、打开文件描述、磁盘文件分别是什么？
+
+> [!tip]- 回答后核对
+> `fd` 是进程表中的整数索引；表项引用打开文件描述，其中含偏移和状态；后者再关联底层文件。`dup` 共享打开描述，独立 `open` 通常独立偏移，不能把同路径或同编号当同一个状态。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-Q02 · 巩固
+
+> [!question] 检查 2/6
+> 实验 4 内存模型通过 `3` 读 `"AB"` 后，经 `4` 为什么读 `"CD"`？关闭 `3` 后 `4` 能否继续？
+
+> [!tip]- 回答后核对
+> `3` 与 `4` 指向同一 `OpenFile`，第一次推进共享 `offset` 到 `2`，第二次从 `2` 继续。删除 `3` 只减少一个引用，`4` 仍持有状态，因此可再读 `"E"`；独立 `5` 从自己的 `offset = 0` 读 `"AB"`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-Q03 · 新学
+
+> [!question] 检查 3/6
+> `read` 返回 `2` 而请求 `16` 是否失败？返回 `0` 总是 EOF 吗？
+
+> [!tip]- 回答后核对
+> 正数 `2` 是成功短读，应处理这 `2` 字节，不能直接当错误。正长度读取普通文件/字节流时 `0` 可表示 EOF，但 `count = 0` 也可返回 `0`，特殊设备还要遵守各自契约。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-Q04 · 新学
+
+> [!question] 检查 4/6
+> 写 `"ABCDE"` 先成功 `2` 字节，下一次应传什么？
+
+> [!tip]- 回答后核对
+> 应传 `source + 2` 及剩余 `3` 字节，随后按实际正返回继续累计。`-1` 且 `EINTR` 才重试当前剩余段；其他错误需分类，非零请求返回 `0` 应防止无进展死循环。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-Q05 · 复习
+
+> [!question] 检查 5/6
+> 复制一个 `fd` 整数是否像复制 `std::shared_ptr` 那样增加内核引用？
+
+> [!tip]- 回答后核对
+> 不是，普通整数复制不会调用 `dup`，不创建新表项；关闭原 `fd` 后整数副本仍只是可能已复用的旧编号。实验 4 用 `shared_ptr` 赋值模拟的是 `dup` 的引用关系，不是直接赋值 `fd` 的真实效果。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-Q06 · 新学
+
+> [!question] 检查 6/6
+> 为什么不能把 `close` 与 `read` 的 `EINTR` 处理统一成无限重试？
+
+> [!tip]- 回答后核对
+> Linux 上 `close` 可能已经释放描述符编号，重试可能误关后来复用该编号的资源；应按 `close` 的专门契约处理并报告错误。`write`/`close` 成功也不自动等于数据持久化。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### OS-02-EX · 动手改写练习
+
+基于上文**实验 4（C++17 `fd` 三层共享与短写重试内存模型）**的代码进行改写：
+
+> [!question] 一个练习
+> 把模型源文本改成 `"ABCDEFGHI"`，单次读取上限改 `3`，交替经 `3`、`4` 读取直至正长度请求得到空，拼接必须恰好原文；把写脚本改为中断（`-1`）、`1`、`3`、`2`、`3`，验证无重复无遗漏，增加无进展 `0` 返回能结束失败。
+
+> [!hint]- 卡住时先看提示
+> 思路：读取循环一直读到返回空（模拟 EOF），而不是假设一次读满；写入循环遇到“中断（`-1`）”就重试同一偏移量，遇到“无进展返回 `0`”则立即失败退出，防止死循环。
+
+> [!tip]- 参考方法与验收
+> 共享 `offset` 依次为 `0、3、6、9`，拼接 `"ABC" + "DEF" + "GHI"` 等于原文；再读一次得 `""`。写循环只在返回正数时推进 `done`，中断不改 `done`；遇到脚本 `{2, 0}` 等无进展 `0` 返回时返回 `false` 并保留已写前缀，不能永久循环。模型测试不证明真实系统调用已发生，Linux 真实文件复制另用 `cmp` 和 `strace` 验收。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| OS-02-Q01 |  |  |  |
+| OS-02-Q02 |  |  |  |
+| OS-02-Q03 |  |  |  |
+| OS-02-Q04 |  |  |  |
+| OS-02-Q05 |  |  |  |
+| OS-02-Q06 |  |  |  |
+| OS-02-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

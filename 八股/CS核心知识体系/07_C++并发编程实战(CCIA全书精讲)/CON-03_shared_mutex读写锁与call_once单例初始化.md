@@ -156,6 +156,33 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::shared_mutex` | `<shared_mutex>`（**C++17**；C++14 为 `shared_timed_mutex`） | 读写锁（读-读共享、读-写与写-写互斥）；Linux 底层基于 `pthread_rwlock_t` | **红线**：严禁持读锁原地升写锁（100% 自死锁）；极短临界区（只读 1 个 `int`）因 `reader_count` 缓存行乒乓反而比 `std::mutex` 慢 |
+| `std::shared_lock<M>` | `<shared_mutex>`（C++14） | 共享读锁 RAII 管理器（构造调 `lock_shared()`，析构调 `unlock_shared()`） | 读接口必须**按值返回副本**，严禁返回容器元素引用导致锁外 UAF |
+| `std::unique_lock<M>` | `<mutex>`（C++11） | 配合 `std::shared_mutex` 获取**独占写锁**（亦可用 `std::lock_guard`） | 升级为写锁时：先释放 `shared_lock` → 加 `unique_lock` → **二次检查**键是否存在 |
+| `std::once_flag` / `std::call_once(flag, fn, args...)` | `<mutex>`（C++11） | 实例级线程安全一次性初始化；若 `fn` 抛异常，`flag` 保持未完成态并唤醒下一等待线程**接力重试** | `once_flag` **必须是成员变量或全局/`static`**，绝不能写成函数内普通局部变量 |
+| 局部 `static` 变量（Magic Statics） | C++11 语言特性（GCC 底层 `__cxa_guard_*`） | 全局/函数级唯一单例首选；并发首次进入自动串行，异常自动复位重试 | 退出期若被其他全局对象/`detach` 线程访问可能 UAF，基础设施单例可刻意 `new` 不析构 |
+| `std::map<K, V>::find(key)` | `<map>`（C++98） | 红黑树查找键，$O(\log N)$；返回迭代器（未找到等于 `end()`） | 读锁内用 `find` 而非 `operator[]`（`[]` 会试图修改容器插默认值，不可用于 `const` 或共享读） |
+| `std::runtime_error` / `std::abort()` | `<stdexcept>` / `<cstdlib>` | 模拟异常抛出 / 检测到数据撕裂时立即中止进程 | `call_once` 接力重试成功后，后续调用直接返回已初始化的 `fd_` |
+| `std::jthread` / `std::atomic<int>` | `<thread>`（**C++20**）/ `<atomic>`（C++11） | 实验 1/2 中并发启动并自动汇合线程 / 统计命中次数（`relaxed`） | C++17 环境请改用 `std::thread` 并显式 `join()` |
+| `std::cout` / `std::vector` / `std::string` | `<iostream>` / `<vector>` / `<string>`（C++98） | 打印统计结果 / 托管多个并发工作线程 / 域名与 IP 按值返回副本 | 严禁从读锁函数返回 `const std::string&` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-03 && cd ~/cs-lab/con-03` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra -pthread src.cpp -o out && ./out` | `-std=c++20`（启用 `jthread` 与 C++17 `shared_mutex`）；`-O2` 二级优化；`-Wall -Wextra` 全量警告；`-pthread` 链接线程库；`&& ./out` 编译通过立即运行 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课的两大核心武器拆成 **2 个独立、纯粹、可单独编译验证的微实验**：

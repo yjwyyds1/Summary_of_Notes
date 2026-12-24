@@ -132,6 +132,36 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流，用于打印计算结果与基准耗时 | 配合 `'\n'` 避免频繁 `flush` |
+| `std::vector<T>`（`data()` / `size()`） | `<vector>`（C++98，跨平台） | 连续动态数组；`data()` 返回底层裸指针 `T*`，`size()` 返回元素个数 `size_t` | `vector<int>(n)` 会值初始化 `n` 个 0；传给底层指针函数时务必确保不越界 |
+| `std::sort(first, last)` | `<algorithm>`（C++98，跨平台） | 对左闭右开区间 `[first, last)` 原地排序，平均 $O(n \log n)$ | 排序后分支预测器命中率逼近 100%；比较器必须满足严格弱序（严禁 `<=`） |
+| `std::chrono::steady_clock::now()` | `<chrono>`（C++11，跨平台） | 返回单调递增时间戳，不受系统校时/NTP 回拨影响，专用于耗时测量 | 切忌用 `system_clock` 做基准计时；与 `high_resolution_clock` 相比保证单调 |
+| `std::chrono::duration<double, std::milli>(t1 - t0).count()` | `<chrono>`（C++11，跨平台） | 将时间差换算为双精度毫秒数（`double`） | 换算纳秒用 `std::nano`，微秒用 `std::micro` |
+| `std::mt19937` / `std::uniform_int_distribution<int>` | `<random>`（C++11，跨平台） | 梅森旋转伪随机数引擎（固定种子 `42` 可复现）与闭区间 `[0, 255]` 均匀分布 | 避免 C 语言 `rand() % N` 的低位周期差与取模偏差 |
+| `__attribute__((noinline))` | GCC/Clang 扩展属性（无需头文件） | 阻止函数内联，保证 `objdump` 能独立定位该函数汇编 | 仅用于反汇编观察与微基准隔离 |
+| `asm volatile("" : "+r"(sum))` | GCC/Clang 内联汇编（x86/ARM） | 空指令屏障，`"+r"(sum)` 声明对 `sum` 既读又写，阻止编译器把 `if` 折叠成 `cmov` 或优化掉累加 | MSVC 不支持 GCC 语法；误写易破坏优化，仅用于教学对照实验 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-03` / `cd ~/cs-lab/csapp-03` | 递归创建并进入实验目录 |
+| `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out` | C++20 二级优化编译（触发 `lea` 算术折叠与 `cmov` 生成），开启全量警告 |
+| `objdump -d -C exp1` | 反汇编（`-d`）并还原 C++ 修饰符号名（`-C`），默认输出 **AT&T 语法**（源在左、目的在右、`%` 寄存器、`$` 立即数） |
+| `objdump -d -C -M intel exp1` | 追加 `-M intel` 切换为 **Intel 语法**（目的在左、无 `%`/`$`、寻址 `[rdi+rsi*4]`） |
+| `\| grep -A 12 "calc_and_max"` / `-A 20` | 管道过滤目标函数名并显示其后 12 或 20 行汇编指令 |
+| `./exp1` / `./exp2` | 执行生成的测试程序（ARM64 平台上 `cmov` 对应 `csel` 指令） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把实践拆成 **2 个独立小实验**：实验 1 用 `objdump` 亲手对照 AT&T 与 Intel 汇编；实验 2 实测随机与有序数据下 `cmov` 和 `jcc` 的真实耗时差距。
