@@ -135,7 +135,7 @@ tags: [NCE2, Unit1]
 
 ## 3. 词汇与固定搭配（只记不会/易混）
 
-> 完整生词表、拼写易错点、看中文写英文自测：[[Unit_1/Unit_1_词汇#Lesson 02 · Breakfast or lunch?|Unit 1 词汇 · Lesson 02]]
+> [[Unit_1/Lesson_02/Lesson_02_词汇|本课词汇与拼写自测]] · [[Unit_1/Lesson_02/Lesson_02_错题|本课错题与盲写复盘]]
 
 | 单词 / 搭配 | 词性 & 释义 | 例句 / 备注 |
 | :--- | :--- | :--- |
