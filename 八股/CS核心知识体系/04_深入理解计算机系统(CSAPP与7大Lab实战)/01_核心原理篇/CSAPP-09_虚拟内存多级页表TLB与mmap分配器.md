@@ -107,6 +107,34 @@ glibc 的 `malloc` 之所以同时使用 `brk` 和 `mmap`，是为了兼顾速�
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `mmap(addr, len, prot, flags, fd, offset)` | `<sys/mman.h>`（**Linux/POSIX**，Windows 无） | 向内核申请虚拟内存映射（`PROT_READ\|PROT_WRITE` 权限；`MAP_PRIVATE\|MAP_ANONYMOUS` 匿名私有映射，`fd=-1, offset=0`）；**成功返回映射起始地址，失败返回 `MAP_FAILED`（即 `(void*)-1`）并置 `errno`** | **大坑**：绝不能写 `if (mem == nullptr)` 判错！Windows 等价 API 为 `VirtualAlloc`/`CreateFileMapping`；高频请求热路径勿反复 `mmap/munmap`（触发 TLB Shootdown） |
+| `munmap(addr, len)` | `<sys/mman.h>`（Linux/POSIX） | 解除虚拟内存映射并立即归还物理页给内核；成功 `0`，失败 `-1` 并置 `errno`（`EINVAL` 等） | 多线程下会向其他核发 IPI 执行 TLB Shootdown；`addr` 须页对齐 |
+| `mprotect(addr, len, prot)` | `<sys/mman.h>`（Linux/POSIX） | 修改已映射页的硬件权限位（如 `PROT_NONE` 打造越界哨兵 Guard Page，`PROT_READ` 只读保护）；成功 `0`，失败 `-1` 并置 `errno` | `addr` **必须按页大小（通常 4096）对齐**，否则返回 `EINVAL`；`PROT_NONE` 页触碰立即触发 `SIGSEGV` |
+| `getrusage(who, &usage)` | `<sys/resource.h>`（Linux/POSIX） | 查询进程资源消耗；`who = RUSAGE_SELF` 查当前进程，其中 `ru_minflt` 为 Minor Page Fault（仅配物理页）、`ru_majflt` 为 Major Fault（需读盘）；成功 `0`，失败 `-1` 并置 `errno` | 同族有 `RUSAGE_CHILDREN` / `RUSAGE_THREAD`（Linux 扩展） |
+| `sysconf(_SC_PAGESIZE)` | `<unistd.h>`（Linux/POSIX） | 运行期动态获取系统内存页大小（x86-64 通常 `4096`，Apple Silicon ARM64 通常 `16384`）；失败返回 `-1` | 切勿把页大小写死为 `4096`；跨平台编写内存映射或对齐代码应动态读取 |
+| `pread(fd, buf, count, offset)`（踩坑提及） | `<unistd.h>`（Linux/POSIX） | 指定偏移读取文件而不修改文件描述符偏移指针；返回实际读字节数，EOF 返回 `0`，失败 `-1` 并置 `errno`（注意 `EINTR`） | 对可能被其他进程 `ftruncate` 截断的动态文件优先用 `pread`，避免 `mmap` 触发 `SIGBUS` |
+| `MAP_POPULATE` / `mlockall()` / `brk()` / `sbrk()`（拓展与对比提及） | `<sys/mman.h>` / `<unistd.h>`（Linux/POSIX） | `MAP_POPULATE` 在 `mmap` 时预填页表消除运行时缺页抖动；`mlockall` 锁物理页防 Swap；`brk`/`sbrk` 推高堆顶供 glibc 小块（`<128KB`）分配复用 | 底层高频服务常用 `MAP_POPULATE` 预热；普通业务交给 `malloc`/jemalloc 管理即可 |
+| `std::flush` | `<iostream>`（C++98，跨平台） | 强制立即冲刷 `std::cout` 缓冲，确保触发 `SIGSEGV` 崩掉前提示信息已落到终端 | 否则未刷新的输出会停留在用户态缓冲随进程崩溃一起丢失 |
+| `uint8_t` / `SIGSEGV` | `<cstdint>` / `<csignal>`（C++11/98） | 字节类型指针用于按页步长触页写入；`<csignal>` 提供信号常量定义 | 实验 2 通过 `PROT_NONE` 哨兵页直接触发硬件 `SIGSEGV` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-09 && cd ~/cs-lab/csapp-09` | 递归创建目录并进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out` | C++20 二级优化编译并开启全面告警（实验 1 刻意靠 `volatile` 保留触页写入循环，防止 `-O2` 优化消除） |
+| `./exp1_demand_paging` / `./exp2_guard_page` | 运行两个实验（`exp2_guard_page` 故意触发 `Segmentation fault (core dumped)` 验证硬件页表拦截） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课动手实验拆成 **2 个独立小实验**，分别亲眼观测 `mmap` 按需分页缺页计数，以及 `mprotect` 硬件级哨兵页拦截越界。

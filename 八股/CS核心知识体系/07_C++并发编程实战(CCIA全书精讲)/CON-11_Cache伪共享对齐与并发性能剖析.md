@@ -121,6 +121,33 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `alignas(64)` / `std::hardware_destructive_interference_size` | 关键字（C++11）/ `<new>`（**C++17**） | 隔离不同核心高频**写入**的独立成员（Apple Silicon 推荐 `alignas(128)`） | **避坑**：GCC 12+ 对 `hardware_destructive_interference_size` 会报 `-Winterference-size` ABI 告警；**同线程**连续访问的字段绝不要乱加 `alignas` |
+| `std::vector<GoodCounter>` | `<vector>` + `<new>`（**C++17 超对齐保证**） | C++17 起 `std::allocator` 自动调用带 `std::align_val_t(64)` 的 `operator new`，保证堆首地址也按 64B 对齐 | **C++11/14 坑**：默认 `new` 只保证 16B 对齐，超对齐元素放进 `vector` 仍可能跨缓存行 |
+| `std::atomic<uint64_t>::fetch_add` / `load` | `<atomic>`（C++11） | 传 `std::memory_order_relaxed` 纯测硬件 MESI 缓存行争用（无屏障干扰） | **`relaxed` 救不了伪共享**：只要是写操作，硬件 MESI 仍必须抢占整条缓存行独占权 |
+| `std::chrono::steady_clock::now()` / `duration<double, std::milli>` | `<chrono>`（C++11） | 单调时钟计时并转换为毫秒 | 计时区间必须包住 `jthread` 析构（等待全部线程 `join` 结束） |
+| `std::jthread` / `std::thread::hardware_concurrency()`（正文提及） | `<thread>`（**C++20** / C++11） | 并发启动并自动汇合 4 线程；`hardware_concurrency()` 返回建议逻辑核数（可能返回 `0`） | C++17 环境下改用 `std::thread` 并显式 `join()` |
+| `uint64_t` / `std::cout` | `<cstdint>` / `<iostream>`（C++11/98） | 64 位无符号计数与迭代上限 / 打印结构体大小与耗时对比 | `30'000'000` 为 C++14 数字分隔符 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-11 && cd ~/cs-lab/con-11` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread exp1_false_sharing.cpp -o exp1 && ./exp1` | `-std=c++20` 启用 `jthread` 与 C++17 超对齐 `new`；`-O2` 消除无关开销；`-pthread` 链接线程库 |
+| `perf stat -e cycles,instructions,L1-dcache-loads,L1-dcache-load-misses ./exp1` | **Linux 专属**（虚机/部分 WSL2 可能受限）；汇总硬件 PMU 计数器，观察 **IPC（`instructions / cycles`）** 暴跌与 L1 缓存缺失率 |
+| `sudo perf c2c record -F 60000 -- ./exp1` | **Linux 专属**；Cache-to-Cache 精确采样录制（Intel PEBS/AMD IBS）；`-F 60000` 每秒 6 万次采样；`--` 分隔 `perf` 选项与目标程序 |
+| `sudo perf c2c report --stdio` | 解析 `perf.data` 并向标准输出打印纯文本报表（`--stdio`）；重点看 **`RmtHitm` / `LclHitm`** 与缓存行内偏移 **`Off`** |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将动手环节拆解为 **2 个短小独立的 C++ 对照实验**（分别验证“伪共享消除”与“分片计数器化解真共享”），以及 **3 步逐条拆解的 Linux `perf` 硬件诊断实战**。

@@ -114,9 +114,60 @@ flowchart TD
 2. **`std::try_to_lock`**（非阻塞试探加锁）：构造时调用 `mtx.try_lock()`，无论抢没抢到都立刻返回不会卡死；**使用前必须检查 `if (lk.owns_lock())`**！
 3. **`std::adopt_lock`**（领养已锁好的锁）：前提是当前线程在前面**已经成功锁住了 `mtx`**，传 `adopt_lock` 让 RAII 对象接管它（构造时不再重复调 `lock()`，只在析构时负责 `unlock()`）。
 
+### 2.5 入门过渡：双字段账本 `Ledger` 与“为什么查询也要拿同一把锁”
+
+在进入并发栈和双锁转账之前，先看最简的双字段不变量模型 `Ledger`：约定每笔加 `2`，每次对外快照必须满足 `total_ == count_ * 2`。把一笔更新拆开看，就能找出读者必须避开的中间态：
+
+| 写者的动作 | 条数 `count_`、总额 `total_` | 遵守同一把锁的读者 |
+| :--- | :--- | :--- |
+| 拿到互斥锁 `mutex_` | `0, 0` | 等待 |
+| 只做完 `++count_` | `1, 0` | 仍在等待，不能看到半成品 |
+| 再做完 `total_ += 2` | `1, 2` | 仍需等解锁 |
+| 离开作用域，释放锁 | `1, 2` | 拿到锁后按值复制两项 |
+
+如果把 `++count_` 和 `total_ += 2` 拆成各自上锁的两段，哪怕单个字段没有数据竞争，读者仍可能合法读到 `(1, 0)`；如果读者干脆绕过锁，则两个线程并发访问同一内存位置且至少一个是写、缺少 `happens-before` 同步顺序，构成**数据竞争（Data Race，未定义行为 UB）**。
+
+**预测**：第一笔完成后，`first` 还没调用 `snapshot()`，`second` 又完整记入一笔。`first` 随后取得 `(2, 4)`；若 `second` 再记一笔，刚取得的 `state` 会变吗？
+
+> [!question]- 看返回值保存在哪里
+> 不会。`snapshot()` 返回时已在锁内把两个整数按值复制成 `std::pair<int, int>`，`state.first` 是条数、`state.second` 是总额。若只返回成员引用，后续读取发生在锁外，既绕过同步协议又受账本寿命约束。
+
+**最低通关**：能解释一次加账与一次查询各需持锁多久、双线程异常如何交回主线程，以及 `join()` 阶段谁等待谁。
+
 > [!note]- 🔎 进阶拓展：层级锁 `hierarchical_mutex` 与为什么不要用 `std::recursive_mutex`
 > - **跨函数调用怎么防死锁（层级锁 `hierarchical_mutex`）**：`std::scoped_lock(m1, m2)` 只能解决“在同一个函数里同时看得见 `m1` 和 `m2`”的场景。如果函数 `foo()` 先锁了高层模块锁 `M_high`，然后调用下层函数 `bar()` 去锁低层锁 `M_low`，怎么防止别的线程反过来先锁 `M_low` 再调 `M_high`？《CCIA》3.2.5 给出了**层级锁（Hierarchical Mutex）**：给每把锁分配一个固定的数字层级（如 UI 层=10000，业务层=5000，DB 层=1000），并用 `thread_local unsigned long this_thread_hierarchy = ULONG_MAX;` 记录当前线程已持有的最低层级；每次加锁时强制断言“新锁的层级必须严格小于当前线程已持有层级”，违背单向顺序当场抛异常报错，把潜伏的死锁在开发期直接揪出来！
 > - **为什么 `std::recursive_mutex`（递归锁）是设计坏味道**：递归锁允许同一个线程对自己已经持有的锁重复 `lock()` 多次而不自锁。很多新手发现公有函数 `public_a()` 加了锁，里面调用另一个同样加了锁的公有函数 `public_b()` 会自死锁，就偷懒把 `std::mutex` 换成 `std::recursive_mutex`。**这非常危险！** 因为 `public_a()` 往往是在把类成员变量改了一半（对象不变量正处于破碎状态！）时去调 `public_b()`，而 `public_b()` 作为公有接口默认以为“我抢到锁时对象一定处于完整合法状态”，结果读到半成品数据引发隐蔽 bug！**正确做法**：保持使用普通 `std::mutex`，提取一个不加锁的私有辅助函数 `private_b_unlocked()`（命名带 `_unlocked` 后缀），让 `public_a()` 和 `public_b()` 在加锁后共同调用它。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::mutex` | `<mutex>`（C++11，Linux 底层 `futex`） | 排他非递归互斥锁；无竞争走用户态（~10ns），竞争走 `futex` 休眠 | 同一线程连锁两次属 UB；保护类不变量时，`const` 成员函数需将 `mutex` 声明为 `mutable` |
+| `std::lock_guard<M>` | `<mutex>`（C++11；C++17 支持 CTAD） | 最轻量单锁 RAII 包装（构造即锁，析构即解，不可手动解锁/移动） | **致命坑**：漏写变量名（`std::lock_guard<std::mutex>(mtx);`）会在分号处当场解锁裸奔 |
+| `std::unique_lock<M>` | `<mutex>`（C++11） | 灵活 RAII 锁（支持延迟 `defer_lock`、试探 `try_to_lock`、领养 `adopt_lock`、中途 `unlock()` 与移动语义） | 体积约 16B（多一个 `owns_` 标志）；配合条件变量或需提前解锁缩窄临界区时使用 |
+| `std::scoped_lock` | `<mutex>`（**C++17**，C++11/14 无） | 可同时锁定 0~N 把互斥锁（底层 Try-and-Backoff 防 AB-BA 死锁），析构逆序全解 | **多锁唯一首选**；但**无法**防同一把非递归锁传两次，同类型双对象转账必先 `if (&from == &to) return;` |
+| `std::lock(m1, m2)` | `<mutex>`（C++11） | C++11/14 多锁防死锁原语，常配 `unique_lock` + `defer_lock` 使用 | C++17 起直接一行 `std::scoped_lock lk(m1, m2);` 替代 |
+| `std::shared_ptr<T>` / `std::make_shared<T>` | `<memory>`（C++11） | `try_pop()` 在 `data_.pop()` 之前分配堆返回值，保证抛 `bad_alloc` 时栈不丢数据 | 空指针表示空栈；`shared_ptr` 拷贝/移动返回为 `noexcept` |
+| `std::stack<T>` | `<stack>`（C++98） | 容器适配器（`push`/`top`/`pop`/`empty`）；**标准接口 `top()` 与 `pop()` 分离非线程安全** | 线程安全封装应合并为 `try_pop()` |
+| `std::exception_ptr` / `std::current_exception()` / `std::rethrow_exception()` | `<exception>`（C++11） | 实验 3（C++17）：跨线程保存工作线程抛出的异常，在 `join()` 后由主线程重抛 | 异常不会越过 `std::thread` 入口，未捕获会直接 `std::terminate()` |
+| `std::thread` vs `std::jthread` | `<thread>`（C++11 vs **C++20**） | 实验 1/2 用 C++20 `std::jthread` 自动汇合；实验 3 用 **C++17 `std::thread`** 手动处理异常路径 `join()` | 创建第 2 个 `thread` 抛异常时，须先 `first.join()` 再重抛 |
+| `std::atomic<int>`（`fetch_add` / `load`） | `<atomic>`（C++11） | 实验 1 统计弹出个数与累加和，传 `std::memory_order_relaxed` | 仅统计独立计数，不承担跨字段发布同步 |
+| `std::cout` / `std::vector` / `std::logic_error` / `std::pair` | `<iostream>` / `<vector>` / `<stdexcept>` / `<utility>`（C++98/11） | 打印测试结果 / 托管 `jthread` 列表 / 校验不变量抛异常 / `snapshot()` 按值返回双字段副本 | `make_pair` 亦来自 `<utility>` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-02 && cd ~/cs-lab/con-02` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra -pthread src.cpp -o out && ./out` | 实验 1/2 C++20 编译运行；`-pthread` 链接 POSIX 线程库 |
+| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp2_tsan && ./exp2_tsan` | `-O1 -g` 保留调试行号；`-fsanitize=thread` 开启 **TSan** 监测数据竞争与 **`lock-order-inversion` 潜在死锁环**（Linux/macOS 支持，Windows MinGW 通常不支持） |
+| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 3 的 Windows C++17 对照验证参数 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -326,6 +377,93 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp
 
 ---
 
+### 3.4 实验 3（C++17 对照短例）：`std::thread` 账本不变量、独立错误槽与启动失败收尾
+
+本课实验 1、2 使用了 **C++20 的 `std::jthread`**（析构自动 `join`）。而在 **C++17 主线**中，`std::thread` 析构时若仍处于 `joinable()` 状态会直接触发 `std::terminate()`。下面这段 C++17 短例演示三个工程必备写法：① 同一把 `mutex_` 保护双字段不变量；② 每个工作线程独享一个 `std::exception_ptr` 错误槽（异常不能越过线程入口）；③ 第二个线程创建失败时，必须先 `first.join()` 再重抛异常（绝不能对按 `[&]` 借用局部变量的线程随手 `detach()`）。
+
+```cpp
+// C++17：锁保护的是“条数与总额一起变化”这条规则。
+#include <exception> // exception_ptr 在 join 后把工作线程错误交回主线程。
+#include <iostream>
+#include <mutex>     // lock_guard 用作用域管理 mutex 的所有权。
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+class Ledger {
+    std::mutex mutex_;
+    int count_ = 0;
+    int total_ = 0;
+public:
+    void add_two() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        // 两次修改必须在同一个临界区，读者才不会看见半次更新。
+        ++count_;
+        total_ += 2; // 本例最多更新 2000 次，不会溢出 int。
+    }
+    std::pair<int, int> snapshot() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        // 返回值是副本；不能返回解锁后仍指向成员的引用。
+        return {count_, total_};
+    }
+};
+
+int main() {
+    try {
+        Ledger ledger; // 它必须比借用它的两个线程活得久。
+        std::exception_ptr error1, error2; // 每个线程只写自己的槽。
+        auto work = [&](std::exception_ptr& error) {
+            try {
+                for (int i = 0; i < 1000; ++i) {
+                    ledger.add_two();
+                    const auto state = ledger.snapshot();
+                    if (state.second != state.first * 2)
+                        throw std::logic_error("broken invariant");
+                }
+            } catch (...) {
+                error = std::current_exception(); // 异常不越过线程入口。
+            }
+        };
+        std::thread first([&] { work(error1); });
+        std::thread second; // 尚未关联执行线程，析构安全。
+        try {
+            second = std::thread([&] { work(error2); });
+        } catch (...) {
+            // 第二个线程创建失败时，第一个仍按有限循环完成。
+            first.join();
+            throw;
+        }
+        first.join();
+        second.join(); // 两个 join 之后才读取错误槽和最终快照。
+        if (error1) std::rethrow_exception(error1);
+        if (error2) std::rethrow_exception(error2);
+        const auto state = ledger.snapshot();
+        if (state != std::make_pair(2000, 4000))
+            throw std::logic_error("wrong final state");
+        std::cout << "count=" << state.first << " total=" << state.second << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+**预期输出**（退出码 `0`）：`count=2000 total=4000`
+
+| 执行阶段 | 持锁 / 同步状态 | 共享状态 (`count_`, `total_`) | 并发结论 |
+| :--- | :--- | :--- | :--- |
+| `first` 调 `add_two()` 解锁 | 持锁后释放 | `(1, 2)` | 解锁与后续成功加锁建立 `synchronizes-with` |
+| `second` 抢先插队 `add_two()` | 持锁后释放 | `(2, 4)` | `first` 的 `snapshot()` 不保证读到自己刚写的那一笔 |
+| `first` 调 `snapshot()` | 持锁读取副本 | 返回 `(2, 4)` | 按值拷贝保证比例 `total == count * 2` 成立 |
+| 若 `second` 构造抛异常 | `catch` 捕获 | `first` 继续有限循环 | 必须先 `first.join()` 再 `throw`（且绝不持账本锁 `join`） |
+| 双 `join()` 完成 | 线程完成同步已建立 | `(2000, 4000)` | 主线程在 `join()` 后才读 `error1`/`error2`，两槽无并发冲突 |
+
+> [!note] 验证与版本边界说明
+> - **本机 Windows 已验证（C++17）**：`g++ (GCC) 13.1.0` 使用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译运行通过（退出码 `0`）。
+> - **验证范围**：仅覆盖双有限工作线程正常路径；未强制注入线程创建失败，未在 Windows 上运行 `-fsanitize=thread`（TSan 需在 Linux/Clang 等支持平台实测），单次运行通过不能证明无数据竞争或无 UB。
+
+---
+
 ## 四、高频踩坑逐个排雷
 
 ### 4.1 踩坑 1：漏写变量名写出“匿名临时锁对象”，在分号处当场解锁裸奔！
@@ -408,6 +546,97 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp
 - [ ] 能向面试官清晰推导：为什么 `empty() + top() + pop()` 各自加锁仍会丢数据，以及为什么 `std::shared_ptr<T> try_pop()` 能保证强异常安全
 - [ ] 已在 `~/cs-lab/con-02` 独立编译并运行 `exp1_safe_stack.cpp` 与 `exp2_scoped_transfer.cpp`，并亲自用 `-fsanitize=thread` 验证过锁顺序检测
 - [ ] 能画出 `std::scoped_lock` 的 Try-and-Backoff 防死锁流程图，以及 Linux Futex 用户态（0 $\rightarrow$ 1）与内核态（2）的切换路径
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 C++17 工作草案 N4659（4.7 数据竞争、33.3.2 `thread`、`join` 与析构、33.4.3 `mutex` 与 `lock_guard`）。先独立作答，再展开核对。
+
+### CON-02-Q01 · 新学
+
+> [!question] 检查 1/6
+> 数据竞争为什么不能只解释成两个 `++` 偶尔互相覆盖？
+
+> [!tip]- 回答后核对
+> 普通共享对象的冲突访问若至少一个是写且没有 `happens-before`，同步规则不成立时构成数据竞争，程序行为未定义；少算只是某次机器执行可能呈现的现象，不是语言承诺。应从访问路径和同步关系证明正确，不运行竞争反例来猜结果。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-Q02 · 新学
+
+> [!question] 检查 2/6
+> `Ledger` 为什么把 `count_` 和 `total_` 的修改放在同一个临界区？分别加锁够吗？
+
+> [!tip]- 回答后核对
+> 同一临界区使条数和金额作为一次业务更新对外可见，`snapshot()` 不会看到半次更新。若两次修改分别解锁再加锁，可能没有数据竞争，但读者会看到不满足 `total == 2 * count` 的混合状态；线程安全还包括跨字段不变量。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-Q03 · 巩固
+
+> [!question] 检查 3/6
+> `first` 调用 `add_two()` 后，`snapshot()` 为什么可能看到 `(2, 4)`，而不是 `(1, 2)`？
+
+> [!tip]- 回答后核对
+> `add_two()` 返回时已解锁，`second` 可在 `first` 再次获得 `snapshot()` 的锁前完成另一笔记录。因此快照只保证自身条数与总额对应同一受保护状态，不保证恰好是本线程刚写后的版本，也不保证永远最新。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-Q04 · 复习
+
+> [!question] 检查 4/6
+> 返回锁内读取的 `std::pair` 值与返回成员引用有什么寿命和同步差别？
+
+> [!tip]- 回答后核对
+> `pair` 是独立副本，解锁后读取副本不再访问共享成员；成员引用仍指向账本，调用者在锁外使用会绕过同步协议，也不能超过账本寿命。RAII 锁只保护作用域内的访问，不自动延长引用的保护期。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-Q05 · 新学
+
+> [!question] 检查 5/6
+> 第二个 `std::thread` 创建失败，为什么必须先 `first.join()`？为什么不能随手 `detach()`？
+
+> [!tip]- 回答后核对
+> `first` 可能已经运行并借用 `ledger`。仍 `joinable` 的 `std::thread` 析构会 `terminate`；`detach()` 会让 `main` 失去对借用对象寿命的约束。`first` 的循环有限，所以失败路径可 `join()` 后再传播错误；`join()` 时不得持有 `first` 需要的账本锁。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-Q06 · 巩固
+
+> [!question] 检查 6/6
+> 两个 `std::exception_ptr` 为什么不用共用一把锁？主线程外层 `catch` 能否直接捕获工作线程异常？
+
+> [!tip]- 回答后核对
+> 两个工作线程分别只写 `error1` 和 `error2`，`main` 在各自线程 `join()` 后才读，读写由完成同步隔开，不存在同槽并发访问。工作线程异常不会自动跨线程栈传播，必须在入口 `catch` 保存，再在 `join()` 后 `rethrow_exception`；若多个线程写同一槽就要另行同步。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-02-EX · 动手改写练习
+
+基于上文**实验 3（C++17 `Ledger` 双线程账本示例）**的代码进行改写：
+
+> [!question] 一个练习
+> 将 `add_two()` 改为 `add(int amount)`，两个线程各提交 `1000` 笔金额 `2` 与 `3`。验收 `count = 2000`、`total = 5000`；保留一致快照和线程创建失败收尾，解释原两倍断言应如何调整。
+
+> [!hint]- 卡住时先看提示
+> 思路：把固定 `+2` 改成参数 `amount`，两个线程各自循环 `1000` 次分别传 `2` 和 `3`。先手算出预期 `count = 2000` 与 `total = 5000`，再保留加锁保护并验证一致快照。
+
+> [!tip]- 参考方法与验收
+> 把成员函数改为 `add(int amount)`，在同一 `std::lock_guard<std::mutex>` 作用域内执行 `++count_` 与 `total_ += amount`，两个线程入口分别调用 `add(2)`、`add(3)`。删除线程内 `total == 2 * count` 的专用断言，因为金额不再固定；可检查本例正金额下 `2 * count <= total && total <= 3 * count` 的必要条件，但最终仍要在两个 `join()` 后精确核对 `(2000, 5000)`，范围断言不能证明没有漏账。`snapshot()` 继续按值返回；错误槽、第二次启动失败时的 `first.join()` 都保留。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| CON-02-Q01 |  |  |  |
+| CON-02-Q02 |  |  |  |
+| CON-02-Q03 |  |  |  |
+| CON-02-Q04 |  |  |  |
+| CON-02-Q05 |  |  |  |
+| CON-02-Q06 |  |  |  |
+| CON-02-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

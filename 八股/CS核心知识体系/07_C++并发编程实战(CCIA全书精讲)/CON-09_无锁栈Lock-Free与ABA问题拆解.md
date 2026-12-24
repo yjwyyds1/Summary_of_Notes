@@ -116,6 +116,32 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::atomic<TaggedIndex>` | `<atomic>`（C++11；`is_always_lock_free` 为 **C++17**） | 将 8 字节紧凑结构体 `{int32_t index; uint32_t tag;}` 原子化；**编译期必加 `static_assert(is_always_lock_free)`** | **避坑**：16B `TaggedPtr` 在 x86 未加 `-mcx16` 时可能悄悄退化为 `libatomic` 全局锁池 |
+| `compare_exchange_weak(exp, des, succ, fail)` | `<atomic>`（C++11） | 双内存序 CAS：成功用 `release` / `acq_rel`，失败仅重读旧值用 `relaxed` / `acquire`（**`fail` 绝不能传 `release`/`acq_rel`**） | **铁律**：`pop()` 必须等 CAS 返回 `true` 夺取独占权后，才允许读/移动 `value`；空闲链表 `free_list_` 自己也必须带 `tag` 防 ABA |
+| `int32_t` / `uint32_t` | `<cstdint>`（C++11，跨平台） | 固定 4B + 4B = 8B 零填充空洞（Padding）布局 | 结构体含未初始化 Padding 字节会导致按位 CAS 比对永远失败 |
+| `std::this_thread::yield()` / `std::jthread` | `<thread>`（C++11 / **C++20**） | 池满时短暂让出时间片等待槽位释放 / 自动汇合 4 个并发压测线程 | C++17 环境须改用 `std::thread` 并显式 `join()` |
+| `std::boolalpha` | `<iostream>`（C++98） | 使布尔值打印为 `true`/`false` | 粘性状态，影响后续所有 `bool` 输出 |
+| `std::vector<std::jthread>` | `<vector>`（C++98） | 托管 4 个并发压测 `jthread` 并配合 `reserve(4)` 预分配 | 离开局部作用域时自动全部 `join()` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-09 && cd ~/cs-lab/con-09` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread con09_lockfree_stack.cpp -o con09 && ./con09` | `-std=c++20` 启用 `jthread` 与 C++17 `is_always_lock_free`；`-O2` 编译为紧凑 `lock cmpxchg` 循环；`-pthread` 链接线程库 |
+| `objdump -d -C -M intel con09 \| grep -C 3 "cmpxchg"` | `-d` 反汇编；`-C` demangle C++ 符号；`-M intel` Intel 语法；`grep -C 3` 打印匹配行上下各 3 行上下文（验证 64 位 `QWORD` 硬件原子指令） |
+| `-mcx16` / `-latomic`（踩坑提及） | x86-64 使用 16 字节 `TaggedPtr` 时需显式开启 `cmpxchg16b` 并视平台链接 `libatomic` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你在**任何平台（Linux / WSL2 / macOS / Windows，无论是 x86 还是 ARM）无需特殊硬件编译参数**都能 100% 跑出硬件级无锁效果，同时避开直接 `delete` 裸指针引发的 Use-After-Free（那将在下一课 [[CON-10_Hazard_Pointers风险指针与无锁内存回收]] 专门解决），本课实现工业界在高频交易与游戏引擎中最常用的**“紧凑 64 位 `TaggedIndex` + 无锁节点池”**架构。

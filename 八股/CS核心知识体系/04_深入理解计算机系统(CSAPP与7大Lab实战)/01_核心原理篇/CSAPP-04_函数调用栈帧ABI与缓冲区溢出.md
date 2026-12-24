@@ -139,6 +139,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `uintptr_t` / `uint8_t` | `<cstdint>`（C++11，跨平台） | `uintptr_t` 可无损存放对象指针转换成的无符号整数，用于做字节差值与取模对齐检查 | 不可直接对指针做 `% 16`，必须先 `reinterpret_cast<uintptr_t>(ptr)` |
+| `std::strcpy(dst, src)` | `<cstring>`（C++98，跨平台） | 从 `src` 复制到 `dst` 直至遇到 `'\0'`，**不检查目标容量**，返回 `dst` | 实验 2 刻意演示栈溢出；生产代码禁用，改用 `std::string`/`std::snprintf` |
+| `std::snprintf(buf, n, fmt, ...)` / `std::fputs` | `<cstdio>`（C++98，踩坑修复提及） | 最多向 `buf` 写入 `n-1` 字节并保证 `'\0'` 结尾；返回应写长度（不含 `'\0'`），编码错返回负值 | `printf(user_input)` 有格式化字符串漏洞，务必固定格式串 `"%s"` 或 `"%.*s"` |
+| `std::string_view` / `std::to_string` | `<string_view>`（C++17）/ `<string>`（C++11） | 踩坑修复提及：`string_view` 是零拷贝只读切片；`to_string` 按值构造 `std::string` | 严禁返回局部 `char buf[32]` 指针，也严禁返回指向已销毁临时 `string` 的 `string_view` |
+| `__builtin_frame_address(0)` | GCC/Clang 内建（无需头文件） | 返回当前函数栈帧基址指针（`%rbp`），`0` 表示当前帧 | 若编译器开启 `-fomit-frame-pointer` 可能失真，实验需显式加 `-fno-omit-frame-pointer` |
+| `__builtin_return_address(0)` | GCC/Clang 内建（无需头文件） | 返回当前函数的返回地址（压在栈上的 Caller 下一条指令地址） | 传入非 0 层级在优化后可能崩溃，一般只用 `0` |
+| `alignas(16)` | C++11 关键字（无需头文件） | 强制变量/结构体按 16 字节边界对齐（满足 SSE `movaps` 等指令要求） | 配合 `std::uintptr_t(addr) % 16 == 0` 验证；对齐值必须是 2 的幂 |
+| `volatile` | C++98 关键字（无需头文件） | 禁止编译器把 `local_var` 优化进寄存器或删掉看似无用的栈读写 | **不是**线程同步原语（不保证原子性与内存序），仅用于观测真实栈地址/防优化 |
+| `std::exit` / `abort`（概念对照） | `<cstdlib>`（C++98，跨平台） | 栈金丝雀校验失败时由 `__stack_chk_fail` 触发异常中止（`SIGABRT`） | 与 `_exit` 区别见 [[CSAPP-08_异常控制流中断进程与Linux信号安全]] |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流，打印帧指针、栈参地址差与对齐检查结果 | 配合 `static_cast<const void*>` 打印 `uint8_t*` 地址而非当字符输出 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-04 && cd ~/cs-lab/csapp-04` | `mkdir -p` 递归创建目录；`&&` 表示前一条退出码为 `0` 才执行后面的 `cd` |
+| `g++ -std=c++20 -O1/-O2 -g -fno-omit-frame-pointer -fstack-protector-strong src.cpp -o out` | `-O1`：基础优化但不像 `-O2` 那样激进做尾递归消除；`-g`：保留调试符号便于反汇编关联函数名；`-fno-omit-frame-pointer`：强制保留 `%rbp` 帧指针链表（便于栈回溯与火焰图）；`-fstack-protector-strong`：对含局部数组/取栈地址的函数插入 Stack Canary 守卫 |
+| `objdump -d -C exp2 \| grep -A 25 "<copy_name"` | 反汇编并 demangle 符号后，提取 `<copy_name` 入口及后 25 行以定位 `%fs:0x28` 金丝雀校验与 `__stack_chk_fail@plt` |
+| `ulimit -s`（正文提及） | Shell 内建命令，查看/设置当前进程默认线程栈大小上限（Linux 通常 `8192` KB） |
+| `-mno-red-zone`（拓展提及） | 编译内核/驱动时禁用 `%rsp` 下方 128B 红区，防止硬件中断压栈覆写临时局部变量 |
+| `-D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now`（踩坑提及） | `_FORTIFY_SOURCE=2` 在编译期/运行期增强 `strcpy`/`memcpy` 等边界检查；`-Wl,...` 将参数透传给链接器开启 Full RELRO 只读 GOT |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 ### 步骤 0：建立本地实验目录

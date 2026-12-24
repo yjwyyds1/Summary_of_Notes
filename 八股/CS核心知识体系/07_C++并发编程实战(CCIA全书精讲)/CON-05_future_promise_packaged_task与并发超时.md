@@ -116,10 +116,62 @@ flowchart TD
 | `std::chrono::steady_clock` | — | — | **并发超时唯一指定时钟**：物理单调递增（`CLOCK_MONOTONIC`），永不回拨 |
 | `std::chrono::system_clock` | — | — | 日历墙上时钟（`CLOCK_REALTIME`），NTP 校时会跳变，**严禁用于超时** |
 
+### 2.5 渐进心算：先在同一线程走完四行 `packaged_task`
+
+拆掉队列和线程，先用 4 行顺序代码看清“谁执行函数、谁保存结果、谁取走结果”：
+
+```cpp
+std::packaged_task<int()> job([] { return 42; });
+auto result = job.get_future();
+job();
+int answer = result.get();
+```
+
+1. `int()` 表示无参、返回 `int` 的函数类型；第 1 行只是把 lambda 包装起来，**并未执行**。
+2. `get_future()` 拿到读取端，与 `job` 关联到同一份共享状态（初始为未就绪）。
+3. `job()` 才真正调用函数：把 `42`（或抛出的异常）写入共享状态并标为就绪。
+4. `get()` 等待就绪并取值，或在调用处重抛异常；两种情况都会消耗该 `future` 的一次读取机会。
+
+**预测**：只在这 4 行中交换后两行（先 `result.get()` 再 `job()`），程序能自己算出 `42` 吗？
+
+> [!question]- 找出谁能把结果设为就绪
+> 不能，会**单线程自死锁**。唯一的执行线程先阻塞在 `result.get()` 等待就绪，永远走不到 `job()`。多线程版本把第 3 行交给独立工作线程，提交者等待时才有人推进任务。
+
+**最低通关**：能分清 `packaged_task`、`future` 和工作线程各自负责什么，并判断有界任务队列何时能接纳第 3 个任务。
+
 > [!note]- 🔎 进阶拓展：多阶段总超时预算与 C++20 `std::latch` / `std::barrier`
 > - **多阶段超时为什么优先用 `wait_until(deadline)`？**
 >   假设一次请求内部要依次等待 A、B 两个异步结果，且要求**总耗时不超过 50ms**。如果分别写 `f1.wait_for(50ms)` 和 `f2.wait_for(50ms)`，最坏会等 100ms（加上中间线程调度甚至更久）。正确做法是在开头算好一个绝对截止点 `auto deadline = std::chrono::steady_clock::now() + 50ms;`，后续所有步骤统一调用 `f1.wait_until(deadline)` 和 `f2.wait_until(deadline)`。
 > - **C++20 更轻量的发令枪**：如果你只需要“主线程一声令下，N 个线程同时起跑”而不需要传递数据或异常，C++20 的 `<latch>`（一次性门栓 `std::latch`）和 `<barrier>`（可复用栅栏 `std::barrier`）直接基于原子计数 + `futex` 实现，省去了 `promise<void>` 的堆内存分配开销。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::future<T>`（`get()` / `wait_for()` / `wait_until()` / `share()`） | `<future>`（C++11） | 独占一次性结果通道；`get()` 移动取值或重抛异常（**仅限 1 次**，二次抛 `future_error(no_state)`）；`wait_for` 返 `future_status`（`ready`/`timeout`/`deferred`） | 仅 `std::async(launch::async, ...)` 产出的**最后一个** `future` 析构时会隐式阻塞 `join()`；`promise`/`packaged_task` 产出的不会 |
+| `std::shared_future<T>` | `<future>`（C++11） | 由 `fut.share()` 转出，支持多线程并发 `get()`（返回 `const T&`） | **大坑**：单个 `shared_future` 对象非线程安全！多线程必**按值拷贝副本** `[sf = shared_cfg]` |
+| `std::packaged_task<R(Args...)>` | `<future>`（C++11） | 包装可调用对象并绑定共享状态（**自身不建线程**）；仅可移动不可拷贝，调 `operator()` 执行并写入值/异常 | **务必在 `std::move(task)` 之前调 `get_future()`**；线程池核心积木 |
+| `std::promise<T>`（`set_value` / `set_exception` / `get_future`） | `<future>`（C++11） | 手动写入一次性值或 `exception_ptr`；重复设值抛 `promise_already_satisfied` | 未设值就析构会自动填入 `future_error(broken_promise)` 并唤醒消费者，防死锁 |
+| `std::async(std::launch::async, fn)`（正文与踩坑提及） | `<future>`（C++11） | 便捷派生后台线程返回 `future`；**漏传 `launch::async`** 默认可能选 `deferred` 惰性同步执行（`wait_for` 死循环） | **勿丢弃返回值**（临时 `future` 在分号处当场析构阻塞退化为串行）；高并发服务端优先用线程池 |
+| `std::chrono::steady_clock`（vs `system_clock`） | `<chrono>`（C++11） | 物理单调递增时钟（`CLOCK_MONOTONIC`），并发超时唯一指定时钟 | `system_clock` 受 NTP 校时回拨影响，**严禁用于 `wait_until`**；多阶段总预算用同一 `deadline` + `wait_until` |
+| `std::current_exception()` / `std::runtime_error` | `<exception>` / `<stdexcept>`（C++11/98） | 在 `catch (...)` 中打包当前活跃异常为 `std::exception_ptr` 交给 `promise::set_exception` | Lambda 移入 `promise` 并修改其状态时须加 `mutable` 修饰 |
+| `std::deque<T>` / `std::jthread` vs `std::thread` | `<deque>` / `<thread>`（C++11 vs **C++20**） | 实验 1–3 用 C++20 `std::jthread`；实验 4 用 **C++17 `std::thread`** + 有界 `deque`（容量 2） | 类内工作线程 `thread_` 须声明在 `mutex_`/`tasks_`/`closed_` **之后**，确保构造启动时前序成员已就绪 |
+| `std::latch` / `std::barrier`（进阶拓展提及） | `<latch>` / `<barrier>`（**C++20**，C++17 无） | 轻量级一次性门栓 / 可复用栅栏同步原语 | 仅需发令枪无需传递值/异常时，比 `promise<void>` 更省堆分配 |
+| `std::cout` / `std::atomic` / `std::string` / `std::vector` / `std::condition_variable` / `std::mutex` / `std::move` | `<iostream>` / `<atomic>` / `<string>` / `<vector>` / `<condition_variable>` / `<mutex>` / `<utility>` | 实验 3/4 中的输出、就绪计数、字符串载荷、线程列表、有界 `Worker` 队列锁与条件变量、所有权移动 | `Worker` 类禁用拷贝（`= delete`），确保线程生命周期唯一归属 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-05 && cd ~/cs-lab/con-05` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread src.cpp -o out && ./out` | 实验 1–3 使用 `-std=c++20`（启用 `jthread`）；`-O2` 二级优化；`-pthread` 链接线程库 |
+| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 4 的 Windows C++17 对照编译参数 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -314,6 +366,114 @@ g++ -std=c++20 -O2 -pthread exp3_shared_future.cpp -o exp3 && ./exp3
 
 ---
 
+### 3.5 实验 4（C++17 对照短例）：有界单工作线程 `Worker` 与异常传播、排空关闭
+
+上面 3 个实验使用 **C++20 的 `std::jthread`**。本例改用 **C++17 的 `std::thread`**，组装一个职责清晰的最小 `Worker`：分离“任务接纳通道（队列上限 2，仅统计排队中任务，不含正在执行的一项）”与“结果回报通道（`packaged_task` + `future`）”。注意三个工程关键点：
+1. **成员声明顺序**：`mutex_`、`ready_`、`tasks_`、`closed_` 必须声明在 `thread_` 之前，确保工作线程通过 `[this]` 启动时所有状态已构造完成。
+2. **锁内移出、锁外执行**：`run()` 在锁内将队首移动至局部 `task` 并 `pop_front()`，离开锁作用域后才调用 `task()`，防止用户任务长期占锁或重入死锁。
+3. **拥有者串行关闭 + 析构兜底**：`shutdown()` 在锁外 `join()`（禁止在任务里自调 `shutdown()` 引发自我 `join`），`~Worker()` 调用 `shutdown()` 保证 `main` 提前抛异常时也能排空有限任务并安全收尾。
+
+```cpp
+// C++17：一个工作线程；有界任务队列；排空关闭；future 传值或异常。
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+class Worker {
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<std::packaged_task<int()>> tasks_;
+    bool closed_ = false;
+    // 声明顺序决定初始化顺序，线程所用状态必须在 thread 前构造。
+    std::thread thread_;
+    void run() {
+        for (;;) {
+            std::packaged_task<int()> task; // 默认态不能执行，随后移入有效任务。
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                ready_.wait(lock, [&] { return closed_ || !tasks_.empty(); });
+                if (tasks_.empty()) return; // 关闭且排空才能退出。
+                task = std::move(tasks_.front()); // 转移结果提供者的所有权。
+                tasks_.pop_front();
+            }
+            task(); // 必须在锁外执行；任务抛出的异常会存进 shared state。
+        }
+    }
+public:
+    Worker() : thread_([this] { run(); }) {}
+    Worker(const Worker&) = delete;
+    Worker& operator=(const Worker&) = delete;
+    std::future<int> submit(std::packaged_task<int()> task) {
+        auto result = task.get_future(); // 每个 task 只获取一次 future。
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_) throw std::runtime_error("closed");
+            if (tasks_.size() == 2) throw std::runtime_error("full");
+            tasks_.push_back(std::move(task)); // 成功插入才算接纳任务。
+        }
+        ready_.notify_one();
+        return result; // future 可移动、不可复制，返回后由调用者消费。
+    }
+    void shutdown() {
+        // 只允许拥有者线程调用 shutdown，且不能与另一次 shutdown 并发。
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+        }
+        ready_.notify_all();
+        if (thread_.joinable()) thread_.join(); // join 时不持队列锁。
+    }
+    ~Worker() { shutdown(); } // main 提前抛异常也会停止接纳并等待有限任务。
+};
+
+int main() {
+    try {
+        Worker worker;
+        auto good = worker.submit(std::packaged_task<int()>([] { return 42; }));
+        auto bad = worker.submit(std::packaged_task<int()>([]() -> int {
+            throw std::runtime_error("job failed");
+        }));
+        worker.shutdown(); // 排空两个已接纳任务，之后结果都已就绪。
+        int value = good.get(); // get 取走结果后使普通 future 失效。
+        bool caught = false;
+        try { (void)bad.get(); }
+        catch (const std::runtime_error&) { caught = true; }
+        bool rejected = false;
+        try {
+            (void)worker.submit(std::packaged_task<int()>([] { return 7; }));
+        } catch (const std::runtime_error&) { rejected = true; }
+        if (value != 42 || !caught || !rejected)
+            throw std::logic_error("result/close failed");
+        std::cout << "value=" << value << " exception=1 rejected=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+**预期输出**（退出码 `0`）：`value=42 exception=1 rejected=1`
+
+| 阶段 / 语句 | `tasks_` 长度 | `closed_` | `shared state` 与线程状态 | 核心解释 |
+| :--- | :--- | :--- | :--- | :--- |
+| `Worker worker;` | `0` | `false` | `thread_` 启动进 `run()` | 前序成员已构造完，队列空故在 `ready_` 等待 |
+| `submit(good)` / `submit(bad)` | `1` → `2` | `false` | 返回 `good`、`bad` 两个 `future` | 容量 `2` 不含正在执行的那一项 |
+| `worker.shutdown()` | 排空至 `0` | `true` | 锁外 `thread_.join()` | `bad` 抛 `runtime_error` 被 `packaged_task` 捕获，工作线程不崩溃 |
+| `good.get()` | `0` | `true` | 消费 `42` 后失效 | 普通 `std::future::get()` 仅能调用一次 |
+| `bad.get()` | `0` | `true` | 在 `main` 栈重抛 `runtime_error` | 跨线程传异常，非外层 `catch` 隔空捕获 |
+| 再次 `submit(...)` | `0` | `true` | 抛 `runtime_error("closed")` | `~Worker()` 再次 `shutdown()` 因 `joinable()` 为假而幂等 |
+
+> [!note] 验证与版本边界说明
+> - **本机 Windows 已验证（C++17）**：`g++ (GCC) 13.1.0` 使用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译运行通过（退出码 `0`）。
+> - **验证范围**：覆盖单工作线程、双任务（成功值与异常）、排空 `shutdown`、关闭后拒绝及析构收尾；未测试强制杀线程、无限任务、并发 `shutdown` 或同步设施故障。
+
+---
+
 ## 四、高频踩坑逐个排雷
 
 ### 4.1 踩坑 1：丢弃 `std::async` 返回值导致“假异步真串行” + 重复调用 `future::get()`
@@ -390,6 +550,97 @@ void worker_good(std::shared_future<int> sf) { // ✅ 按值拷贝，每个线�
 - [ ] 能清晰区分 `promise`、`packaged_task`、`async` 三者职责，并讲出 `std::async` 析构隐式阻塞与默认策略惰性求值的两大陷阱
 - [ ] 牢记 `shared_future` 多线程并发访问必须**按值拷贝副本**，以及超时控制必须使用 **`std::chrono::steady_clock`**
 - [ ] 已在 `~/cs-lab/con-05` 独立编译并跑通 `exp1`（超时探测）、`exp2`（跨线程异常与 `broken_promise`）、`exp3`（发令枪广播）三个实验
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 C++17 工作草案 N4659（33.6.5、33.6.7、33.6.9、33.6.10 共享状态、一次消费、`broken_promise`、`packaged_task` 与 `std::async` 边界）。先独立作答，再展开核对。
+
+### CON-05-Q01 · 新学
+
+> [!question] 检查 1/6
+> `std::packaged_task<int()>`、`std::future<int>` 和工作线程分别负责什么？
+
+> [!tip]- 回答后核对
+> `packaged_task` 拥有可调用任务及结果提供者，执行时把 `int` 或任务异常放进共享状态；`future` 是消费结果的通道，`get()` 等待并取值或重抛；工作线程决定何时真正调用任务。`packaged_task` 和 `future` 自身都不等于启动线程，也不自动构成任务取消。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-Q02 · 巩固
+
+> [!question] 检查 2/6
+> 实验 4 的任务在哪个时刻算被接纳？队列容量 `2` 是否包含正在执行的任务？
+
+> [!tip]- 回答后核对
+> 在持锁检查未关闭且未满后，成功 `push_back` 才算接纳，返回 `future` 表示可跟踪已接纳工作。分配失败或拒绝时 `submit` 抛异常，不算成功提交。本实现容量只限制仍在 `deque` 中等待的任务，已移出并正在执行的一项不占这两个位置。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-Q03 · 新学
+
+> [!question] 检查 3/6
+> 第二个任务抛 `std::runtime_error`，为什么工作线程不退出，而 `bad.get()` 在 `main` 中抛出？
+
+> [!tip]- 回答后核对
+> 有效 `packaged_task` 调用用户函数时捕获其异常并存入共享状态，任务返回到工作循环，`future::get()` 再在调用者线程重新抛出。这只描述被包装用户函数的异常，不意味着同步设施故障、非法 task 状态或进程终止都被可靠转换。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-Q04 · 巩固
+
+> [!question] 检查 4/6
+> `shutdown()` 为什么先置 `closed_`、通知，再在锁外 `join()`？
+
+> [!tip]- 回答后核对
+> `closed_` 使等待者知道不再接纳，通知使空闲工作线程检查退出或排空条件；锁外 `join()` 允许工作线程重新获得队列锁并取完剩余任务。持锁 `join()` 会与仍需此锁的线程相互等待。本例 `shutdown()` 仅由拥有者线程串行调用，禁止在任务中自我 `join()`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-Q05 · 新学
+
+> [!question] 检查 5/6
+> `future::wait_for` 超时、`get()` 已消费、`broken_promise` 三件事有何区别？
+
+> [!tip]- 回答后核对
+> `wait_for` 超时只说明本次等候没等到结果，不取消任务；普通 `future::get()` 消费结果后 `future` 不再有可消费的有效共享状态，不能重复 `get()`；提供者在就绪前遗弃共享状态会使其存入 `broken_promise` 并就绪，这是承诺被遗弃的错误信号，不证明远端业务已回滚。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-Q06 · 复习
+
+> [!question] 检查 6/6
+> 为什么 `run()` 要先把 `task` 移出队列，再解锁执行？`Worker` 析构还能保证什么？
+
+> [!tip]- 回答后核对
+> 移动把当前任务独占到局部对象，解锁执行避免用户代码长期占用队列锁或重入死锁。析构停止接纳、通知并 `join()`，使 `this` 与队列活到工作线程结束；它只保证等待有限任务排空，不能强制中止无限任务，也不承诺硬实时析构期限。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-05-EX · 动手改写练习
+
+基于上文**实验 4（C++17 有界单工作线程 `Worker`）**的代码进行改写：
+
+> [!question] 一个练习
+> 新增返回 `7` 的第三个任务，先取第一个结果确保有限队列可接纳，再排空关闭；验收结果 `42`、`7`、一次任务异常，关闭后提交失败。
+
+> [!hint]- 卡住时先看提示
+> 思路：队列有限容量时，先取走第一个任务结果腾出位置再提交第三个返回 `7` 的任务，避免满队列拒绝。最后 `shutdown()` 并核对所有结果。
+
+> [!tip]- 参考方法与验收
+> 提交 `good` 和 `bad` 后先 `int value = good.get();`，这保证第一项已执行且至少释放一个等待位置；再 `submit` 返回 `7` 的 `std::packaged_task<int()>`，随后 `shutdown()`，分别 `get()` `bad`（`catch std::runtime_error`）和 `third`（核对 `7`），`good` 不重复 `get()`。保留关闭后 `submit` 的拒绝检查、析构 `shutdown()` 的幂等路径。不要为避免满队列改成无限容量或 `sleep`，也不要在工作任务中调用 `shutdown()`。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| CON-05-Q01 |  |  |  |
+| CON-05-Q02 |  |  |  |
+| CON-05-Q03 |  |  |  |
+| CON-05-Q04 |  |  |  |
+| CON-05-Q05 |  |  |  |
+| CON-05-Q06 |  |  |  |
+| CON-05-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

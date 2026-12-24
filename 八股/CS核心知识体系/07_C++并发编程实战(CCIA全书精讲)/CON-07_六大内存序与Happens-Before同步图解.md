@@ -135,6 +135,35 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::memory_order_relaxed` | `<atomic>`（C++11） | 仅保证单变量原子性与自身修改顺序，无跨变量屏障 | 适用于独立计数器、`shared_ptr` 增计数；**绝不可**用于单边/双边数据发布标志 |
+| `std::memory_order_consume` | `<atomic>`（C++11，**不推荐/实际废弃**） | 仅约束数据依赖链；GCC/Clang/MSVC 均在底层静默升级为 `acquire` | 工程中**严禁使用**，统一改用 `memory_order_acquire` |
+| `std::memory_order_acquire` / `release` / `acq_rel` | `<atomic>`（C++11） | `release`（写端）上托禁止前序读写下移；`acquire`（读端）下压禁止后序读写上移；`acq_rel` 仅用于 RMW | **双边契约**：只在一端写 `release` 而读端写 `relaxed` 在 ARM64 上必定失效；CAS 的 `failure_order` 绝不能传 `release`/`acq_rel` |
+| `std::memory_order_seq_cst` | `<atomic>`（C++11，默认内存序） | 全局所有核观测到唯一一致的单一操作全序（x86 `store` 常用 `xchg` 冲刷 Store Buffer） | 拿不准或多变量对称同步时的安全默认选项 |
+| `std::atomic<T>::fetch_sub(1, order)` | `<atomic>`（C++11） | 原子递减并返回**修改前的旧值**；作为 RMW 操作可延续 **Release-Sequence** 同步链 | 若中途插入普通非 RMW `store()`，释放序列会立刻断裂 |
+| `std::atomic_thread_fence(order)`（追问提及） | `<atomic>`（C++11） | 独立内存栅栏（如 `shared_ptr` 析构先 `fetch_sub(release)`，仅归零时补一道 `fence(acquire)`） | 需搭配原子操作使用，不能单独保护非原子变量的读写竞争 |
+| `std::jthread` vs `std::thread` / `std::this_thread::yield()` | `<thread>`（**C++20** vs C++11） | 实验 1/2 用 C++20 `std::jthread` 自动汇合；文末 `P027` 短例用 `std::thread` + `join()` | `yield()` 仅让出 CPU 时间片，不建立内存同步 |
+| `assert(cond)` | `<cassert>`（C++98，跨平台） | 运行期断言，条件为假时终止程序；**定义 `NDEBUG`（常见 `-O2`/`Release`）会被完全移除** | 不要把有副作用的业务调用放进 `assert(...)` 内 |
+| `std::cout` / `std::string` / `std::vector` | `<iostream>` / `<string>` / `<vector>`（C++98） | 打印校验结果 / 构造非原子 `Payload` 消息 / 存放释放序列共享缓冲与 `jthread` 列表 | 释放序列消费前 `shared_buf` 必须完成全部写入 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-07 && cd ~/cs-lab/con-07` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread exp1_acq_rel_publish.cpp -o exp1 && ./exp1` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化；`-pthread` 链接线程库 |
+| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp1_acq_rel_publish.cpp -o exp1_tsan && ./exp1_tsan` | `-fsanitize=thread` 开启 **TSan** 追踪向量时钟与 Happens-Before 边；临时把 `release` 改成 `relaxed` 可立即捕获 `data race`（Linux/macOS 支持） |
+| `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` | 文末 `P027` 的 Windows MinGW 编译命令：`-pedantic-errors` 将违反 ISO C++ 标准的扩展直接视为报错 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将动手实践拆为 **2 个独立核心实验** + **1 个用 ThreadSanitizer（TSan）亲手抓捕内存序错误的攻防实验**。

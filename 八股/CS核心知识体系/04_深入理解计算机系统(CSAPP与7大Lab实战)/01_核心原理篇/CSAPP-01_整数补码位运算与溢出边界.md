@@ -124,6 +124,38 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `int32_t` / `uint32_t` / `uint16_t` | `<cstdint>`（C++11，跨平台） | 精确位宽整数类型，固定 32 位/16 位补码或无符号表示，不受 LP64/LLP64 平台差异影响 | 还有 `int64_t` / `uint64_t` / `size_t` / `uintptr_t`；无符号减法易下溢（`0u - 1u == UINT32_MAX`） |
+| `std::bitset<N>` | `<bitset>`（C++98，跨平台） | 固定 `N` 位二进制位串，传整数构造并支持 `operator<<` 直接按 `0`/`1` 打印比特布局 | 支持 `test(i)`/`set(i)`/`reset(i)`/`count()`；构造时传入负数会按无符号补码位模式截取低 `N` 位 |
+| `std::numeric_limits<T>::max()` / `min()` | `<limits>`（C++98，跨平台） | 编译期返回类型 `T` 的最大/最小有限值（整型 `min()` 为最小负数，浮点 `min()` 为最小正规格化数） | 浮点要取最小负值用 `lowest()`；整型无失败返回值，`constexpr` 可直接用于常量表达式 |
+| `std::cmp_less(a, b)` / `std::cmp_greater(a, b)` | `<utility>`（**C++20**，跨平台） | 数学意义上的跨符号整数安全比较，返回 `bool`，彻底规避 `-1 < 10u` 变成 `false` 的隐式转换陷阱 | 同族有 `cmp_equal`/`cmp_not_equal`/`cmp_less_equal`/`cmp_greater_equal`/`in_range<R>(x)`；不支持 `char`/`bool` |
+| `std::midpoint(a, b)` | `<numeric>`（**C++20**，跨平台） | 无溢出计算两数中点（文中防 UB 提及），不会因 `a + b` 超过 `INT_MAX` 触发有符号溢出 | C++17 需手写 `low + (high - low) / 2` |
+| `std::cout` / `std::boolalpha` | `<iostream>`（C++98，跨平台） | 标准输出流；`std::boolalpha` 是粘性操纵符，使后续 `bool` 输出为 `true`/`false` 而非 `1`/`0` | 用 `std::noboolalpha` 恢复默认数字输出；性能敏感循环避免 `std::endl`，用 `'\n'` |
+| `std::memcpy(dst, src, n)` | `<cstring>`（C++98，跨平台） | 按字节复制 `n` 字节（文中踩坑示例提及），返回 `dst`；`dst`/`src` 重叠属 UB | `n` 类型为 `size_t`，传负数会绕过上限校验并变超大无符号写爆内存；重叠区间改用 `memmove` |
+| `__builtin_add_overflow(a, b, &out)` | GCC/Clang 内建（无需头文件，非 MSVC） | 执行加法并把模 $2^w$ 回绕结果写入 `*out`；**溢出返回 `true`，安全返回 `false`**，无 UB | 同族有 `__builtin_sub_overflow`/`__builtin_mul_overflow`；MSVC 无此内建，需改用手工边界检查或 `_addcarry_u64` |
+| `__attribute__((noinline))` | GCC/Clang 扩展属性（无需头文件） | 禁止编译器内联该函数，保留独立符号与指令块供 `objdump` 反汇编观察 | MSVC 对应 `__declspec(noinline)`；仅用于实验/冷路径，热点函数勿滥用 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-01` | 创建目录；`-p` 递归创建缺失父目录，目录已存在时不报错 |
+| `cd ~/cs-lab/csapp-01` | 切换当前 Shell 工作目录到目标实验目录 |
+| `g++ -std=c++20 -O0/-O2 -Wall -Wextra src.cpp -o out` | `g++`：GNU C++ 编译器；`-std=c++20`：启用 C++20（`std::cmp_less` 必需）；`-O0`：关闭优化保留字面语义；`-O2`：开启二级优化（会折叠有符号溢出 UB 分支）；`-Wall -Wextra`：开启常用与额外告警；`-o out`：指定输出可执行文件名 |
+| `-fwrapv`（正文拓展提及） | 强制 GCC/Clang 将有符号整数溢出按补码模 $2^w$ 回绕处理，禁用 UB 删除分支假设 |
+| `./exp1` / `./exp2_O0` / `./exp2_O2` / `./exp3` | 运行当前目录下的可执行文件（Linux/POSIX 需带 `./` 显式指定路径） |
+| `objdump -d -C exp2_O2` | GNU 目标文件分析工具；`-d`：反汇编 `.text` 可执行代码段；`-C`：C++ 修饰符号名还原（demangle）为可读签名 |
+| `\| grep -A 8 "bad_overflow_check"` | `\|`：管道将前命令标准输出传给后命令；`grep -A 8`：匹配目标行并额外显示其后 8 行（After） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课实践拆成 **3 个最小独立实验**，每步 1 条命令 + 参数解释 + 输出解读。

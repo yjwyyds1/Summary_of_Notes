@@ -132,6 +132,36 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::chrono::steady_clock::now()` / `duration<double, std::milli>` | `<chrono>`（C++11，跨平台） | 单调时钟计时并转换为毫秒；专用于多路累加/分支预测微基准 | 记得提前预热（warmup）并把结果写入 `volatile` 或打印防止整段循环被优化消除 |
+| `std::vector<T>`（`data()` / `size()`） | `<vector>`（C++98，跨平台） | 连续动态数组，`vector<float>(N, 1.0f)` 连续分配便于硬件流式预取与 AVX2 向量化 | 实验 3 将数组控制在 `16384 * 4B = 64KB` 以落入 L2 Cache，隔离内存带宽瓶颈 |
+| `std::mt19937` | `<random>`（C++11，跨平台） | 伪随机数引擎，固定种子 `42` 生成可复现的均匀随机数据触发 50% 分支预测失败 | 产生特定分布建议配合 `std::uniform_int_distribution` |
+| `std::sort(begin, end)` | `<algorithm>`（C++98，跨平台） | 原地排序数组，让 `if (x >= 128)` 由随机分支变为近 100% 可预测分支 | 仅用于对比分支预测命中率，实际无分支改写常更稳定 |
+| `uint64_t` | `<cstdint>`（C++11，跨平台） | 64 位无符号整数，防止大数组累加溢出 | 算术右移 `>> 31` 获取掩码时务必针对**有符号** `int` 执行 |
+| `__restrict` | GCC/Clang C++ 扩展关键字（非标准 C++） | 向编译器承诺该指针与其他指针指向的内存**绝不重叠**，解除别名检查障碍并释放 AVX2/FMA 自动向量化 | C99 标准为 `restrict`，MSVC 对应 `__restrict`；若调用方违反承诺传入重叠数组则属 UB |
+| `[[likely]]` / `[[unlikely]]` | **C++20** 属性（无需头文件） | 向编译器提示极度偏斜分支（如 99.9% 走同侧）以优化指令缓存布局 | 切勿对 50/50 随机数据强加 `[[likely]]`，无法提升硬件 BPU 预测准确率 |
+| `_mm256_stream_si256`（拓展/下课联动） | `<immintrin.h>`（x86 AVX2） | 本章未直接调用；若后续手写 SIMD 内在函数（Intrinsics）需 `#include <immintrin.h>` 并加 `-mavx2` / `-march=native` | 初学优先靠 `__restrict` + `-O3 -march=native` 触发自动向量化 |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流，打印各路累加与分支/向量化基准耗时 | 配合 `'\n'` 避免额外冲刷缓冲 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-05 && cd ~/cs-lab/csapp-05` | 递归创建目录，成功后立即切换进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out` | 实验 1/2 采用 `-O2`：保留严格 IEEE 754 浮点顺序以真实展现单路 RAW 依赖链瓶颈 |
+| `g++ -std=c++20 -O3 -march=native -fopt-info-vec-optimized exp3_simd_restrict.cpp -o exp3` | `-O3`：开启激进循环展开与自动向量化；`-march=native`：启用本机全部原生 SIMD 指令集（如 AVX2/FMA，而非保守的通用 SSE2）；`-fopt-info-vec-optimized`：GCC 输出成功向量化的行号与向量字节宽度（如 `32 byte vectors`） |
+| `-ffast-math`（踩坑提及） | 禁止全局滥用：会链接 `crtfastmath.o` 并改变 MXCSR，导致 `std::isnan` 恒返回 `false` |
+| `./exp1` / `./exp2` / `./exp3` | 运行实验二进制（可对比加速比与编译报告） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 ### 步骤 0：建立本地实验目录

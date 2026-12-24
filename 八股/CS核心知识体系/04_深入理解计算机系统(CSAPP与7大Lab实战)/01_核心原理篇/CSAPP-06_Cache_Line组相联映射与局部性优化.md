@@ -130,9 +130,67 @@ flowchart TD
 
 当 Core 0 要修改 `counter_A` 时，硬件必须在片上互连总线广播 **RFO（Read-For-Ownership）** 请求，把 Core 1 缓存里包含 `counter_A` 的**整条 64B 缓存行**置为 `Invalid`；紧接着 Core 1 修改毫无关系的 `counter_B` 时，发现整行已失效，被迫停等总线把最新 64B 拉回来并反过来作废 Core 0。两个核心全程在互相踢对方缓存，用 `alignas(64)` 各自独占 64B 行即可彻底消灭这场乒乓风暴。
 
+### 2.5 先测再优化：微基准计时、吞吐与尾延迟直觉（C++17 过渡）
+
+在动手调优 Cache 参数之前，先用最小例子把“**按行 vs 按列访问**”和“**怎么正确测量耗时**”拆开看。把两行两列的表摊成一维数组 `a = {1, 2, 3, 4}`（下标 `r * 2 + c`，校验和为 `10`）：
+
+- **按行走**：下标依次为 `0、1、2、3`，累加过程 `1 → 3 → 6 → 10`。
+- **按列走**：下标依次为 `0、2、1、3`，累加过程 `1 → 4 → 6 → 10`。
+
+小表整张都能塞进缓存，**只能用来核对顺序，不能用来猜速度**。真正测量时必须守住三条规则：
+
+1. **先校验后比速度**：两种遍历必须先输出完全相同的 `checksum`，否则只是在比较两个不同或错误的工作。
+2. **用 `std::chrono::steady_clock` 隔离无关开销**：分配、初始化、暖身、`require` 校验、排序和打印全部放在计时区间外；`high_resolution_clock` 不保证单调不倒退。
+3. **吞吐与延迟不可互换**：本节示例的 `elements_per_second` 是全部采样批次的总元素数除以总用时所得的每秒元素数，`batch_p50_ns` / `batch_p99_ns` 是 20 轮批次耗时的**最近秩分位数**，不能直接外推为线上服务 QPS 或请求 SLA。
+
+**四次假想计时手推 `report`**：假设同一种遍历 4 批耗时分别为 `5、2、10、3` ms（每批 4 格，共 16 格，总耗时 20 ms = 0.020 s）：
+
+- 吞吐量 = `16 / 0.020 = 800` 格/秒（源码以纳秒计，因此乘 `1e9` 换算）。
+- 排序后为 `2、3、5、10` ms，按最近秩排名 `ceil(p * N)`（排名从 1 开始，数组下标为 `rank - 1`）：`p50` 取 `ceil(0.50 * 4) = 2` → 第 2 项 `3` ms（`sorted[1]`）。
+
+**预测**：上述 4 批耗时 `{2, 3, 5, 10}` ms 中，`p99` 是 `5`、`9.9` 还是 `10` ms？
+
+> [!question]- 展开核对排名
+> 选 **`10` ms**。`5` 只覆盖 3/4；`9.9` 是拿最大值乘比例，定义错误。最近秩应用样本数乘比例：`ceil(4 × 0.99) = 4`，向上取整后取第 4 项（`sorted[3]`）。若换作 20 批，`p50` 为第 10 项，`p99` 为第 20 项（即该小样本的最大值）。
+
+**最低通关**：能写出 `2×2` 数组按行/按列两条下标序列，并解释 20 批采样中最近秩为何取第 10 和第 20 项。缓存硬件细节与线上排队尾延迟可随后再展开。
+
 > [!note]- 🔎 进阶拓展：VIPT（虚索引、物标记）如何与 TLB 并行查找
 > - **串行查表的慢点**：如果 L1 必须等 MMU/TLB 把虚拟地址翻译成物理地址后才开始查 Cache，每次 L1 访存都要平白多等一个 TLB 周期。
 > - **VIPT（Virtually Indexed, Physically Tagged）黑科技**：4 KB 内存页的页内偏移（低 12 位）在虚拟地址与物理地址之间完全相同、无需翻译！只要 L1 缓存满足 `Set Index 位数 + Offset 位数 <= 12`（如 32 KB 8 路恰好 `6 + 6 = 12` 位），L1 就能直接拿**虚拟地址低 12 位**查 `Set Index`，**与 TLB 查物理页框号完全并行**，双方结果出来后直接比对物理 `Tag`，零等待且彻底杜绝虚地址别名问题。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::stoull(str)` | `<string>`（C++11，跨平台；实验 1 经 `<iostream>`/`<cstdlib>` 间接或显式引入） | 将命令行字符串解析为 `unsigned long long`；非法字符抛 `std::invalid_argument`，越界抛 `std::out_of_range` | 严格工程代码应使用 `std::from_chars`（`<charconv>`，C++17，无异常零分配） |
+| `std::atomic<uint64_t>::fetch_add(1, order)` | `<atomic>`（C++11，跨平台） | 原子自增并返回**自增前**的旧值；传 `std::memory_order_relaxed` 仅保证原子性不加额外内存栅栏 | 本章特意用 `relaxed` 排除屏障干扰，纯测 MESI 缓存行 RFO 争抢 |
+| `std::thread`（`join()`） | `<thread>`（C++11，跨平台） | 创建 OS 线程并在 `join()` 处阻塞等待其结束；未 `join()`/`detach()` 析构会直接 `std::terminate()` | C++20 可改用 `std::jthread` 自动汇合；Linux GCC 编译必加 `-pthread` |
+| `alignas(64)` / `std::hardware_destructive_interference_size` | 关键字（C++11）/ `<new>`（**C++17**） | 强制变量按 64 字节缓存行对齐以隔离伪共享；必须标在**每个**被不同核心高频写的成员上，而非仅标在 `struct` 外层 | GCC 对 `hardware_destructive_interference_size` 常给出 ABI 告警 `-Winterference-size` |
+| `std::chrono::steady_clock::now()` / `duration<double, std::milli/nano>` | `<chrono>`（C++11，跨平台） | 单调时钟计时并转为毫秒或纳秒；分配、暖身、校验与排序务必隔离在计时区间之外 | `high_resolution_clock` 不保证单调，基准测试统一用 `steady_clock` |
+| `std::ceil(x)` | `<cmath>`（C++98，跨平台） | 向上取整用于最近秩分位计算 `rank = ceil(p * N)`，返回 `double` | 排名从 1 开始，取数组下标需 `rank - 1` |
+| `std::accumulate(first, last, init)` | `<numeric>`（C++98，跨平台） | 对区间元素求和并返回与 `init` 同类型的值 | **坑**：第 3 个参数写 `0` 会按 `int` 累加溢出；浮点求和务必写 `0.0` |
+| `std::sort` | `<algorithm>`（C++98，跨平台） | 原地排序 `samples` 以计算 `p50`/`p99` 最近秩分位 | `report` 按值传 `std::vector<double>` 排序，避免修改调用方原始序列 |
+| `std::vector<T>`（`at()` / `push_back()` / `empty()` / `size()`） | `<vector>`（C++98，跨平台） | 连续动态数组；`at(idx)` 带越界检查（越界抛 `std::out_of_range`），`operator[]` 无检查 | 预先知道样本量可 `reserve()` 避免扩容重分配 |
+| `std::runtime_error` / `std::exception::what()` | `<stdexcept>`（C++98，跨平台） | 校验失败时抛异常，在 `main` 顶层 `catch (const std::exception& e)` 捕获并返回非 0 退出码 | 保证正确性校验（`checksum`）失败时立即中止，绝不带着错结果谈性能 |
+| `_mm256_stream_si256`（正文边界提及） | `<immintrin.h>`（x86 AVX2） | 非临时存储（Non-Temporal Store），绕过 Cache 直写主存，防止超大一次性初始化冲刷热缓存 | 需目标地址 32 字节对齐且编译启用 `-mavx2` |
+| `uint64_t` / `std::uint64_t` | `<cstdint>`（C++11，跨平台） | 固定 64 位无符号整数，用于实验 2/3 计数器与校验和防止溢出 | `std::size_t` 来自 `<cstddef>` 或标准容器头 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/csapp-06 && cd ~/cs-lab/csapp-06` | 递归创建目录并进入 |
+| `g++ -std=c++20 -O2 -pthread -Wall -Wextra src.cpp -o out` | `-pthread`：链接 POSIX 线程库并定义 `_REENTRANT`（`std::thread` 在 Linux GCC 必需）；其余同前 |
+| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 3 的 Windows 本机验证命令：`-std=c++17` 对照标准；`-O0` 关闭优化便于调试；`-g` 生成调试信息；`-Wpedantic` 严格检查标准 ISO C++ 兼容性 |
+| `./exp1 2048` / `./exp1 2049` | 通过命令行参数 `argv[1]` 切换矩阵边长，对比 2 的幂（冲突抖动）与质数/奇数边长差距 |
+| `perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048` | **Linux 专属**（WSL/Windows 原生通常不可用或需特定内核权限）；`perf stat` 汇总运行期间硬件 PMU 计数器，`-e` 指定逗号分隔的事件名（L1 数据缓存读总数与未命中数） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -319,6 +377,107 @@ perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048
 
 ---
 
+### 实验 3（C++17 对照短例）：带暖身、校验与分位数统计的 512×512 微基准
+
+与前面 C++20 单次计时实验互补，本例采用 **C++17 标准**，固定 `512 × 512` 无符号整数矩阵，演示“计时外暖身与核对 `checksum` + 交替采样顺序 + 最近秩 `p50`/`p99` 与吞吐分离计算”的完整流程：
+
+```cpp
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+
+void require(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
+}
+using Sum = std::uint64_t;
+
+Sum row_sum(const std::vector<unsigned>& a, std::size_t n) {
+    Sum sum = 0;
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c)
+            sum += a[r * n + c]; // 内层地址连续。
+    return sum;
+}
+Sum col_sum(const std::vector<unsigned>& a, std::size_t n) {
+    Sum sum = 0;
+    for (std::size_t c = 0; c < n; ++c)
+        for (std::size_t r = 0; r < n; ++r)
+            sum += a[r * n + c]; // 内层跨行跳跃；仍访问完全相同的元素。
+    return sum;
+}
+
+template<class F>
+double measure(F fn, Sum expected) {
+    const auto begin = std::chrono::steady_clock::now();
+    const Sum result = fn();
+    const auto end = std::chrono::steady_clock::now();
+    require(result == expected, "优化前后的结果不一致"); // 检查在计时后。
+    return std::chrono::duration<double, std::nano>(end - begin).count();
+}
+
+double nearest_rank(const std::vector<double>& sorted, double p) {
+    require(!sorted.empty() && p > 0 && p <= 1, "分位数输入无效");
+    const auto rank = static_cast<std::size_t>(std::ceil(p * sorted.size()));
+    return sorted.at(rank - 1); // 最近秩定义，排名从1开始。
+}
+void report(const char* name, std::vector<double> samples, std::size_t elements) {
+    const double total = std::accumulate(samples.begin(), samples.end(), 0.0);
+    require(total > 0, "计时分辨率不足，不能计算吞吐");
+    std::sort(samples.begin(), samples.end());
+    std::cout << name << " batch_p50_ns=" << nearest_rank(samples, 0.50)
+              << " batch_p99_ns=" << nearest_rank(samples, 0.99)
+              << " elements_per_second=" << (elements * 1.0 * samples.size() * 1e9 / total)
+              << '\n';
+}
+int main() {
+    try {
+        constexpr std::size_t n = 512; // 固定规模，n*n 不会溢出。
+        std::vector<unsigned> a(n * n);
+        for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<unsigned>(i % 97);
+        const Sum expected = row_sum(a, n); // 暖身、正确性基线，不计时。
+        require(col_sum(a, n) == expected, "暖身核对失败");
+        std::vector<double> rows, cols;
+        for (int i = 0; i < 20; ++i) {
+            // 交替顺序减轻固定先后次序偏差；不宣称完全消除系统噪声。
+            if (i % 2 == 0) {
+                rows.push_back(measure([&] { return row_sum(a, n); }, expected));
+                cols.push_back(measure([&] { return col_sum(a, n); }, expected));
+            } else {
+                cols.push_back(measure([&] { return col_sum(a, n); }, expected));
+                rows.push_back(measure([&] { return row_sum(a, n); }, expected));
+            }
+        }
+        std::cout << "checksum=" << expected << " samples_per_method=20\n";
+        report("row", rows, a.size());
+        report("column", cols, a.size());
+        return 0; // 不断言某一种遍历必定更快。
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+| 阶段 | 关键语句 | 计入计时吗？ | 作用与关键细节 |
+| :--- | :--- | :--- | :--- |
+| 数据准备 | `std::vector<unsigned> a(n * n)` | 否 | 分配并填充 `262144` 个元素，消除首次分配抖动 |
+| 暖身基线 | `expected = row_sum(a, n)` | 否 | 预先触碰页表与指令路径，同时确认 `col_sum == expected` |
+| 单轮采样 | `measure([&] { return ...; }, expected)` | 仅 `fn()` | `const std::vector<unsigned>&` 零拷贝借用；`require` 在 `end` 之后 |
+| 交替采样 | `if (i % 2 == 0) ... else ...` | 分别记录 | 缓解固定先后次序偏差，但不宣称完全消除系统噪声 |
+| 分位与吞吐 | `report("row", rows, a.size())` | 否 | 按值传 `samples` 排序；`require(total > 0)` 防止时钟分辨率不足除以零 |
+
+> [!note] 编译版本与实测边界说明
+> - **本机 Windows 已验证（C++17 / `-O0`）**：`win32/x64`、`g++ (GCC) 13.1.0` 使用 `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译并运行通过（退出码 `0`），固定输出 `checksum=12581737 samples_per_method=20`。注意 `-O0` 下未优化循环本身开销占比很高，按行（`batch_p50_ns=626400`）与按列（`batch_p50_ns=579200`）耗时几乎无差别；**对比局部性时应固定 `-O2` 等优化级别**。
+> - **参考 `-O2` 输出形态**（随硬件与负载波动）：例如 `row batch_p50_ns=55900` vs `column batch_p50_ns=255600`，但本例**不断言固定加速倍数**。
+> - **统计边界**：本程序是单线程串行微基准，不记录请求到达率与排队等待，**不能用于推导线上并发服务的 QPS 或 p99 SLA**；Linux 下 `perf stat` 命令需在真机自行执行。
+
+---
+
 ## 四、高频踩坑逐个排雷
 
 ### 4.1 踩坑 1：热路径用 `std::list` + AoS 结构体导致指针追逐与冷字段污染
@@ -400,6 +559,97 @@ perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048
 - [ ] 能不查表算出给定 `(C, E, B)` 参数的 `(t, s, b)` 切分位数，并讲清 `2048x2048` 冲突抖动的数学原因。
 - [ ] 已本地运行 `exp1_locality.cpp` 和 `exp2_false_sharing.cpp`，亲测行优先 vs 列优先的 10x+ 差距及 `alignas(64)` 消除伪共享的加速效果。
 - [ ] 能向面试官讲清 VIPT 原理、MESI 伪共享乒乓效应及 SoA 热冷分离的设计思路。
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 C++17 工作草案 N4659 `time.clock.steady`（23.17.7）与 Google Benchmark 用户指南（重复测量、噪声与防优化局限）。先独立思考作答，再展开核对。
+
+### CSAPP-06-Q01 · 新学
+
+> [!question] 检查 1/6
+> 吞吐和延迟为什么不能互相替代？
+
+> [!tip]- 回答后核对
+> 吞吐是观察窗口内完成量/时间，延迟是一项操作从约定起点到终点的时长。并发和批量可提高吞吐却增加排队或单项等待；本课微基准只测批次求和，不能推出网络请求 QPS。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-Q02 · 新学
+
+> [!question] 检查 2/6
+> 20 个样本采用最近秩，p50 和 p99 分别取哪项？
+
+> [!tip]- 回答后核对
+> 排序后取第 10 项和第 20 项，因为排名是 `ceil(p * N)`。p99 在这个小样本里等于最大值，不能据此稳定推断真实服务 99 分位或承诺 SLA。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-Q03 · 巩固
+
+> [!question] 检查 3/6
+> 计时包含了分配、输出和结果检查吗？
+
+> [!tip]- 回答后核对
+> 都不包含。矩阵在测量前初始化，`measure` 只包住 `fn` 求和，停止计时后才检查；报告和排序在全部采样后。此边界只适合比较遍历，不是完整请求成本。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-Q04 · 复习
+
+> [!question] 检查 4/6
+> 为何 `row_sum` 与 `col_sum` 两个函数都用 `const std::vector<unsigned>&`？
+
+> [!tip]- 回答后核对
+> 借用同一数据且不允许通过该引用修改，避免测到矩阵复制成本；`vector` 的寿命覆盖两函数调用。`const` 不表示其他线程一定不能修改，本例微基准没有并发访问。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-Q05 · 新学
+
+> [!question] 检查 5/6
+> 按行走访一定快于按列吗？
+
+> [!tip]- 回答后核对
+> 不能保证。连续访问有空间局部性优势，但缓存尺寸、预取、优化器和噪声都会影响实测（例如 `-O0` 下循环开销会掩盖访存差距）；应比较同输入多轮结果并保存配置，不能写固定倍数断言。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-Q06 · 新学
+
+> [!question] 检查 6/6
+> 把返回值打印出来就彻底防止编译优化了吗？
+
+> [!tip]- 回答后核对
+> 没有。它使结果可观察，减少全部工作被无意义删除的机会，但编译器仍可合并或变换计算。严肃微基准需检查测量方法和必要屏障，不能把 `volatile` 当通用性能测量工具。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CSAPP-06-EX · 动手改写练习
+
+基于上文**实验 3（C++17 512×512 微基准）**的代码进行改写：
+
+> [!question] 一个练习
+> 新增确定性统计检查：对 `{1, 2, 3, 4, 100}` 验证最近秩 `p50 = 3`、`p99 = 100`；再把 `n` 改为 `64` 与 `512` 各跑一组，保存真实结果，不断言加速比例。
+
+> [!hint]- 卡住时先看提示
+> 思路：先用小数组 `{1, 2, 3, 4, 100}` 验证最近秩 `p50 = 3`、`p99 = 100` 的确定性计算；再对 `n = 64` 和 `n = 512` 在同一编译配置下如实记录耗时数据，不做没有实测支撑的加速结论。
+
+> [!tip]- 参考方法与验收
+> 用已排序 `std::vector<double>{1, 2, 3, 4, 100}` 调用 `nearest_rank` 并 `require` 等于 `3` 和 `100`，保证统计定义正确。两种规模保持相同编译器、`-O2` 和 20 轮交替顺序；记录批次延迟、元素吞吐与 `checksum`，不比较不同编译配置，不把批次 p99 当请求 p99。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| CSAPP-06-Q01 |  |  |  |
+| CSAPP-06-Q02 |  |  |  |
+| CSAPP-06-Q03 |  |  |  |
+| CSAPP-06-Q04 |  |  |  |
+| CSAPP-06-Q05 |  |  |  |
+| CSAPP-06-Q06 |  |  |  |
+| CSAPP-06-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---

@@ -128,6 +128,31 @@ flowchart TD
 
 ---
 
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::jthread` | `<thread>`（**C++20**，C++17 无） | 可自动协作取消并汇合的线程；析构时若 `joinable()` 则**先调 `request_stop()` 再 `join()`**；首参为 `std::stop_token` 时自动注入 | 对比 C++11 `std::thread`：未 `join()`/`detach()` 析构直接 `std::terminate()`；类内 `jthread` 成员须声明在最后一行 |
+| `std::stop_token` / `std::stop_source` / `std::stop_callback` | `<stop_token>`（**C++20**，C++17 无） | `stop_source::request_stop()` 发起停止（首次返 `true`）；`stop_token::stop_requested()` acquire 只读轮询；`stop_callback` 为栈上侵入式链表节点（零堆分配） | 回调在调 `request_stop()` 的线程同步执行，**严禁持回调所需互斥锁时调 `request_stop()`**；可配合 `::shutdown(fd, SHUT_RDWR)` 打断阻塞 `read` |
+| `std::ref(x)` / `std::cref(x)` | `<functional>`（C++11，实验经标准头间接引入） | 包装左值引用为可拷贝的 `std::reference_wrapper`，绕过线程构造的 `decay-copy` 右值转发限制 | 传引用给 `thread`/`jthread` 必须显式写 `std::ref(x)`；传局部 `char buf[]` 应显式构造 `std::string(buf)` 防悬空 |
+| `std::condition_variable_any::wait(lk, st, pred)` | `<condition_variable>`（**C++20** 重载） | 在支持 `stop_token` 的条件变量上阻塞等待；返回 `true` 表示 `pred()` 成立，返回 `false` 表示被 `st` 取消唤醒 | 普通 `std::condition_variable`（C++11）**不支持** `stop_token` 参数 |
+| `std::unique_lock` / `std::lock_guard` / `std::mutex` | `<mutex>`（C++11，跨平台） | 互斥锁与 RAII 锁管理器；`condition_variable_any::wait` 需可解锁的 `unique_lock` | C++17 起可省略模板实参（CTAD：`std::lock_guard lk(mtx)`） |
+| `std::this_thread::sleep_for(30ms)` | `<thread>` + `<chrono>`（C++11/14 字面量） | 当前线程休眠指定相对时长；`30ms` 需 `using namespace std::chrono_literals;` | `sleep_for` 不可被 `stop_token` 瞬间打断；需可中断休眠改用 `cv.wait_for(lk, st, dur, pred)` |
+| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流（多线程并发输出可能交错，教学实验用于观察时序） | 生产日志需加锁或使用异步日志队列 |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-01 && cd ~/cs-lab/con-01` | 递归建目录并切换进入 |
+| `g++ -std=c++20 -O2 -Wall -Wextra -pthread exp1_basic_jthread.cpp -o exp1 && ./exp1` | `-std=c++20`：**`std::jthread` 与 `<stop_token>` 必需**；`-O2` 二级优化；`-Wall -Wextra` 开启全量警告；`-pthread` Linux 多线程编译与链接必加；`-o` 指定输出名；`&&` 编译成功后再运行 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
+---
+
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你彻底看清每一个知识点，我们**不把所有特性糊在一坨大代码里**，而是拆成 **2 个独立、短小、随手可跑的微实验**：

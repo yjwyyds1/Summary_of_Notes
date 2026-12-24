@@ -124,10 +124,64 @@ flowchart TD
   - **只要本来就要套在 `while` 循环里重试，一律用 `compare_exchange_weak`**！因为虚假失败时顺着外层 `while` 再跑一轮就行；如果误用 `strong`，编译器不得不在 `strong` 内部再套一层小循环来屏蔽虚假失败，变成“外层 `while` 套内层小循环”。
   - **只有不带循环的单次原子状态切换**（如：`if (state.compare_exchange_strong(IDLE, BUSY))` 抢到就干活、抢不到就走人），才使用 `compare_exchange_strong`。
 
+### 2.5 渐进过渡：为什么原子 `load + store` 仍会漏计数，以及如何安全发布一次数据
+
+进入 CAS 循环前，先分清两件更容易混淆的事：**单变量原子读改写（`relaxed` 计数）** vs **跨对象安全发布（`release`/`acquire`）**。
+
+**第一件事：两次加一怎么只剩一？** 假设初值为 `0`，即使甲乙每一步都用 `std::atomic<int>` 的 `load()` 与 `store()`，把更新拆成两步依然合法地丢一次增量：
+
+| 步骤 | 甲 | 乙 | 共享整数 |
+| :--- | :--- | :--- | :--- |
+| `1` | `load()` 读到 `0` | — | `0` |
+| `2` | — | `load()` 读到 `0` | `0` |
+| `3` | `store(1)` 写回自己算出的 `1` | — | `1` |
+| `4` | — | `store(1)` 写回自己算出的 `1` | `1` |
+
+换成 **`fetch_add(1, std::memory_order_relaxed)`**，读旧值和写新值合成一次不可分割的原子读改写（RMW），最终必定为 `2`；但 `relaxed` 只保这个整数本身，**不负责传递旁边普通对象的写入**。
+
+**第二件事：什么时候能读取旁边的普通字符串 `payload`？** 生产者先写 `payload`（或捕获异常写 `producer_error`），再用 `ready.store(true, std::memory_order_release)` 发布“生产阶段已结束”；主线程只有当 **`ready.load(std::memory_order_acquire)` 确实读到 `true`**（建立 `synchronizes-with` → 传递出 `happens-before`）后，才能在 `join()` 之前安全读取 `producer_error` 与 `payload`。若探测 1000 次仍为 `false`，绝不能碰它们，直接回退到 `producer.join()` 由线程完成同步后再读。
+
+**预测**：主线程已经做完自己的 1000 次 `fetch_add`，又碰巧用 `load(relaxed)` 读到计数 `2000`，却还没检查 `ready` 也没有 `join()`。此时能直接读 `payload` 吗？
+
+> [!question]- 检查计数能证明什么
+> **不能**。双方加法都计入了 `completed`，但 `relaxed` 计数没有为普通字符串 `payload` 建立跨线程 `happens-before` 同步。必须等 `acquire` 读到发布的 `true`，或等 `producer.join()` 返回。
+
+**最低通关**：能手推两次 `load + store` 为何漏计数，并指出读取 `payload` 的两条安全路径（`acquire` 命中 `true` / `join()` 返回后）。
+
 > [!note]- 🔎 进阶拓展：自旋锁 TTAS 优化与 C++20 `std::atomic_ref<T>`
 > - **自旋锁为什么要做 TTAS（Test-and-Test-And-Set）优化？**
 >   直接写 `while (flag.test_and_set(acquire))` 时，由于 `test_and_set` 是**写操作**，等待锁的多个 CPU 核心会在总线上疯狂广播缓存行失效（MESI RFO 风暴），拖垮持锁核的运行速度。C++20 起可在循环体内加 `flag.wait(true, std::memory_order_relaxed);`（底层走 `futex` 或轻量休眠），或先用只读 `load(relaxed)` 自旋等待，观测到释放后再发 `test_and_set`。
 > - **C++20 `std::atomic_ref<T>`**：如果第三方 C 库传给你一个普通非原子的 `int counter;`，你无法改它的类型声明，可以用 `std::atomic_ref<int> ref(counter); ref.fetch_add(1);` 对现有普通内存施加硬件原子操作。
+
+---
+
+## 本章用到的头文件、系统调用与命令参数速查
+
+### 头文件与 C++/POSIX 接口速查表
+
+| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
+| :--- | :--- | :--- | :--- |
+| `std::atomic<T>`（`load` / `store` / `fetch_add` / `fetch_or`） | `<atomic>`（C++11） | 原子包装类型（要求 `T` 平凡可拷贝）；`fetch_add` 原子读改写返回**旧值** | 切忌把 `volatile` 当原子变量；大结构体（如 24B）会悄悄退化为 `libatomic` 哈希互斥锁池 |
+| `is_always_lock_free` vs `is_lock_free()` | `<atomic>`（**C++17** / C++11） | `T::is_always_lock_free` 为**编译期** `constexpr` 常量（推荐配 `static_assert`）；`obj.is_lock_free()` 为**运行期**探测 | 全标准库仅 `std::atomic_flag` 强制保证无锁；16B 结构体在 x86 未开 `-mcx16` 时前者常为 `false` |
+| `compare_exchange_weak(exp, des, order)` vs `strong` | `<atomic>`（C++11） | 硬件 CAS：若 `*this == exp` 则写入 `des` 返 `true`；**否则不修改 `*this` 且自动将最新值回写 `exp` 返 `false`** | **循环重试用 `weak`**（避免 ARM LL/SC 双重循环），单次判断用 `strong`；循环体内**严禁**再写 `exp = load()`；自定义 `struct` 须零 Padding |
+| `std::atomic_flag`（`test_and_set` / `clear` / `wait` / `notify_one`） | `<atomic>`（C++11；`wait`/`notify_one` 与默认清零构造为 **C++20**） | 标准唯一保证 100% 无锁的极简标志；实验 2 配合 `memory_order_acquire`/`release` 手写 `SpinLock` | C++17 必须显式写 `ATOMIC_FLAG_INIT` 且**无** `wait`/`notify_one` 成员函数 |
+| `std::atomic_ref<T>`（拓展提及） | `<atomic>`（**C++20**，C++17 无） | 对现有普通非原子对象施加临时原子操作视图 | 适合无法修改第三方 C 结构体声明的场景 |
+| `std::memory_order_relaxed` / `acquire` / `release` | `<atomic>`（C++11） | `relaxed` 仅保单变量原子性；`release`（发布写）与观察到该值的 `acquire`（获取读）配对建立 `happens-before` | 绝不能凭 x86 下误用 `relaxed` 仍运行正常就以为 ARM 上也安全 |
+| `std::this_thread::yield()` / `std::jthread` vs `std::thread` | `<thread>`（C++11 vs **C++20**） | `yield()` 仅提示调度器让出时间片，**不建立内存同步**；实验 2/3 用 C++20 `jthread`，实验 4 用 **C++17 `std::thread`** | 探测循环未命中 `ready == true` 时仍由 `join()` 兜底建立同步 |
+| `std::boolalpha` / `int32_t` / `int64_t` / `alignas(8)` | `<iostream>` / `<cstdint>` / 关键字 | `boolalpha` 输出 `true`/`false`；`alignas(8)` + 定宽整数确保 8B 紧凑无空洞 | `struct { char; int; }` 含 3B Padding 会导致 CAS 按位比对永远失败 |
+| `std::lock_guard` / `std::vector` / `std::exception_ptr` / `std::logic_error` / `std::string` | `<mutex>` / `<vector>` / `<exception>` / `<stdexcept>` / `<string>` | 实验 2 保护 `SpinLock` 临界区 / 托管 `jthread` 列表 / 实验 4 异常槽与字符串载荷 | `SpinLock` 满足 `BasicLockable`，可直接配 `std::lock_guard` |
+
+### 命令与参数拆解表
+
+| 命令 / 参数 | 作用与关键说明 |
+| :--- | :--- |
+| `mkdir -p ~/cs-lab/con-06 && cd ~/cs-lab/con-06` | 递归建目录并进入 |
+| `g++ -std=c++20 -O2 exp1_lock_free_check.cpp -o exp1 && ./exp1` | 编译期检测 `is_always_lock_free`（实验 1 未建线程故无需 `-pthread`） |
+| `g++ -std=c++20 -O2 -pthread exp2_spinlock.cpp -o exp2 && ./exp2` | 实验 2/3 启用 `-std=c++20`（支持 `atomic_flag::wait` 与 `jthread`）+ `-pthread` |
+| `-mcx16`（说明提及） | x86-64 编译选项，启用 16 字节 `cmpxchg16b` 硬件双字 CAS 指令 |
+| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 4 的 Windows C++17 对照编译参数 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
 
 ---
 
@@ -342,6 +396,79 @@ g++ -std=c++20 -O2 -pthread exp3_cas_fetch_max.cpp -o exp3 && ./exp3
 
 ---
 
+### 3.5 实验 4（C++17 对照短例）：`relaxed` 计数 + `release/acquire` 一次性发布与 `join()` 回退
+
+实验 1–3 中的 `atomic_flag::wait` 和 `std::jthread` 属于 **C++20 特性**。下面这段 **C++17 主线代码**使用 `std::thread`，演示：`completed` 仅计数用 `relaxed`，`ready` 负责发布普通 `payload` 与 `producer_error` 用 `release`/`acquire`，配合有界探测（`yield()` 仅提示调度、不建立同步）与 `join()` 双路径兜底。注意 **`if (observed && !producer_error)` 的短路顺序绝不能对调**，否则会在同步未建立时先读普通错误槽。
+
+```cpp
+// C++17：原子计数不负责发布；release/acquire 发布一次不可变数据。
+#include <atomic>
+#include <exception>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+int main() {
+    try {
+        std::atomic<int> completed{0};
+        std::atomic<bool> ready{false};
+        std::string payload; // 普通对象，只有发布前写一次，之后只读。
+        std::exception_ptr producer_error;
+        std::thread producer([&] {
+            try {
+                payload = "published"; // 分配失败也会走下面的发布出口。
+                for (int i = 0; i < 1000; ++i)
+                    completed.fetch_add(1, std::memory_order_relaxed);
+            } catch (...) {
+                producer_error = std::current_exception();
+            }
+            ready.store(true, std::memory_order_release); // 成功或错误二选一地发布。
+        });
+        // 主线程同时做自己的有限工作，fetch_add 是一次读改写操作。
+        for (int i = 0; i < 1000; ++i)
+            completed.fetch_add(1, std::memory_order_relaxed);
+        // 有界探测演示 acquire；不以无休止忙等代替条件变量队列。
+        bool observed = false;
+        for (int i = 0; i < 1000 && !observed; ++i) {
+            observed = ready.load(std::memory_order_acquire);
+            if (!observed) std::this_thread::yield(); // 提示调度，不建立同步关系。
+        }
+        bool payload_ok = false;
+        if (observed && !producer_error) {
+            // acquire 确实读到 release 写入的 true 后，才能在 join 前读 payload。
+            payload_ok = payload == "published";
+        }
+        producer.join(); // 没探测到也有明确收尾；不是假定 1000 次后一定已发布。
+        if (producer_error) std::rethrow_exception(producer_error);
+        if (!observed) payload_ok = payload == "published"; // 此路径由 join 同步。
+        const int count = completed.load(std::memory_order_relaxed);
+        if (!payload_ok || count != 2000) throw std::logic_error("publication failed");
+        // 不输出 observed，避免把调度差异变成不稳定的验收结果。
+        std::cout << "count=" << count << " payload=" << payload << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+**预期输出**（退出码 `0`）：`count=2000 payload=published`
+
+| 阶段 / 代码位置 | `completed` | `ready` | `payload` / `producer_error` 可见性 | 同步依据 |
+| :--- | :--- | :--- | :--- | :--- |
+| `producer` 写 `payload` 并累加 | 双方交错累加 | `false` | 仅 `producer` 访问，主线程不碰 | 发布尚未发生 |
+| `ready.store(true, release)` | 主线程可能仍在累加 | `true` | 成功写 `payload`，失败写 `producer_error` | 发布合同为“生产结束，可读值或错” |
+| 主线程 `acquire` 读到 `true` | 成功时 `2000`，失败时 `1000` | `true` | 可在 `join()` 前读错误槽与 `payload` | `release` 与观测到 `true` 的 `acquire` 同步 |
+| 1000 次探测均读到 `false` | 视调度而定 | `false` / `true` | **严禁**在 `join()` 前读 `payload` 或错误槽 | 读到 `false` 不建立同步 |
+| `producer.join()` 返回后 | 成功 `2000`，失败 `1000` | `true` | 两路径合流，重抛错误或校验 `payload` | 线程完成同步（`join`） |
+
+> [!note] 验证与硬件内存模型边界说明
+> - **本机 Windows 已验证（C++17）**：`g++ (GCC) 13.1.0` 使用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译运行通过（退出码 `0`）。
+> - **验证范围**：探测命中时机由调度决定，单次运行不保证覆盖两条分支；未注入分配失败，也未在弱内存硬件（如 ARM）实测。**切忌因为 x86-64 强内存模型下把 `ready` 误改成 `relaxed` 仍恰好输出正确，就误以为替换安全。**
+
+---
+
 ## 四、高频踩坑逐个排雷
 
 ### 4.1 踩坑 1：把 C/C++ 的 `volatile` 当成原子变量，或在 CAS 循环体内画蛇添足再次 `load()`
@@ -427,6 +554,97 @@ struct GoodFlags {
 - [ ] 能用 C++ 内存位置（Memory Location）定义解释为什么多线程同时写相邻非零位域属于未定义行为（UB）
 - [ ] 能不看资料手写出带短路条件、循环体为空、使用 `compare_exchange_weak` 的 `atomic_fetch_max` 函数
 - [ ] 已在 `~/cs-lab/con-06` 独立编译并跑通 `exp1`（无锁探测）、`exp2`（`atomic_flag` 自旋锁）、`exp3`（CAS 并发最大值）三个实验
+
+## 巩固自测与动手改写
+
+本节检查题均为教学自编，依据来自 C++17 工作草案 N4659（32.4 `atomics.order`、32.5 lock-free 属性、33.3.2 `join` 同步）。先独立作答，再展开核对。
+
+### CON-06-Q01 · 新学
+
+> [!question] 检查 1/6
+> `std::atomic` 的 `load()` 加 `store()` 为什么不能替代 `fetch_add()`？
+
+> [!tip]- 回答后核对
+> 两个线程可以各自原子地读到同一个旧值，再各自原子地写同一个新值，逻辑上漏计一次；单次访问原子不意味着整个序列原子。`fetch_add()` 是一个不可分割的读改写操作，能保留每次增量，但仍不自动维护多个字段共同的不变量。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-Q02 · 新学
+
+> [!question] 检查 2/6
+> 为什么实验 4 中 `completed` 用 `relaxed`，而 `ready` 用 `release`/`acquire`？
+
+> [!tip]- 回答后核对
+> `completed` 只统计独立增量，不为别的对象交接提供同步，所以 `relaxed` 的原子读改写足够；最终读取还发生在工作线程 `join()` 后。`ready` 要发布普通 `payload` 与错误槽，消费者在 `join()` 前读取它们必须通过观察该 `release` 的 `acquire` 建立同步关系，不能只靠标志原子性。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-Q03 · 巩固
+
+> [!question] 检查 3/6
+> 请完整说明 `payload` 的写入怎样先于 `join()` 前的读取。
+
+> [!tip]- 回答后核对
+> 生产者写 `payload`，顺序先于 `ready` 的 `release store`；主线程的 `acquire load` 确实读取该次 `store` 的 `true`，`release` 与 `acquire` 同步；主线程随后读取 `payload`，由传递关系建立 `happens-before`。读到 `false` 不满足这条链，生产者发布后继续写也会破坏一次交接协议。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-Q04 · 新学
+
+> [!question] 检查 4/6
+> 1000 次探测都没看到 `true` 时为什么仍正确？`std::this_thread::yield()` 起什么作用？
+
+> [!tip]- 回答后核对
+> 探测有界但不承诺调度时机，未观察到就不能在 `join()` 前读 `payload` 或错误槽；代码直接 `join()`，之后由线程完成同步读取。`yield()` 只是调度提示，不建立内存同步，不保证另一线程执行，不能替代 `acquire`、条件变量或 `join()`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-Q05 · 复习
+
+> [!question] 检查 5/6
+> 生产者构造字符串失败后为什么也发布 `ready = true`？这会不会误报成功？
+
+> [!tip]- 回答后核对
+> `ready` 的合同是“生产阶段结束，可以检查值或错误”，不是无条件成功。`catch` 先写 `producer_error`，再 `release`；观察到的 `acquire` 同时发布错误槽，主线程先检查错误，错误路径最终在 `join()` 后重抛，不把未构造成功的字符串算业务成功。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-Q06 · 巩固
+
+> [!question] 检查 6/6
+> `std::atomic` 是否必然 `lock-free`？`seq_cst` 或 `volatile` 能否让双字段账本（`count_`、`total_`）自动一致？
+
+> [!tip]- 回答后核对
+> `std::atomic` 的具体 `lock-free` 性质依赖类型和实现，不能凭名字判断速度。`seq_cst` 提供较强的原子操作顺序，但不把跨字段更新变成事务；`volatile` 不提供这里所需的线程同步。需要一致账本快照时仍应把相关访问放在同一互斥锁内或设计完整不可变发布协议。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### CON-06-EX · 动手改写练习
+
+基于上文**实验 4（C++17 `relaxed` 计数 + `release/acquire` 发布示例）**的代码进行改写：
+
+> [!question] 一个练习
+> 增加普通 `int version = 0;`，在发布前写 `7`；消费者仅在观察到 `true` 或 `join()` 后同时验证 `version` 与 `payload`，并解释不能把 `ready` 的 `acquire` 改成 `relaxed`。
+
+> [!hint]- 卡住时先看提示
+> 思路：让生产者先写普通变量 `payload` 与 `version`，再用 `release` 写 `ready = true`；消费者用 `acquire` 读到 `ready == true` 后再读取 `version` 和 `payload`。想清楚改成 `relaxed` 会失去什么同步保证。
+
+> [!tip]- 参考方法与验收
+> 在 `main` 中定义 `int version = 0;`，生产者在 `payload` 成功赋值后、`ready.store(true, std::memory_order_release)` 之前执行 `version = 7;`；在 `observed && !producer_error` 的分支里比较字符串与 `version == 7`，未观察到的分支在 `join()` 后做相同比较。所有检查发生在交接后且生产者不再修改。异常路径仍先检查错误；`relaxed` 标志不能为普通 `version` 和 `payload` 建立跨线程 `happens-before`，不能拿本机恰好正常的输出证明替换安全。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| CON-06-Q01 |  |  |  |
+| CON-06-Q02 |  |  |  |
+| CON-06-Q03 |  |  |  |
+| CON-06-Q04 |  |  |  |
+| CON-06-Q05 |  |  |  |
+| CON-06-Q06 |  |  |  |
+| CON-06-EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 <!-- cs-navigation-start -->
 ---
