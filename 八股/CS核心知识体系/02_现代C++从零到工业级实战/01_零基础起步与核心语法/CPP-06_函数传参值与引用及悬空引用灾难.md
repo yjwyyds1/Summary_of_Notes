@@ -59,6 +59,38 @@ flowchart LR
 
 从 main 的第一句开始读。调用 update 时暂停 main，进入上面的函数。const std::string& 允许观察输入，int& 给已有整数另一个名字。返回 bool 就是给调用点一个真假结果。assert 是来自 cassert 的检查工具，条件为假时中止。这里先调用再检查，便于调试器停在中间看状态。学习时不要定义 NDEBUG，它会关掉运行时断言。以后还会见到 static_assert，它在翻译阶段检查。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `assert(cond)` | `<cassert>`（C++98，宏） | 未定义 `NDEBUG` 时检查 `cond` 为真，失败即中止 | **切忌**写成 `assert(charge(balance, 30))`——发布构建移除 `assert` 会把扣款调用一并删除 |
+| `std::istringstream` / `std::string` | `<sstream>` / `<string>`（C++98） | 字符串输入流与动态字符串；`w.size()` 返回字符字节数（`std::size_t`） | 函数只读大对象传 `const std::string&`，原地改传 `int&` / `std::vector<int>&` |
+| `std::vector<T>` | `<vector>`（C++98） | 动态数组；`.push_back(x)` 末尾追加副本，`.size()` 查元素数，`operator[]` 按下标访问（不查越界） | 范围 `for` 改原元素必须写 `int& v : nums`，只读大元素写 `const auto& w : words` |
+| `std::size_t` | `<cstddef>`（C++98） | 无符号计数与下标类型 | 累加长度、接收 `.size()` 返回值及 `std::stoi` 的 `pos` 参数统一使用它，避免与 `int` 混用 |
+| `std::stoi(str, &pos)` | `<string>`（C++11） | 把十进制字符串转为 `int`，并写入已解析字符数 `pos`；非法输入抛 `std::invalid_argument`，越界抛 `std::out_of_range` | 解析命令行数字后须校验 `pos == arg.size()`，否则 `"12abc"` 会被静默截断为 `12` |
+| `std::atoi(cstr)` | `<cstdlib>`（C++98，**不推荐**） | C 遗留转换：把 C 字符串转 `int` | **两大坑**：① 无法区分 `"abc"` 与合法 `"0"`（都返回 `0`）；② 溢出属于**未定义行为（UB）**。工程代码优先用 `std::stoi` 或 C++17 `std::from_chars` |
+| `std::invalid_argument` / `std::out_of_range` / `std::exception` | `<stdexcept>`（C++98） | 标准异常类（用于捕获 `std::stoi` 转换失败或超范围） | 捕获统一写 `catch (const std::exception& e)` 并经 `e.what()` 输出原因 |
+| `std::move(x)` | `<utility>`（C++11） | 无条件将左值转为右值引用（xvalue），允许调用移动构造 | **反优化警告**：`return std::move(out);` 会破坏 NRVO，触发 `-Wpessimizing-move`（直接写 `return out;`） |
+| `std::cout` / `std::cerr` / `std::boolalpha` | `<iostream>`（C++98） | 标准输出流、标准错误流与布尔文字格式（`true`/`false`） | 错误/用法提示输出到 `std::cerr`；打印任意对象地址可转为 `static_cast<const void*>(&words)`，验证 `const T&` 与调用方地址完全相同 |
+| `int main(int argc, char* argv[])` | 语言入口签名（C++98） | `argc` 为命令行参数总个数（含程序名）；`argv[0]` 为程序名，`argv[1..argc-1]` 为用户参数，`argv[argc]` 保证为 `nullptr` | 所有元素都是 C 风格字符串，访问 `argv[1]` 前必须先判 `argc >= 2` 防越界 |
+| `using Fn = R(*)(Args...);` | 语言语法（C++11 类型别名） | 定义原生函数指针类型别名（等价旧式 `typedef R (*Fn)(Args...)`） | **括号必填**：`int* f(int)` 是“返回 `int*` 的函数”，`int (*f)(int)` 才是“指向函数的指针”；调用前判空防解引用空指针 |
+| `__attribute__((noinline))` | GCC/Clang 编译器扩展（非标准 C++） | 禁止编译器内联该函数，用于实验 3 保留栈帧复现悬空引用 | 仅用于演示诊断工具，跨平台业务代码避免滥用；MSVC 等价为 `__declspec(noinline)` |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp-06 && cd ~/cs-lab/cpp-06` | 递归建目录并进入 | `~` 家目录；`&&` 前成功才执行后 |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20 与全套常规/扩展/ISO 标准告警 | 自动检查 `-Wreturn-local-addr`（返回局部引用/地址）和 `-Wpessimizing-move` |
+| `-O1 -g -fno-omit-frame-pointer` | 轻度优化（官方推荐配 ASan）+ 保留源码行号调试符号 + 保留栈帧指针 | 缺失 `-g` 时 ASan 报告只剩十六进制偏移，难以定位行号 |
+| `-fsanitize=address,undefined` | 同时启用 ASan（抓越界/释放后使用/栈返后使用）与 UBSan（抓未定义行为） | 仅用于调试与测试构建，有一定运行期开销；MinGW Windows 下 ASan 支持有限，建议在 Linux/WSL2 实测 |
+| `ASAN_OPTIONS=detect_stack_use_after_return=1` | 临时环境变量：开启 ASan 伪栈帧隔离检测 `stack-use-after-return` | 写在可执行文件前仅对这一次运行生效，不污染全局环境 |
+| `-pedantic-errors` / `-o` / `./` | 非标扩展升级报错 / 指定输出文件名 / 运行当前目录程序 | 需确认编译退出码为 `0` 后再运行 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -106,7 +138,96 @@ int main() {
 | T value | 被调函数得到自己的形参对象 | 成员若是指针，副本仍可能指向同一资源 |
 | const T& value | 通过该路径只读，避免为形参复制整个对象 | 不在函数结束后保留短命实参 |
 | T& value | 可修改现有对象 | 失败路径是否写回要明确 |
+| T* ptr / T*& ptr | 传指针副本可改目标对象；想把**调用者指针本身**置空/改指，须传 `T*&` | `ptr = nullptr;` 只改本地副本，外部指针纹丝不动；可空指针须先判空 |
 | 返回 T | 调用者得到结果对象 | 是否省略复制取决于返回形式 |
+| 返回 T& | 允许把返回值当左值修改（如数组最大元素引用） | **仅当**目标寿命长于函数（如调用者传入的数组/成员）；返回局部变量引用必悬空 |
+
+### 补充热身：试算、扣款与只读查询（`C++17 教学对照示例`）
+
+若需先练“值传 vs 引用传 vs `const` 引用传 + 短路卫语句”，可先手推下面三个小函数再读本节主实验：
+
+- **`preview(int cents)`**：按值接收副本，`cents = cents - 10;` 后返回 `90`，调用方 `balance` 仍为 `100`；只有显式写 `balance = preview(balance);` 才会更新。
+- **`charge(int& cents, int amount)`**：卫语句 `if (amount < 0 || amount > cents) return false;` 放在扣款前，拒绝负数和超额；用 `||` 左真即**短路**跳过右侧判断。
+- **`can_afford(const int& cents, int amount)`**：`const` 限制通过该别名写入，但**不会冻结其他可写别名**。
+
+**预测**　`balance` 初始为 `100`。执行 `int ignored{preview(balance)};` 后，再调用一次 `preview(balance)` 得到 `80` 还是 `90`？`balance` 为 `70` 时调用 `charge(balance, -1)` 还会检查右侧 `amount > cents` 吗？
+
+> [!tip]- 逐条核对
+> 第二次 `preview(balance)` 仍得到 `90`，因为第一次没有写回 `balance`（改传 `preview(ignored)` 才会得到 `80`）。`charge(balance, -1)` 时 `||` 左侧 `-1 < 0` 已为真，发生短路不再计算右侧，直接返回 `false`，余额仍为 `70`。
+
+> [!warning] 副作用不要放进 `assert(...)`
+> 应先保存 `bool accepted{charge(balance, 30)};` 再 `assert(accepted && balance == 70);`。若写成 `assert(charge(...))`，发布构建定义 `NDEBUG` 时会把整次扣款调用一并移除。
+
+### 补充进阶：命令行参数、原生函数指针与递归边界
+
+本节补齐函数进阶的三个高频入口细节（按需与主实验对照阅读）。
+
+#### 1. 命令行参数 `int main(int argc, char* argv[])` 与边界校验
+
+- `argc` 是参数总个数（包含程序名本身）；`argv` 是以 `nullptr` 结尾的 C 风格字符串数组（`argv[0]` 为程序名，`argv[1]` 到 `argv[argc - 1]` 才是用户传入的参数）。
+- **核心原则**：哪怕命令行里输入的是 `25`，`argv[1]` 依然是 C 字符串 `"25"`，必须显式转换并校验；访问 `argv[i]` 前必须确认 `i < argc`。
+- **避坑**：遗留 C 函数 `std::atoi`（`<cstdlib>`）无法区分 `"abc"` 与 `"0"`，且溢出为 UB；安全做法是用 `<string>` 的 `std::stoi` 配合尾缀与异常校验：
+
+```cpp
+#include <cstddef>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+int main(int argc, char* argv[]) {
+    if (argc < 2) {  // 边界校验：未传参数时严禁读 argv[1]
+        std::cerr << "用法: " << argv[0] << " <整数年龄>\n";
+        return 1;
+    }
+    try {
+        std::string raw{argv[1]};
+        std::size_t pos{};
+        int age{std::stoi(raw, &pos)};
+        if (pos != raw.size() || age < 0) {  // 拒绝 "25x" 等尾缀和负数
+            std::cerr << "非法年龄参数: " << raw << '\n';
+            return 1;
+        }
+        std::cout << "age=" << age << '\n';
+    } catch (const std::exception& e) {  // 捕获 invalid_argument / out_of_range
+        std::cerr << "转换失败: " << e.what() << '\n';
+        return 1;
+    }
+    return 0;
+}
+```
+
+#### 2. 原生函数指针语法与 `using` 别名
+
+- 声明格式 `int (*fcnPtr)(int)`：**圆括号不能省**，否则会被解析成“返回 `int*` 的函数”。读复杂指针类型时从名字出发先看右侧再看左侧。
+- C++11 起建议用 `using` 别名替代难读的裸签名，方便作为回调参数传入（现代 C++ 若需捕获状态或泛型零开销回调，后续可转看 [[CPP-36_Lambda闭包匿名类与std_function成本]]）：
+
+```cpp
+#include <cassert>
+
+int add(int a, int b) { return a + b; }
+int multiply(int a, int b) { return a * b; }
+
+using ArithmeticFcn = int(*)(int, int);  // 函数指针类型别名
+
+int apply_op(int x, int y, ArithmeticFcn fcn) {
+    assert(fcn != nullptr);  // 防止空函数指针调用导致崩溃
+    return fcn(x, y);        // 函数指针可直接调用，无需手写 (*fcn)(x, y)
+}
+
+int main() {
+    ArithmeticFcn op = add;            // 函数名自动退化为函数指针
+    assert(apply_op(3, 4, op) == 7);
+    assert(apply_op(3, 4, multiply) == 12);
+}
+```
+
+#### 3. 递归两要素与尾递归注意
+
+| 概念 | 判定规则与典型例子 | 工程注意 |
+| --- | --- | --- |
+| **终止条件（Base Case）** | 如 `if (n <= 1) return 1;` | 缺失或条件永不命中会导致调用栈无限增长，最终栈溢出崩溃 |
+| **状态收敛** | 每次递归参数严格逼近终止条件（如 `n - 1` 或区间 `[min, mid - 1]`） | `n` 为负数时若只写 `if (n == 0)` 会错过终点 |
+| **普通递归 vs 尾递归** | 非尾递归：`return n * fact(n - 1);`（返回后还要做乘法，必须保留栈帧）；尾递归：`return helper(n - 1, acc * n);`（递归调用是**最后一步动作**，结果直接返回） | **C++ 标准不保证尾调用优化（TCO）**，在 `-O0` 调试构建下尾递归依然会累积栈帧。深度较大或生产路径优先改写为循环迭代 |
 
 ## 用同一条规则解释更多情况
 
@@ -484,6 +605,133 @@ READ of size 4 at 0x7f... thread T0
 无论捕获到 `stack-use-after-return` 还是空地址段错误 `SEGV`，都说明你在上线前就靠编译器警告 + ASan 拦截了一场致命的内存崩坏。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方余额试算与扣款程序（`C++17 教学对照示例`），最低通关要求：能从调用处找到函数定义，按位置配对参数，分别记下返回值和调用后的余额。
+
+```cpp
+#include <cassert>
+#include <iostream>
+
+int preview(int cents) { // 值参数：创建独立整数，修改不影响实参
+    cents = cents - 10;
+    return cents;
+}
+
+bool charge(int& cents, int amount) { // 引用借用余额；金额按值传入
+    if (amount < 0 || amount > cents) {
+        return false; // 提前结束，尚未修改余额
+    }
+    cents = cents - amount;
+    return true;
+}
+
+bool can_afford(const int& cents, int amount) { // 这条路径只能读余额
+    return amount >= 0 && cents >= amount;
+}
+
+int main() {
+    int balance{100};
+    int ignored{preview(balance)};
+    assert(ignored == 90);
+    assert(balance == 100);
+    bool accepted{charge(balance, 30)}; // 有副作用的动作放在 assert 外
+    assert(accepted && balance == 70);
+    bool rejected{charge(balance, 200)};
+    assert(!rejected && balance == 70);
+    bool affordable{can_afford(balance, 60)};
+    assert(affordable);
+    std::cout << "preview=" << ignored << " balance=" << balance
+              << " affordable=" << affordable << '\n';
+    return 0;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> `preview` 的形参 `cents` 和 `charge` 的形参 `cents` 有何不同？
+
+> [!tip]- 回答后核对
+> `preview` 按值建立独立整数；`charge` 的 `int&` 是原余额的别名。前者的赋值只改变局部形参，后者改变调用者对象；引用只负责访问，不自动延长实参寿命。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> 为什么调用 `preview(balance)` 后 `balance` 仍为 100？怎样主动保存试算结果？
+
+> [!tip]- 回答后核对
+> 值参数接收 100 的副本，内部改到 90 后返回，`main` 只把它保存在 `ignored`。若需求是更新余额，可显式写 `balance = preview(balance)`，此时由调用者赋值，不能把它误认为引用修改。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> `charge(balance, 200)` 执行了哪一条 `return`？为什么余额没有减少？
+
+> [!tip]- 回答后核对
+> 余额 70 时 `amount > cents` 为真，在修改之前 `return false`；后面的减法不会运行。失败路径不改变余额是当前函数的具体保证，不能推断任意返回 `false` 的函数都不修改状态。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> `const int&` 能保证原对象永远不变吗？
+
+> [!tip]- 回答后核对
+> 不能，它禁止函数通过该引用写入原整数；若原对象可写，调用者或其他可写别名仍可修改。单线程调用期间无其他写入时它表现为只读，且 `int` 按值也适合表达小值只读参数。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> `return 0` 与 `cout << 0` 的作用相同吗？
+
+> [!tip]- 回答后核对
+> 不同。`return` 把结果交给调用者并结束当前函数；`main` 返回 0 表示成功退出。`cout` 将字符输出到终端且不结束函数，二者所在通道和控制流不同。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 扣款为何要拒绝负金额？把调用动作放在 `assert(charge(...))` 里有何问题？
+
+> [!tip]- 回答后核对
+> 减去负数会增加余额，违背扣款约束；发布构建可移除 `assert` 连同其表达式，使扣款根本不发生。先调用保存返回值，再断言结果；必要校验必须由正常控制流执行。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 给上方对照程序的 `main` 补三组独立余额：`0` 扣 `0`、`50` 扣 `-1`、`50` 扣 `50`。分别断言成功且为 `0`、失败且为 `50`、成功且为 `0`；原有输出保持可核对。
+
+> [!hint]- 卡住时先看提示
+> 思路：给每组边界单独建一个余额变量再调用 `charge`，避免前一组修改影响后一组。先标出“扣 0、扣负数、恰好扣完”各自应返回 `true` 还是 `false`。
+
+> [!tip]- 参考方法与验收
+> 分别声明 `int a{0}, b{50}, c{50};`；先保存 `charge(a, 0)`、`charge(b, -1)`、`charge(c, 50)` 的 `bool`，再用 `assert` 核对返回值和余额。`0` 满足非负且不超过余额，应成功；`-1` 在减法前被拒绝；刚好等额使余额到 `0`。不要只对同一个余额连续调用来代替独立用例，也不要把动作包进 `assert`。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

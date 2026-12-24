@@ -63,6 +63,30 @@ flowchart LR
 
 展开 total(7,string) 得到先把零和整数的一个单位相加，再加字符串长度。空包保留起始值。if constexpr 在实例化时舍弃不选的依赖分支，所以对 int 无需提供 size。对于非整数又没有 size 的类型，仍需约束接口。这里的长度是练习计量规则，不能直接用作网络编码长度。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 变参折叠与类型萃取速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::is_integral_v<T>` / `std::is_arithmetic_v<T>` / `std::is_convertible_v<From, To>` | `<type_traits>`（**C++17**） | 编译期类型分类：`is_integral_v`（整数含 `bool`/`char`）、`is_arithmetic_v`（整数或浮点）、`is_convertible_v`（能否隐式转换）。 | C++17 新增 `*_v` 变量模板；配合 `if constexpr` 可在模板实例化期丢弃未选分支。 |
+| `std::remove_cvref_t<T>` | `<type_traits>`（**C++20**） | 一次性剥离引用及顶层 `const`/`volatile`。 | **C++17 无此别名**，须写成 `std::remove_cv_t<std::remove_reference_t<T>>`。 |
+| `std::string_view` | `<string_view>`（**C++17**） | 非拥有只读连续字符视图（指针 + 长度），无堆分配；适合统一接受 `const char*` 与 `std::string`。 | 不可延长临时 `std::string` 的寿命；实验 3 用 `is_convertible_v<RawT, std::string_view>` 分流文本类型。 |
+| `std::tuple<Ts...>` / `std::make_tuple(...)` / `std::get<Is>(tp)` | `<tuple>`（C++11） | 异构定长元组；`std::get<Is>(tp)` 按编译期下标 `Is` 提取元素引用。 | 需搭配编译期下标包展开，运行期变量不能传给 `std::get<i>`。 |
+| `std::index_sequence<Is...>` / `std::index_sequence_for<Ts...>` | `<utility>`（**C++14**） | 在编译期生成 `0, 1, ..., sizeof...(Ts)-1` 整数包，用于驱动折叠表达式遍历 `tuple`。 | 同族还有 `std::make_index_sequence<N>`；`std::forward<Args>(args)` 保留转发参数值类别。 |
+| `std::size_t` / `std::string` / `std::to_string` / `std::boolalpha` / `std::cout` / `assert` | `<cstddef>` / `<string>` / `<iostream>` / `<cassert>` | 无符号长度类型、字符串与数值转文本、布尔字面量格式输出、运行期断言。 | `std::size_t{0}` 用作左折叠初值可防止空包返回类型意外退化为 `int`。 |
+| 折叠表达式 & `if constexpr` | 核心语法（**C++17**） | `(init op ... op pack)` 左折叠、`(pack op ...)` 一元右折叠；`if constexpr` 编译期裁剪未选中分支。 | 一元空折叠仅对 `&&`（`true`）、`||`（`false`）、`,`（`void()`）有默认值，算术空折叠报错；逗号折叠强转 `(void)(expr)` 防重载劫持。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准（实验 3 `std::remove_cvref_t` 必需）；主实验与实验 1/2 用 `-std=c++17` 即可编译。 | 折叠表达式与 `if constexpr` 本身均从 **C++17** 引入，C++14 不支持。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化（展平折叠表达式）、全面警告、严格标准报错、指定输出文件名。 | `sizeof...(Args)` 是编译期运算符，返回参数个数而非字节数。 |
+| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归建目录、切换目录、从当前目录执行程序。 | 删掉 `if constexpr` 中的 `constexpr` 会立刻在 `int` 实例化的死分支上报错。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

@@ -66,6 +66,32 @@ flowchart LR
 
 在纸上把 fixed 画成一个独立的 10，把 live 画成指向 limit 的箭头。若必须延迟到本函数退出以后才调用，前者仍有状态，后者依赖的局部量却已经不存在。再考虑把 limit 换成指针，即使复制指针本身也没有复制价格表。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 算法与闭包接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::function<Sig>` | `<functional>`（C++11） | 类型擦除可调用包装器，统一容纳函数指针、仿函数与闭包；超出 SBO 缓冲区阈值（常为 16B~32B，随库实现）会触发堆分配，且存在间接调用开销。 | **C++20 中目标必须可复制**，因此不能装入捕获了 `std::unique_ptr` 的只移动闭包（C++23 提供 `std::move_only_function`）；装进 `std::function` **不解决**引用捕获悬空。 |
+| `std::find_if` / `std::remove_if` / `std::sort` | `<algorithm>`（C++98） | `find_if(first, last, pred)` 返回首个匹配迭代器或 `end()`；`remove_if` 将保留项压紧并返回逻辑尾 `new_end`；`sort(first, last, comp)` 原地排序。 | **`remove_if` 不改变容器 `size()`**，必须接 `erase(new_end, end())`；`comp` 须满足严格弱序（禁 `<=`）；`std::list` 不能传给 `std::sort`。 |
+| `std::invocable<F, Args...>` | `<concepts>`（**C++20**） | 约束类型 `F` 能以 `Args...` 参数调用，用于零开销模板回调（支持只移动闭包）。 | **C++17 无 `<concepts>`**，改用无约束模板或 `std::is_invocable_v<F, Args...>`。 |
+| `operator new` / `operator delete` / `std::bad_alloc` | `<new>`（C++98；带大小 `delete` C++14） | 实验 3 全局重载以统计堆分配次数；失败时抛 `std::bad_alloc{}`。 | **重载体内严禁调用 `std::cout`** 等可能再次触发分配的接口，防止无限递归；须使用 `std::malloc`/`std::free`。 |
+| `std::malloc` / `std::free` | `<cstdlib>`（C++98） | 实验 3 自定义 `operator new`/`delete` 底层调用的 C 堆分配/释放函数。 | 返回 `nullptr` 时应抛 `std::bad_alloc` 而非返回空指针给标准 `new`。 |
+| `std::unique_ptr<T>` / `std::make_unique<T>` | `<memory>`（C++11 / C++14） | 独占智能指针；配合 **C++14** 初始化捕获 `[p = std::move(up)]` 移入闭包后，闭包变为只移动类型。 | 不可用 `std::function` 承载只移动闭包，应优先用模板参数 `F&&` 传递。 |
+| `std::is_copy_constructible<T>` | `<type_traits>`（C++11） | 编译期检查类型是否可拷贝构造（C++17 提供 `*_v` 简写）。 | P087 用 `static_assert(!std::is_copy_constructible<decltype(f)>::value)` 验证闭包已不可复制。 |
+| `std::move` / `std::forward<F>` / `std::array` / `std::vector` | `<utility>` / `<array>` / `<vector>` | 值类别转换/完美转发、16×`int` 大捕获数组（64B 撑爆 SBO）、元素容器（`empty`/`front`/`size`/`begin`/`end`/`erase`）。 | **Lambda 版本演进**：C++14 初始化捕获；C++20 模板 Lambda（`[]<typename T>`）与无捕获 Lambda 默认构造。 |
+| `std::cout` / `assert` | `<iostream>` / `<cassert>` | 打印闭包 `sizeof`、分配次数与结果，断言核对状态。 | 成员函数内慎用 `[=]`（可能暗捕 `this` 指针引发悬垂，C++20 建议显式 `[=, *this]` 或列出变量）。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准（实验 1 模板 Lambda `[]<typename T>` 与实验 2 `std::invocable`/无捕获默认构造 **必需**）。 | 巩固自测的算法示例为 **C++17 对照示例**，用 `-std=c++17` 即可编译。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格标准检查、指定输出可执行文件名。 | `std::function` 的 SBO 缓冲区大小属标准库实现细节，不同编译器测出的阈值可能不同。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、条件切换目录、从当前目录执行程序。 | `exp3` 中将 `small_lambda` 改大到 20B 即可直观观测 `heap allocs` 从 `0` 跳为 `1`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -105,6 +131,19 @@ int main() {
 | 按引用捕获 | 对原变量的访问路径 | 调用晚于目标寿命 |
 | 捕获 this | 对原对象的访问路径 | 成员函数返回不保证对象活到回调执行 |
 | 初始化捕获移动句柄 | 闭包中的独占所有权 | 闭包可能不再可复制 |
+
+### 补充热身：可调用规则、半开范围与严格弱序
+
+在给 `std::find_if`、`std::remove_if`、`std::sort` 传 lambda 回调之前，先用普通函数看清三个基础约定：
+
+- **半开范围 `[first, last)`**：包含 `first` 但不包含 `last`，空范围满足 `first == last`；`end()` 是尾后哨兵，只能比较不能解引用。
+- **`remove_if` + `erase` 两步过滤**：`std::remove_if` 只把保留元素稳定压紧到前缀并返回逻辑尾 `new_end`，物理 `size()` 不变；必须再调用 `erase(new_end, end())` 才真正缩短容器。
+- **严格弱序比较器**：返回 `true` 仅表示 `a` 排在 `b` 前面，对自身比较必须为 `false`（禁写 `<=`），且等价关系可传递。
+
+**预测**　对 `{11:5, 12:-1, 13:5, 14:2}` 移除负分后按“分数降序、同分编号升序”排序，`11` 和 `13` 谁在前？若只改比较器，不改原来的返回值检查 `front().id == 14`，程序会返回成功吗？
+
+> [!tip]- 连同返回值检查一起看
+> 都是 5 分，`11` 在前（编号升序），排序结果为 `11, 13, 14`。若原返回检查仍要求首项为 `14`，则必须同步更新验收条件。
 
 ## 用同一条规则解释更多情况
 
@@ -476,6 +515,127 @@ Large (sizeof=64B) heap allocs = 1, val = 99
 > 在 `exp3_sbo_probe.cpp` 里把 `small_lambda` 改成捕获 5 个整数 `[a=1,b=2,c=3,d=4,e=5](){ return a; }`（共 20 字节），重新编译运行，你会看到 `heap allocs` 从 `0` 瞬间变成 `1`，从而精确测出你当前标准库的 SBO 阈值上限。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方迭代器 + 标准算法对照程序（`C++17 教学对照示例`，先用普通函数作谓词与比较器，练习时也可改写为 lambda），最低通关要求：指出过滤后的逻辑有效范围，并用两条同分记录检验严格弱序比较器。
+
+```cpp
+#include <algorithm>
+#include <iostream>
+#include <vector>
+
+struct Job {
+    int id;
+    int score;
+};
+
+bool is_id_13(const Job& job) { return job.id == 13; }
+bool is_invalid(const Job& job) { return job.score < 0; }
+bool by_score_then_id(const Job& a, const Job& b) {
+    if (a.score != b.score) return a.score < b.score;
+    return a.id < b.id;
+}
+
+int main() {
+    std::vector<Job> jobs{{11, 5}, {12, -1}, {13, 5}, {14, 2}};
+    const auto found = std::find_if(jobs.begin(), jobs.end(), is_id_13);
+    if (found != jobs.end()) std::cout << "found score=" << found->score << '\n';
+    const auto new_end = std::remove_if(jobs.begin(), jobs.end(), is_invalid);
+    std::cout << "physical=" << jobs.size()
+              << " logical=" << (new_end - jobs.begin()) << '\n';
+    jobs.erase(new_end, jobs.end());
+    std::sort(jobs.begin(), jobs.end(), by_score_then_id);
+    for (const Job& job : jobs) std::cout << job.id << ':' << job.score << ' ';
+    std::cout << '\n';
+    return jobs.size() == 3 && jobs.front().id == 14 ? 0 : 1;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> 为什么 `end` 可以传给 `find`，却不能解引用？
+
+> [!tip]- 回答后核对
+> 算法使用半开范围，`end` 标识停止位置而非元素。`find` 失败返回该位置，因此先比较再解引用；空范围 `begin == end`，不能读取 `begin`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> `remove_if` 后 `size` 为 4、有效长度为 3，是否删除失败？
+
+> [!tip]- 回答后核对
+> 没有失败。算法只将保留元素稳定压到前缀并返回逻辑尾，尾部对象仍存在但值不能代表有效记录；还要 `erase(new_end, end())` 才改变 `size`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 新学
+
+> [!question] 检查 3/6
+> 按分数排序写 `a.score <= b.score` 有什么问题？
+
+> [!tip]- 回答后核对
+> 相等时返回真，包括自身比较，违反严格弱序的非自反性。`sort` 的前置条件不满足，不能拿一次看似正常输出证明安全，应使用 `<` 并按需要补同分规则。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 巩固
+
+> [!question] 检查 4/6
+> 输出上例过滤和排序后的编号，并解释同分规则。
+
+> [!tip]- 回答后核对
+> `14`、`11`、`13`。`14` 的分数 `2` 最小；`11` 与 `13` 同为 `5`，比较器再比较编号。此结果由显式编号规则给出，不依赖 `sort` 的稳定性。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> 为什么不能在 `erase` 后继续通过原 `found` 代表编号 `13`？
+
+> [!tip]- 回答后核对
+> `remove_if` 可能已经把其他业务记录赋到该位置；`erase` 又使擦除点及其后的位置失效。位置有效性和业务身份不同，应保存稳定编号并重新查找。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 新学
+
+> [!question] 检查 6/6
+> `list` 能用 `find` 却不能直接用 `std::sort`，如何选择？
+
+> [!tip]- 回答后核对
+> `find` 只需逐步读取，`list` 迭代器可满足；`std::sort` 要求随机访问，`list` 不具备，应调用 `list::sort`。不能把算法的比较次数复杂度当成任何容器上的访问成本。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序中新增编号 `15` 分数 `2` 与编号 `16` 分数 `-3`。先清除负分，再按分数降序、同分编号升序排列。输出过滤前后 `size` 并验证编号顺序 `11`、`13`、`14`、`15`；空 `vector` 也应安全结束。
+
+> [!hint]- 卡住时先看提示
+> 思路：先用 `remove_if` + `erase` 删掉负分，再用 `sort` 配自定义比较器（先比分数降序，同分再比编号升序）。空 `vector` 应不崩溃且保持为 0。
+
+> [!tip]- 参考方法与验收
+> 保留 `is_invalid`；把比较器第一处分数比较改成 `>`，编号比较仍为 `<`。输入六条，逻辑长度和擦除后 `size` 均为 `4`，擦除前 `size` 为 `6`。循环输出四个编号并比较预期；空输入不调用 `front`，不读取 `end`。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

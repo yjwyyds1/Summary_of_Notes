@@ -59,6 +59,30 @@ flowchart LR
 
 `std::vector<int>` 读作保存多个 int 的动态序列。点号右边的 size() 询问当前元素数，方括号用从 0 开始的位置取值。for 括号内的三个部分依次是一次性准备、每轮开始的判定和本轮之后的更新。第一次 i 为 3，实际读第 2 格。没有匹配时返回 size，调用方必须先比较再索引。string 也可按位置取字符，但 UTF-8 文本中的一个汉字往往占多个 char。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::vector<T>` 常用全家桶 | `<vector>`（C++98） | `push_back(x)` 末尾追加、`emplace_back(args...)` 原地构造（C++11）、`reserve(n)` 只申容量不造元素、`resize(n, val)` 改元素数、`capacity()` 查容量、`size()` 查元素数、`empty()` 判空、`clear()` 析构全部元素但**不释放容量**、`shrink_to_fit()` 请求归还多余容量（C++11，非强制） | `v[i]` 不查越界（快，越界 UB）；`v.at(i)` 做边界检查，越界抛 `std::out_of_range`；`v.data()` 返回连续内存首指针（无 `'\0'`）；**括号陷阱**：`vector<int>(5,1)` 为 5 个 1，`vector<int>{5,1}` 为 2 个元素 |
+| `std::string` 常用全家桶 | `<string>`（C++98 / C++20） | 动态字符数组；`size()` 统计 `char` 字节数（不含末尾 `'\0'`）、`push_back(ch)` 追加字符、`data()` 返回首地址（C++11 起末尾保证有 `'\0'`）；**`starts_with` / `ends_with`（C++20）** 返回 `bool` | UTF-8 中文字符常占多字节，`s[i]` 不是“第 `i` 个汉字”；SSO（短字符串优化）上限依赖标准库实现（如 GCC libstdc++ 常见 15B、Clang libc++ 常见 22B） |
+| `std::ssize(c)` | `<vector>` / `<iterator>`（C++20） | 返回容器长度的**有符号**类型 `std::ptrdiff_t` | 专治 `empty.size() - 1` 回绕成 `18446744073709551615`；倒序 `for (std::ptrdiff_t i{std::ssize(v)-1}; i >= 0; --i)` 对空容器安全 |
+| `std::size_t` / `std::ptrdiff_t` | `<cstddef>`（C++98） | 无符号对象大小/下标类型 / 有符号指针差值类型 | 索引 `v[static_cast<std::size_t>(i)]` 显式转换避免符号转换警告 |
+| `std::uintptr_t` | `<cstdint>`（C++11） | 可无损容纳对象指针值的无符号整数类型（可选类型，主流平台均提供） | 本课实验 3 配合 `reinterpret_cast` 比较 `s.data()` 是否落在对象栈地址区间 `[&s, &s+sizeof(s))` |
+| `std::out_of_range` | `<stdexcept>`（C++98） | 标准越界异常类，`.at()` 越界时抛出；`e.what()` 返回说明文本 `const char*` | 捕获时一律按 **`const std::out_of_range&`** 引用捕获，避免对象切片与多余拷贝 |
+| `std::cout` / `std::boolalpha` / `assert` | `<iostream>` / `<cassert>`（C++98） | 标准输出与布尔文字输出 / 运行期断言（受 `NDEBUG` 控制） | `std::boolalpha` 是粘性操纵器，开启后影响后续 `bool` 输出 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp-07 && cd ~/cs-lab/cpp-07` | 递归建目录并进入 | `~` 用户家目录；`-p` 已存在不报错；`&&` 串联成功条件 |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`std::ssize`、`starts_with`/`ends_with` 必需）及严格告警 | 若编译器版本较老不支持 C++20，这几个接口会报未声明 |
+| `-o <文件名>` / `./` | 指定输出可执行文件名 / 执行当前目录程序 | GCC `libstdc++` 与 Clang `libc++` 的扩容倍数及 SSO 阈值不同，以本机实测为准 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -101,6 +125,15 @@ vector<int> 的元素依次排列，给定首位置和元素大小就能定位�
 | reserve | 为未来字符增长准备空间 | 不构造新元素 |
 | resize | 调整现有字符数 | 扩展时需要能创建对应元素 |
 | data | 完整字符串在长度之后有零字符 | 没有协议终止符，必须另传长度 |
+
+### 补充热身：修改遍历 vs 只读统计的预测
+
+假设 `scores` 初始为 `{60, 80, 100}`，`push_back(90)` 后用范围 `for` 逐项加 5（超过 95 封顶为 100），再调用 `sum_scores(const std::vector<int>& scores)` 累加。
+
+**预测**　若只把第一遍修改循环中的 `int& score` 改成 `int score`，最终总和会变成多少？为什么只查 `scores[2]` 发现不了这个 bug？
+
+> [!tip]- 对照两列成绩
+> 正确加分后为 `{65, 85, 100, 95}`，总和 `345`。去掉 `&` 后每轮改的是副本，原容器仍是 `{60, 80, 100, 90}`，总和 `330`。两种写法下标 `2` 都是 `100`，检查 `scores[0]` 是否为 `65` 更能区分。
 
 ## 合上代码做一次复盘
 
@@ -326,6 +359,131 @@ starts_with('/var')=true, ends_with('.log')=true
 在 GCC 下，`len=15` 时字符还在栈上（`true`），一旦塞进第 16 个字符就立刻跌出对象栈空间转入堆分配（`false`）；如果你改用 `clang++ -stdlib=libc++` 编译运行，会看到 `len=22` 依然是 `true`，到 `len=23` 才变成 `false`。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方成绩批处理程序（`C++17 教学对照示例`），最低通关要求：能手推两遍循环，区分修改遍历与只读统计，并正确处理空集合与单项求均值。
+
+```cpp
+#include <cassert>
+#include <iostream>
+#include <string>
+#include <vector>
+
+int sum_scores(const std::vector<int>& scores) {
+    int sum{0};
+    for (int score : scores) { // 只读累加，小整数按值即可
+        sum = sum + score;
+    }
+    return sum; // 空序列进循环 0 次，返回 0
+}
+
+int main() {
+    std::string label{"cpp"};
+    std::vector<int> scores{60, 80, 100};
+    scores.push_back(90);
+    for (int& score : scores) { // 引用直接修改原元素
+        if (score <= 95) {
+            score = score + 5;
+        } else {
+            score = 100;
+        }
+    }
+    int total{sum_scores(scores)};
+    std::vector<int> empty{};
+    assert(scores.size() == 4);
+    assert(scores[2] == 100);
+    assert(total == 345);
+    assert(sum_scores(empty) == 0);
+    std::cout << label << " count=" << scores.size() << " sum=" << total << '\n';
+    return 0;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> `string` 与 `vector<int>` 各保存什么？尖括号中的 `int` 是什么？
+
+> [!tip]- 回答后核对
+> `string` 拥有字符序列，`vector<int>` 拥有整数序列。`int` 是容器的元素类型，不是长度；`vector<int>{60, 80, 100}` 通过列表创建三个元素，`size` 为 3。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> 示例加分后每个元素和 `sum` 的值分别是什么？
+
+> [!tip]- 回答后核对
+> 追加 90 后是四项；加分后依次为 65、85、100、95，总和 345。最高项封顶，因此不能简单把原总和加 20；必须按 `if` 分支逐项跟踪。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> 把修改循环的 `int& score` 改成 `int score`，会怎样？
+
+> [!tip]- 回答后核对
+> 每轮得到元素副本，赋值只作用于副本，容器仍为 60、80、100、90，总和 330。统计循环本来只读，复制 `int` 没有写回需求，可以保持按值。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 为什么空 `vector` 的 `size() - 1` 不适合当最后一个下标？
+
+> [!tip]- 回答后核对
+> `size` 使用无符号大小类型，空容器的 0 减 1 会回绕，且空容器没有有效元素。遍历应先判空或用 `i < size()`，不能访问计算出来的巨大下标。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> 为什么 `sum_scores` 接受 `const vector<int>&` 而不是可写引用？
+
+> [!tip]- 回答后核对
+> 它只需读取元素；`const` 限制这条路径的写入，引用避免复制整个容器。它并不接管容器，也不延长保存下来的借用寿命；本函数不保存引用。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 统计总和与统计平均在空集合时为何不能同样直接计算？
+
+> [!tip]- 回答后核对
+> 总和初值 0，空循环返回 0 合理。平均要除以数量，数量为 0 会除零；应先定义无数据的结果并在除法前分支处理。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序中新增 `int average_score(const std::vector<int>& scores)`：空集合返回 `-1`，否则返回整数平均。验收：加分后的四项返回 `86`，空集合返回 `-1`，单项 `{100}` 返回 `100`。
+
+> [!hint]- 卡住时先看提示
+> 思路：函数签名用 `const` 引用避免复制；第一步先判断 `scores.empty()` 返回 `-1`，再用 `sum_scores` 累加后除以元素个数。注意别在空容器上做除法。
+
+> [!tip]- 参考方法与验收
+> 先 `if (scores.empty()) return -1;`，然后 `return sum_scores(scores) / static_cast<int>(scores.size());`。`static_cast<int>` 显式转换数量到 `int`；仅在元素数确定不超过 `int` 上界（本例最多一百项）时安全。`345 / 4` 舍弃小数得到 `86`。另建空容器与单项容器断言，先判断空再做除法。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

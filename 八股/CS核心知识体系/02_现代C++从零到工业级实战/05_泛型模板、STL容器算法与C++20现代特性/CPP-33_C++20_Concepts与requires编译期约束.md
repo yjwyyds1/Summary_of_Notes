@@ -63,6 +63,30 @@ flowchart LR
 
 先用 int 验证完全没有 size 的情况，再用 Mutable 验证只有非 const 成员的情况。Fake 表明签名完全符合也可以返回错误数字。约束中的 same_as 要求精确类型，若换成可转换要求就会放行更多实现，还要考虑转换时会不会丢值。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / Concepts 约束接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::same_as<T, U>` / `std::convertible_to<From, To>` | `<concepts>`（**C++20**） | `same_as` 要求两个类型**完全一致**（无隐式转换）；`convertible_to` 要求能隐式且显式转换为目标类型。 | **C++17 无 `<concepts>`**，需回退 `std::enable_if_t` / 尾置 `decltype`（SFINAE）；`convertible_to` 可能放行有符号→无符号收窄。 |
+| `std::integral<T>` / `std::floating_point<T>` / `std::totally_ordered<T>` | `<concepts>`（**C++20**） | 标准库内置概念：整数类型、浮点类型、支持完整 `< <= > >= == !=` 全序比较的类型。 | 简写函数模板 `auto add(std::integral auto a, std::floating_point auto b)` 中两个 `auto` **各自独立推导**。 |
+| `std::hash<T>{}(x)` | `<functional>`（C++11） | 标准哈希函数对象，返回 `std::size_t`；自定义类型默认无特化，故在 `HashablePrintable` 约束下被优雅排除。 | 仅用于检查可哈希语法存在性，不能证明哈希分布质量。 |
+| `std::sort(first, last)` | `<algorithm>`（C++98） | 对随机访问范围 `[first, last)` 原地排序，默认依赖 `operator<`。 | 用 `requires std::totally_ordered<T>` 约束 `sort_items()` 成员函数后，不支持 `<` 的 `Point` 仍可实例化外层类。 |
+| `std::vector<T>` / `.push_back()` / `.size()` / `.begin()` / `.end()` | `<vector>`（C++98） | 动态连续数组及常用成员函数；`size()` 返回 `std::size_t`。 | `std::vector<int>` 满足本课 `Sized` 概念，而缺少 `const size()` 的 `Mutable` 被拒绝。 |
+| `std::size_t` / `std::ostream` / `std::string` / `assert` | `<cstddef>` / `<iostream>` / `<string>` / `<cassert>` | 无符号长度类型、输出流（`{ os << x } -> std::same_as<std::ostream&>`）、字符串与运行期断言。 | `requires` 内部检查布尔条件时**必须写嵌套 `requires`**（`requires sizeof(T) >= 4;`），否则只检查语法合法性。 |
+| `concept` / `requires` 子句与表达式 | 核心语法（**C++20**） | 将隐含接口要求具名化并前置到重载决议；复用同一命名 Concept（原子约束同一性）才能触发 **Subsumption 包含关系**消除重载二义性。 | 约束只验证语法与返回类型，**不证明复杂度或业务语义正确**（如恒返 `42` 的 `Fake` 仍通过）。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | **本课必需**：启用 C++20 `concept`、`requires`、简写模板 `auto` 及 `<concepts>` 头文件。 | 用 `-std=c++17` 编译本课主实验与 `exp1`/`exp2`/`exp3` 会直接报错；仅 P073 的 SFINAE 对照在 C++17 可用。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格标准检查、指定输出文件名。 | 调用不满足约束的 `pt_box.sort_items()` 时，C++20 仅输出数行约束诊断而非数十行模板展开错误。 |
+| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归建目录、切换目录、执行当前目录程序。 | `static_assert` 在编译期静默校验 `LargeIntegral<int>` 与 `!LargeIntegral<short>`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

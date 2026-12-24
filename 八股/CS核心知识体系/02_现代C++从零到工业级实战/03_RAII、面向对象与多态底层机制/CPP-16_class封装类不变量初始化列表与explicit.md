@@ -64,6 +64,32 @@ flowchart LR
 
 class 默认把成员设为私有。public 后列出外部可以使用的操作。与类型同名且没有返回类型的是构造函数，小括号后的冒号引出成员初始化。这里 throw 表示拒绝创建无效订单，本课先跟踪合法输入，异常怎样传递在第 15 课展开。remaining 后面的 const 表示查询不会通过当前对象修改普通成员。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::invalid_argument` | `<stdexcept>`（C++98） | 表示实参违反前置条件/类不变量的标准异常（继承自 `std::logic_error`） | 构造失败时抛异常，调用方不会拿到半成品非法对象；捕获时按 `const std::invalid_argument&` |
+| `std::uint16_t` / `std::size_t` | `<cstdint>`(C++11) / `<cstddef>`(C++98) | 精确 16 位无符号整数（如端口号 1–65535） / 无符号大小类型 | 工程规范建议始终显式写 `#include <cstdint>`、`#include <cstddef>` 与 `std::` 前缀，勿依赖头文件间接引入 |
+| `std::move(s)` | `<utility>`（C++11） | 将按值接收的 `std::string s` 移入成员初始化列表 `: t_(std::move(s))` | 初始化列表在**函数体之前**原地构造，避开“先默认构造、再 `operator=` 赋值”的双重开销 |
+| `explicit` 构造与 `explicit operator bool()` | 语言关键字（C++98 / C++11） | 禁止单参构造发生隐式转换（如 `4096` 悄悄变 `SafeSize`）；`explicit operator bool()` 仅在 `if (p)` 等布尔上下文放行 | **避坑**：不加 `explicit` 的 `operator bool()` 会隐式提升为 `int`，导致 `p + 1` 这类荒谬代码也能编过 |
+| 委托构造 & NSDMI | 语言语法（C++11） | `PortRange(u16 s) : PortRange(s, s) {}` 复用主构造校验；`uint16_t begin_{1024};` 类内默认成员初始值 | 初始化顺序**永远按类内声明顺序**执行，与冒号列表书写顺序无关 |
+| `= default` 默认构造 | 语言语法（C++11） | 请求编译器生成默认实现（仅应用默认成员初始化器），意图清晰且不破坏类型平凡性 | 手写空体 `Foo() {}` 会让类型变为非平凡（non-trivial） |
+| `this` 指针与方法链 | 语言关键字（C++98） | 非静态成员函数的隐藏参数：非 `const` 函数为 `T* const`，`const` 函数为 `const T* const` | 解决形参/成员同名冲突；方法链（`calc.add(5).sub(3)`）**必须返回 `T&`（`return *this;`）**，按值返回会改到副本 |
+| `static inline` 静态成员 / 静态函数 | 语言关键字（C++98 / **C++17**） | 属于“类”本身，所有对象共享同一份；C++17 起 `static inline` 数据成员可在类内直接初始化 | 静态成员函数**没有 `this` 指针**，只能访问静态成员，推荐用 `ClassName::fn()` 调用 |
+| `friend` 友元函数/类 | 语言关键字（C++98） | 在类内精确授权某个外部函数或类访问本类 `private`/`protected` 成员 | 友元**不是成员函数、无 `this`、单向且不可传递/不可继承**；能走 `public` getter 就别开 `friend` |
+| `std::string` / `std::cout` / `assert` | `<string>` / `<iostream>` / `<cassert>` | 字符串 / 标准输出 / 运行期断言 | 尾部 `const` 成员函数（如 `int remaining() const`）才能被 `const` 对象调用；避免返回内部成员可写引用 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -Wall -Wextra -Wreorder` | 启用 C++20 及常用/额外告警；`-Wreorder` 专门警告初始化列表顺序与成员声明顺序不一致 | `-Wall` 已包含 `-Wreorder`；出现该告警说明成员可能按你没想到的顺序初始化（甚至引用未初始化成员） |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切换工作目录 / 指定输出名（如 `exp1`） / 运行当前目录程序 | 不加 `-o` 时默认输出 `a.out`（MinGW 为 `a.exe`） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -126,6 +152,51 @@ int main() {
 | 直接基类 | 基类列表书写顺序 | 交换初始化列表不会改变它 |
 | 非静态数据成员 | 成员在类中的声明顺序 | 用每个成员自己的构造日志验证 |
 | 构造函数体 | 上述初始化之后 | 体内赋值无法补救引用成员没有初始化 |
+
+### 补充热身：`struct Item` 与 `class Stock` 的封装边界
+
+| 对比维度 | `struct Item` | `class Stock` | 常见误区澄清 |
+| --- | --- | --- | --- |
+| 默认成员访问权限 | `public` | `private` | `struct` 也能写构造和成员函数 |
+| `const` 的两种位置 | `const int& cents`（参数） | `int quantity() const`（成员函数尾） | 前者限制参数引用写入；后者限制经当前对象修改普通成员 |
+| 查询返回 `int` vs `int&` | `int quantity() const` | 非 `const` 返回 `int&` | 返回值副本安全；返回可写 `int&` 可绕过接口破坏不变量 |
+| 负输入归零政策 | `Stock{-3}` 归零 | `take(-1)` 返回 `false` | “负输入归零”是特定接口政策，不是 C++ 语言规定 |
+
+**预测**　若 `Item item{"pen", 10}; Stock stock{item.initial}; Stock spare{item.initial};`，仅对 `stock` 先 `take(3)` 再 `take(8)`。`stock.quantity()`、`spare.quantity()`、`item.initial` 分别是多少？
+
+> [!tip]- 只划改点号左边的那份记录
+> 依次是 `7`、`10`、`10`。第二次出库前检查 `8 > 7` 立即失败，不修改库存；`spare` 和 `item.initial` 各自保存独立整数，不受影响。
+
+### 进阶常用语法与封装边界（`this` / 方法链 / 嵌套类型 / `static` / `friend`）
+
+写业务类时，还会高频遇到下面这组让接口更清晰、协作更有边界的机制：
+
+1. **三个易混的设计直觉**：
+   - **`= default` 优于手写空默认构造**：`Point() = default;` 语义明确且保留可能的平凡性（trivial）；手写 `Point() {}` 会让类型变成非平凡。
+   - **访问控制按“类”而非按“对象”**：`Point2d::distanceTo(const Point2d& other)` 里可以直接读 `other.m_x`——封装防的是类外代码破坏不变量，不是防同类对象互相读。
+   - **成员 vs 非成员口诀**：“离开该类型就不完整”的核心行为做成员函数（如 `multiply`、`fill`）；“沾边但不本质”的 I/O、提示文案、胶水格式化优先做非成员函数。
+2. **`this` 指针与方法链**：非静态成员函数内部隐藏着 `this` 指针（普通函数里是 `T* const`，`const` 函数里是 `const T* const`）。既能区分同名形参（`this->m_val = val;`），也能通过 `return *this;` 返回当前对象引用实现链式调用 `calc.add(5).sub(3)`（**注意必须返回 `Calc&`**，返回按值 `Calc` 会导致后续 `.sub(3)` 改在临时副本上）。
+3. **类内嵌套类型（Nested Types）**：只服务于本类的辅助 `enum` / `struct` / `using` 放进类内定义（外部写 `Counter::Mode`），避免污染外层命名空间。
+4. **`static` 成员变量与 `static` 成员函数**：属于整个“类”，所有实例共享一份。C++17 起可写 `static inline int s_alive{0};` 类内直接初始化（无需类外再定义）；静态成员函数**没有 `this` 指针**，只能访问静态成员，调用时推荐写 `Counter::alive()`。
+5. **`friend` 友元及其封装边界**：在类内声明 `friend void dump(const Counter& c);`（或 `friend class Helper;`），可为外部函数/类开一个精准访问 `private` 成员的后门。注意友元**不是成员函数**、**单向**、**不可传递**、**不可继承**；除流输出 `operator<<` 或极少数紧耦合协作者外应克制使用，能通过 `public` 只读 getter 完成的绝不开友元。
+
+```cpp
+class Calc {
+public:
+    enum class Mode { normal, clamped };        // 嵌套类型：仅服务于 Calc
+private:
+    int value_{0};
+    Mode mode_{Mode::normal};
+    static inline int s_ops{0};                 // C++17：所有 Calc 共享的操作计数
+public:
+    Calc() = default;
+    Calc& add(int v) { value_ += v; ++s_ops; return *this; } // 返回引用支持方法链
+    Calc& sub(int v) { value_ -= v; ++s_ops; return *this; }
+    static int total_ops() { return s_ops; }    // 无 this，只能访问 static 成员
+    friend int peek_value(const Calc& c);       // 友元：精准授权读取 private
+};
+int peek_value(const Calc& c) { return c.value_; } // 调用: Calc c; c.add(5).sub(3);
+```
 
 ## 用同一条规则解释更多情况
 
@@ -456,6 +527,140 @@ PortRange: [8080, 8080]
 > 试着取消 `reserve_mem(4096);` 或 `int x = p + 1;` 的注释后重新编译，编译器会在编译期直接拦下这两类隐式转换 Bug。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方 `Item` 与 `Stock` 对照程序（`C++17 教学对照示例`），最低通关要求：分清 `struct`/`class` 默认权限、初始化列表先于函数体、尾部 `const` 查询与类不变量，并完成 `can_take` 复用练习。
+
+```cpp
+#include <cassert>
+#include <iostream>
+#include <string>
+
+struct Item { // struct 默认公开，表示一份简单输入记录
+    std::string name;
+    int initial;
+}; // 类型定义末尾必须有分号
+
+class Stock {
+private:
+    int quantity_; // 只允许经过类的接口修改，维持非负约束
+public:
+    explicit Stock(int initial) : quantity_{0} { // 先初始化成员，再运行函数体
+        if (initial >= 0) {
+            quantity_ = initial; // 本例政策：负输入归零，合法输入原样接收
+        }
+    }
+    bool take(int amount) {
+        if (amount < 0 || amount > quantity_) {
+            return false; // 拒绝之前不修改成员
+        }
+        quantity_ = quantity_ - amount;
+        return true;
+    }
+    int quantity() const { // 尾部 const 让只读 Stock 也能调用查询
+        return quantity_;  // 返回值副本，不暴露可写成员引用
+    }
+};
+
+int main() {
+    Item item{"pen", 10};
+    Stock stock{item.initial};
+    bool first{stock.take(3)};
+    bool second{stock.take(8)};
+    assert(first && !second);
+    assert(stock.quantity() == 7);
+    const Stock empty{-3};
+    assert(empty.quantity() == 0);
+    std::cout << item.name << " quantity=" << stock.quantity() << '\n';
+    return 0;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> `struct` 和 `class` 有哪些语言差别？为何分别用于 `Item` 和 `Stock`？
+
+> [!tip]- 回答后核对
+> 二者都能包含成员函数和访问控制；`struct` 成员默认 `public`，`class` 默认 `private`。`Item` 传递公开数据，`Stock` 通过构造和 `take` 维护非负约束；选择依据是接口语义，不能说 `struct` 无法封装。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> `Stock stock{10};` 到 `take(3)`、`take(8)` 的状态如何变化？
+
+> [!tip]- 回答后核对
+> 构造先初始化 `quantity_` 为 0，再接受非负的 10；`take(3)` 成功变为 7；`take(8)` 在减法前被拒绝，仍为 7。输出 7 需要两次调用的控制流都正确。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> 上述 `Stock` 的类不变量是什么？`private` 是否足够保证它？
+
+> [!tip]- 回答后核对
+> 不变量是库存非负；构造将负输入归零，`take` 拒绝负数和超额，才维持约束。`private` 只限制外部通过成员名直接访问，类内部写错减法仍可能破坏状态。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> `quantity() const` 为什么能在 `const Stock` 上调用？返回 `int&` 又会如何？
+
+> [!tip]- 回答后核对
+> 尾部 `const` 表示查询不通过该路径修改普通成员，所以可对只读对象调用。当前返回 `int` 副本安全；若从非 `const` 查询返回可写成员引用，调用者可绕过 `take` 把库存写负，破坏封装。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> `take` 的 `amount` 按值传递，为什么仍能修改 `stock`？
+
+> [!tip]- 回答后核对
+> `amount` 是独立整数形参，但成员函数还针对调用它的 `Stock` 对象执行，直接修改该对象的 `quantity_`。按值传递参数不代表整个成员函数没有副作用。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 负库存输入归零是 C++ 的规定吗？如何判断这个接口是否适合业务？
+
+> [!tip]- 回答后核对
+> 不是，是本例构造函数明确实现的政策。需要拒绝错误输入的业务应设计可观察的失败方式（例如抛异常或工厂函数返回错误），不能静默沿用归零。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序的 `Stock` 中增加 `bool can_take(int amount) const` 查询，并让 `take` 复用它。验收：只读 `Stock{5}` 对 `0`、`5` 返回 `true`，对 `-1`、`6` 返回 `false`；对可写 `Stock{5}` 出库 `5` 后数量为 `0`。
+
+> [!hint]- 卡住时先看提示
+> 思路：先写 `const` 成员函数 `can_take`，只做条件判断不改成员变量；再让 `take` 在开头调用它，失败立即返回 `false`，成功才扣减库存。
+
+> [!tip]- 参考方法与验收
+> `can_take` 返回 `amount >= 0 && amount <= quantity_`；`take` 中 `if (!can_take(amount)) return false;`，通过后执行原减法。查询必须带 `const`，才能被只读对象调用；它不修改数量。对独立对象测试边界，并将 `take` 调用保存在断言外，防止断言关闭后操作被跳过。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

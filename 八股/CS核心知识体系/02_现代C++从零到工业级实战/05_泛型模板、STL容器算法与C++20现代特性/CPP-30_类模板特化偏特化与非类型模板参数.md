@@ -64,6 +64,33 @@ flowchart LR
 
 从右往左读两个易混类型。const int* 是指向只读整数的指针，能被 T* 匹配，T 为 const int。int* const 是指针自身不可改，它作为显式模板实参时顶层限定仍在，故本例选主模板。若存在多个互不更特化的匹配候选，会产生歧义。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 模板与萃取接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::array<T, N>` | `<array>`（C++11） | 定长连续数组；`N` 为编译期 `std::size_t` 非类型模板参数（NTTP），可直接参与模板推导 `sum(const std::array<T, N>&)`。 | `array<int, 3>` 与 `array<int, 4>` 是完全不同的类型；零堆分配，对象大小随 `N` 线性变化。 |
+| `std::size_t` | `<cstddef>`（C++98） | 无符号大小与数组长度类型，常用作 NTTP 维度参数。 | `std::size_t` 不可直接替换为有符号 `int` 参与无检查混合比较。 |
+| `std::same_as<A, B>` | `<concepts>`（**C++20**） | C++20 概念，检查 `A` 与 `B` 是否为完全相同的类型（双向满足）。 | 实验 3 用它验证 `FloatBox<+0.0>` 与 `FloatBox<-0.0>` 类型不同（浮点 NTTP 按位模式区分）；**C++17 无此头文件**，改用 `std::is_same_v<A, B>`。 |
+| `std::is_pointer_v<T>` / `std::remove_reference_t<T>` / `std::remove_cv_t<T>` / `std::true_type` / `std::false_type` | `<type_traits>`（C++11 / `*_t` C++14 / `*_v` C++17） | 编译期类型特征查询与剥离：`remove_reference_t` 先去引用再查指针；`remove_cv_t` 只去最外层（顶层）`const`/`volatile`，不剥离 `const int*` 的底层 `const`；`true_type`/`false_type` 是自定义萃取常用基类。 | 规范化顺序极易出错：`is_pointer_v<int*&>` 为 `false`，先去引用才为 `true`。 |
+| `std::optional<T>` / `std::nullopt` / `.has_value()` / `.value_or(def)` | `<optional>`（**C++17**） | 巩固自测中用于表达查找“命中值或空缺”，分离合法零值 `0` 与查无结果。 | `value_or` 返回兜底值可能混淆状态；`value()` 为空时抛 `bad_optional_access`。 |
+| `std::vector<T>` | `<vector>`（C++98） | 动态数组，配合模板参数 `Predicate` 示范通用查找回调 `first_match`。 | 传 lambda 模板参数优于过早使用 `std::function`（零类型擦除开销）。 |
+| `std::string` / `std::string_view` / `std::cout` / `std::boolalpha` / `assert` | `<string>` / `<string_view>`（C++17） / `<iostream>` / `<cassert>` | 字符串值、零分配只读字符视图（`std::string(sv)` 构造函数为 `explicit`，需显式转换以暴露堆分配成本）、输出与布尔字面格式、运行期断言。 | `static_assert` 在编译期零开销校验特化匹配结果。 |
+| `std::strcmp(a, b)` | `<cstring>`（C++98） | 按字典序比较两个以 `'\0'` 结尾的 C 字符串，相等返回 `0`，`a < b` 返负数，`a > b` 返正数。 | 不能用 `>`/`==` 直接比较 `const char*`（那是在比较指针地址而非字符串内容）。 |
+| `__cplusplus` 宏 | 语言内置预定义宏（C++98 起） | 指示当前编译模式所遵循的 C++ 标准版本整型值（`201103L` / `201402L` / `201703L` / `202002L`）。 | Windows MSVC 默认报告旧值 `199711L`，需加编译选项 `/Zc:__cplusplus` 才反映真实标准。 |
+| C++20 Structural Type NTTP | 核心语法（**C++20**） | C++20 允许满足结构化类型条件的字面类（如 `struct FixedString`，所有非静态数据成员必须 `public` 且非 `mutable`）与浮点数作非类型模板参数。 | **C++17 不支持**浮点或自定义类作 NTTP（仅支持整数、枚举、指针、引用等）；把 `struct` 改 `class` 变私有成员会直接编译报错。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准（实验 3 `FixedString`/浮点 NTTP 与 `<concepts>` 的 `std::same_as` **必需**）。 | 巩固自测中的 `first_match` + `std::optional` 是 **C++17 对照示例**，用 `-std=c++17` 即可编译。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格报错非标准扩展、指定输出文件名。 | 模板定义通常须放头文件以便实例化点可见；函数模板不支持偏特化，需转交类模板静态成员或改写重载。 |
+| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归创建目录、进入实验目录、从当前目录执行程序。 | 保留 `assert`，勿定义 `NDEBUG`。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -113,6 +140,33 @@ int main() {
 | 类模板实参 | 有无适用的显式特化 | 否则检查可见的偏特化 |
 | 多个偏特化匹配 | 能否选择唯一更特化者 | 不能唯一选择就报告歧义 |
 | 函数模板部分定制 | 函数模板不支持偏特化 | 考虑重载或交给类模板 |
+
+### 补充：类模板常见语法边界与标准宏速查
+
+1. **类模板不可按参数个数“重载”同名**：函数模板可以同时定义 `f(T)` 与 `f(T, S)`，但类模板**不行**——同时写 `template<class T> class Pair` 与 `template<class T, class S> class Pair` 会直接报重定义错误。需要改用不同类名（如 `Pair1` / `Pair`），或给第二个参数设置默认模板参数（如 `template<class T, class S = T> class Pair`）。
+2. **继承依赖基类模板时的名字查找坑**：当类模板继承另一个依赖模板参数的基类（例如 `template<class S> class StringValuePair : public Pair<std::string, S>`）时，基类在第一阶段语法检查中不会自动参与无限定名字查找。在派生类成员函数内直接写 `first()` 可能编译报错，必须写 **`this->first()`** 或 **`Pair<std::string, S>::first()`**。此外，若构造入口接收 `std::string_view` 而基类存 `std::string`，因 `std::string(std::string_view)` 是 `explicit` 构造，须显式写 `static_cast<std::string>(key)`，让可能触发的堆分配在源码里清晰可见。
+3. **函数模板全特化的直觉场景**：如通用 `myMax(T a, T b)` 比较 `const char*` 时，默认 `a > b` 比的是指针地址而非字典序；此时可写全特化或普通非模板重载 `const char* myMax(const char* a, const char* b)` 内部调用 `std::strcmp(a, b)`（工程上更推荐普通重载，避免前文实验 2 的全特化被截胡陷阱）。
+4. **快速确认编译器实际启用的标准版本**：
+
+| `__cplusplus` 值 | 对应 C++ 标准 | 备注 |
+| --- | --- | --- |
+| `>= 202002L` | C++20 或更高 | 支持 `FixedString`/浮点 NTTP 与 `<concepts>` |
+| `201703L` | C++17 | 支持 `std::optional`、`std::string_view`、CTAD、`*_v` |
+| `201402L` | C++14 | 支持 `std::make_unique`、`*_t` |
+| `201103L` | C++11 | 支持 `unique_ptr`、移动语义、`static_assert` |
+
+### 补充热身：从具体函数到 `first_match` 模板回调
+
+写泛型查找函数时，可按三步渐进抽象：
+
+1. **先写具体函数**：`std::optional<int> first_at_least(const std::vector<int>& xs, int limit)`，命中即返回，遍历完返回 `std::nullopt`（分离“查无结果”与“合法零值 `0`”）。
+2. **再把判断规则变成模板参数**：`template<class Predicate>`，传入普通函数或 lambda 闭包，无需一上来套 `std::function`（避免不必要的类型擦除成本）。
+3. **最后把元素类型也抽成 `T`**：得到 `template<class T, class Predicate> std::optional<T> first_match(const std::vector<T>& values, Predicate predicate)`。
+
+**预测**　有 `int threshold = 5; auto at_least = [threshold](int v) { return v >= threshold; }; threshold = 10;`。在 `{2, 6, 10}` 中调用 `first_match(values, at_least)` 命中几？若把创建 `at_least` 的语句挪到 `threshold = 10;` 之后呢？
+
+> [!tip]- 找出复制发生在哪一行
+> 先创建再修改，`at_least` 内部副本冻结为 `5`，命中 `6`；后创建则复制 `10`，命中 `10`。如果把 `[threshold]` 改成空捕获 `[]`，函数体读取局部变量会直接编译失败。
 
 ## 用同一条规则解释更多情况
 
@@ -848,6 +902,132 @@ sizeof(StaticRing<int, 4>) = 24, sizeof(StaticRing<int, 8>) = 40
 > 把第 8 行的 `struct FixedString` 临时改成 `class FixedString`（让 `data` 变成 `private` 成员）并重新编译，编译器会立刻在第 16 行报错：`FixedString<...> is not a structural type`。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方模板回调 + `std::optional` 对照程序（`C++17 教学对照示例`），最低通关要求：说清模板推导时机、值/引用捕获差别以及 `std::optional<int>{0}` 与 `std::nullopt` 的区别，并完成字符串长度筛选练习。
+
+```cpp
+#include <iostream>
+#include <optional>
+#include <vector>
+
+template<class T, class Predicate>
+std::optional<T> first_match(const std::vector<T>& values, Predicate predicate) {
+    for (const T& value : values) {
+        if (predicate(value)) return value; // 复制元素，不返回悬垂引用
+    }
+    return std::nullopt;
+}
+
+int main() {
+    const std::vector<int> values{2, 6, 10};
+    int threshold = 5;
+    const auto at_least = [threshold](int value) {
+        return value >= threshold; // 保存创建闭包时的 5
+    };
+    threshold = 10;
+    const auto snapshot = first_match(values, at_least);
+    const auto current = first_match(values, [&threshold](int value) {
+        return value >= threshold; // 读取活着的外部 10
+    });
+    const auto missing = first_match(values, [](int value) { return value > 100; });
+    const auto zero = first_match(std::vector<int>{0}, [](int value) { return value == 0; });
+    std::cout << "snapshot=" << snapshot.value_or(-1)
+              << " current=" << current.value_or(-1) << '\n';
+    std::cout << "missing=" << missing.has_value()
+              << " zero_present=" << zero.has_value() << '\n';
+    const bool ok = snapshot && *snapshot == 6 && current && *current == 10
+        && !missing && zero && *zero == 0
+        && !first_match(std::vector<int>{}, at_least);
+    return ok ? 0 : 1;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> `template<class T, class Predicate>` 是何时选择类型的？
+
+> [!tip]- 回答后核对
+> 调用时编译器推导并实例化具体类型，不是运行时字符串分派。实例化后的运算必须合法；本例要求谓词可调用且结果可判断真假、`T` 可复制构造返回值。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> 外部 `threshold` 从 5 变 10 后，值捕获与引用捕获分别找到什么？
+
+> [!tip]- 回答后核对
+> 值捕获闭包保留 5，首个匹配为 6；引用捕获读取活着的外部 10，首个匹配为 10。引用捕获不延长变量寿命，不能带出局部作用域后继续调用。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 新学
+
+> [!question] 检查 3/6
+> `optional<int>{0}` 与 `nullopt` 有何区别？
+
+> [!tip]- 回答后核对
+> 前者包含合法值 0，`has_value` 和条件判断为真；后者没有值。只有有值时才可 `*` 解引用；`value` 在空时抛异常，`value_or` 返回默认值但可能丢失状态信息。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 巩固
+
+> [!question] 检查 4/6
+> `first_match` 返回之后，销毁输入 `vector` 会使返回值悬垂吗？
+
+> [!tip]- 回答后核对
+> 不会，本接口复制匹配元素到 `optional<T>`，返回结果独立拥有该 `T`。若 `T` 本身含借用指针仍须分析目标寿命；按值返回不等于深复制所有间接资源。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> `[pointer]` 捕获原始指针能否替代 `shared_ptr` 来延长资源寿命？
+
+> [!tip]- 回答后核对
+> 不能。值捕获只复制指针地址，不取得或共享目标所有权；目标先销毁仍悬垂。复制 `shared_ptr` 才复制共享所有权，但也要避免循环。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 新学
+
+> [!question] 检查 6/6
+> 查找无匹配与读取文件无权限，是否都适合只返回 `nullopt`？
+
+> [!tip]- 回答后核对
+> 无匹配可作为正常缺席；无权限有重要失败原因，全压成空会失去诊断能力。应根据接口需要用明确错误对象或异常区分，`optional` 本身不携带错误类别。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 用上方 `first_match` 查询 `std::vector<std::string>{"dev", "production", "test"}` 中第一个长度至少 `limit` 的字符串，`limit = 5` 应返回 `"production"`。用值捕获保存 `5`，再把外部 `limit` 改 `20`，结果仍应相同；验证空容器无结果、长度 `0` 能找到空字符串 `""`。
+
+> [!hint]- 卡住时先看提示
+> 思路：谓词 Lambda 用值捕获 `[limit]`，确保后续修改外部 `limit` 不影响已捕获的值。断言时先确认 `optional` 有值再取 `*res`。
+
+> [!tip]- 参考方法与验收
+> 包含 `<string>`，lambda 参数写 `const std::string&`，按值捕获 `std::size_t limit`；模板推导 `T` 为 `std::string`，返回 `std::optional<std::string>`。先判断再读取，比较结果内容。空 `vector` 循环不执行，返回 `std::nullopt`；空字符串匹配长度至少 0，不能误判为没有值。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

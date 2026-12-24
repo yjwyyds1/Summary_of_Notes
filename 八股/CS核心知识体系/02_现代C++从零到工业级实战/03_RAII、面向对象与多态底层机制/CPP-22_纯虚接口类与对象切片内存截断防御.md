@@ -63,6 +63,33 @@ flowchart LR
 
 等于零的纯虚声明要求具体派生类提供最终覆盖。数组里是指向 Rule 的指针，存它们不会制造新的基类对象。a 和 b 在数组之前声明，反序离开时先销毁数组。如果改成把指针带回调用者，原对象却是本函数的局部量，就需要重新设计所有权。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::array<T, N>` | `<array>`（C++11） | 编译期定长连续数组，零堆分配，不退化为指针；支持范围 `for` 与 `.size()`。 | 本课 `std::array<const Rule*, 2>` 仅存放借用地址，不会复制对象，也不负责 `delete`。 |
+| `std::vector<T>` / `.push_back(v)` | `<vector>`（C++98） | 动态连续数组；`push_back` 将元素拷贝或移动追加至末尾（均摊 `O(1)`，可能触发扩容）。 | 存多态基类值 `vector<Base>` 会发生对象切片；应存 `vector<unique_ptr<Base>>`（或仅在确保寿命时存观察指针）。 |
+| `std::unique_ptr<T>` / `std::make_unique<T>(args...)` | `<memory>`（C++11 / C++14） | 独占拥有动态分配的多态对象，析构时自动经由 `default_delete<T>` 调用 `delete`。 | `unique_ptr<IShape>` 不可复制，需要拷贝多态对象时通过虚函数 `clone()` 返回新 `unique_ptr<IShape>`。 |
+| `std::string` / `std::to_string(val)` | `<string>`（C++98 / C++11） | `std::string` 管理变长字符序列（支持 `+` 拼接）；`std::to_string` 将整数/浮点转为十进制字符串。 | 64 位 libstdc++ 下 `sizeof(std::string)` 常见为 32B，具体字节数属实现细节，不可写死进协议。 |
+| `std::cout` / `std::ostream` / `friend operator<<` | `<iostream>`（C++98） | 标准输出流及流基类引用；因 `operator<<` 左操作数为 `std::ostream&`，只能写成非成员（常为 `friend`）函数，无法直接标 `virtual`，工程中常令其转发给虚成员 `print(std::ostream&) const`。 | 用 `'\n'` 代替 `std::endl` 减少不必要刷新；返回 `std::ostream&` 以支持链式输出 `std::cout << a << b`。 |
+| `assert(expr)` | `<cassert>`（C++98） | 运行期断言宏；表达式为假时中止程序并定位失败行。 | 若编译期定义 `-DNDEBUG`，所有 `assert` 会被移除。 |
+| `virtual ... = 0` / `= delete` / `static_cast<T>` | 核心语法（`= delete` C++11） | `= 0` 声明纯虚函数使类成为抽象类（禁止直接实例化）；`= delete` 删除拷贝构造/赋值防止部分切片（Core Guidelines C.67）；`static_cast<L*>(&d)` 沿继承链做静态向上转型。 | **纯虚析构 `virtual ~Marker() = 0;` 仍必须在类外提供定义**（如 `inline Marker::~Marker() = default;`），否则通过编译但链接时报 `undefined reference`；普通纯虚函数也可以在类外提供可选默认实现供派生类显式调用 `Base::fn()`，但类本身**依然是抽象类**。 |
+| `dynamic_cast<T>(expr)` | 核心语法（RTTI，C++98） | 多态类型（至少含一个虚函数）的运行期安全下行/交叉转型。 | 指针版失败返回 `nullptr`，引用版失败抛 `std::bad_cast`（详讲见 [[CPP-23_四种显式类型转换与RTTI边界]]）；若业务代码频繁依赖它，往往意味着接口缺少虚函数。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准编译；本课纯虚接口与 `make_unique` 在 C++17 下同样可用（`-std=c++17`）。 | 核对目标工程标准版本，避免混入更高版本特性。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` | `-O2` 二级优化；`-Wall -Wextra` 开启全面警告；`-pedantic-errors` 将非标准扩展视为错误。 | **重要避坑**：对象切片即使打开 `-Wall -Wextra` 也不一定会报警，必须靠抽象类或 `= delete` 从类型层拦截。 |
+| `-c` | **仅编译与汇编**，生成可重定位目标文件 `.o`，**跳过链接阶段**。 | 实验 3 用 `-c` 验证纯虚析构缺失定义时单文件编译能过、执行下一步 `g++ exp3.o -o exp3` 链接时才报 `undefined reference`。 |
+| `-o <file>` | 指定输出文件名（`.o` 或可执行程序）。 | 第二步只传 `.o` 时，`g++` 会调用链接器 `ld` 合并标准库生成可执行文件。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、条件串联切换目录、从当前目录执行二进制文件（Bash / PowerShell）。 | 链接失败提示 `collect2: error: ld returned 1 exit status` 说明某符号只有声明没有定义。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -114,6 +141,50 @@ int main() {
 | 基类指针数组 | 通过有效指针可派发 | 本例借用，调用者维护寿命 |
 | 基类引用参数 | 绑定原对象 | 只在约定的调用期内使用 |
 | 独占指针容器 | 持有动态创建的实际对象 | 第 26 课回访，检查基类销毁方式 |
+
+### 补充：纯虚函数默认实现、虚继承构造顺序与多态流输出
+
+#### 1. 普通纯虚函数也可以提供默认实现
+
+很多初学者误以为 `= 0` 就不能写函数体。实际上**纯虚函数允许在类外提供定义**，只是类本身**依然是抽象类**，派生类仍必须显式覆盖；派生类在覆盖体内可通过 `Base::fn()` 显式复用这份默认实现：
+
+```cpp
+#include <iostream>
+struct ShapeBase {
+    virtual ~ShapeBase() = default;
+    virtual void draw() const = 0;                 // 纯虚：ShapeBase 仍不可实例化
+};
+inline void ShapeBase::draw() const {              // 可选默认实现（与纯虚析构“必须定义”不同）
+    std::cout << "[default border] ";
+}
+struct Box : ShapeBase {
+    void draw() const override {
+        ShapeBase::draw();                         // 显式限定调用默认实现（绕过虚派发）
+        std::cout << "Box\n";
+    }
+};
+```
+
+> 对比记忆：**普通纯虚函数**的函数体是“可选的共享默认逻辑”；**纯虚析构函数**的函数体是“强制必须提供的析构链终点”（缺定义会在链接期报错，见下文实验 3）。
+
+#### 2. 菱形继承：普通双继承 vs `virtual` 虚继承
+
+面对 `AnimalBase` → `Bird` / `Horse` → `Pegasus` 菱形结构时，是否给中间层加 `virtual` 会直接改变内存布局与构造顺序：
+
+| 对比维度 | 普通继承（无 `virtual`） | 虚继承（`class Bird : virtual public AnimalBase`） |
+| --- | --- | --- |
+| `AnimalBase` 子对象份数 | **2 份**（各自独立） | **1 份**（两条路径共享同一地址，见 P047） |
+| `AnimalBase` 构造次数 | 2 次 | **1 次** |
+| 直接访问 `AnimalBase` 成员 | 二义性编译错误 | 唯一无歧义 |
+| 谁负责初始化 `AnimalBase` | 各中间层各自初始化自己那一份 | **最派生类 `Pegasus` 直接初始化**（中间层初始化器在构造 `Pegasus` 时被忽略） |
+
+构造执行顺序固定为：**虚基类 `AnimalBase` → 非虚基类按声明顺序（`Bird` → `Horse`）→ 最派生类 `Pegasus`**；析构严格逆序。
+
+#### 3. 接口类约定与多态 `operator<<` 惯用法
+
+- **纯接口类（Interface Class）**：通常不带成员变量、成员函数全为纯虚、配备 `public virtual` 析构（如 `ILogger`），只声明契约而不耦合实现，便于依赖倒置与测试替身（Mock）注入。
+- **多态流输出**：`operator<<` 左操作数是 `std::ostream&`，不能写成成员虚函数。标准做法是在基类提供 `friend std::ostream& operator<<(std::ostream& out, const Shape& s) { return s.print(out); }`，把实际打印工作转发给虚成员 `print(std::ostream&) const`。
+- **下行转换提醒**：从 `Shape*` / `Shape&` 挑出具体 `Circle` 独有接口需用 `dynamic_cast`（指针失败返 `nullptr`，引用失败抛 `std::bad_cast`）；但频繁 `dynamic_cast` 往往是设计信号，应优先考虑将行为抽象为虚函数（完整规则见 [[CPP-23_四种显式类型转换与RTTI边界]]）。
 
 ## 用同一条规则解释更多情况
 

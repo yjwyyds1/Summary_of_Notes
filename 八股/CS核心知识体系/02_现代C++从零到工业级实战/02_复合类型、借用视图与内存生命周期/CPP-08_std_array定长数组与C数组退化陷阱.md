@@ -59,6 +59,32 @@ flowchart LR
 
 using Book = … 为已有类型取一个更短的名字。`std::array<int,3>` 把元素类型和个数同时写进类型。把参数改成四个档位再尝试调用 sum，观察类型不匹配。C 风格形参 int a[3] 会被调整为指针，函数里 sizeof(a) 得到指针大小。用 const int (&a)[3] 则是绑定到整个数组的引用。这里加法假定三项总和可表示。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::array<T, N>` | `<array>`（C++11） | 定长连续序列容器（元素直接内嵌对象内，支持值拷贝、`==`、按值返回）；`.size()` 返回编译期常量 `N`、`.data()` 返回首指针、`.begin()`/`.end()` 返回迭代器 | 同族：`.at(i)`（越界抛异常）、`.front()`/`.back()`（**零长度 `N==0` 禁止调用**）、`.fill(val)`；C++17 支持类模板参数推导 `std::array a{1,2,3};`；默认未加 `{}` 时内置类型成员可能是未初始化值 |
+| `std::to_array(c_arr)` | `<array>`（C++20） | 将原生定长数组 `T[N]` 一键拷贝转换为 `std::array<std::remove_cv_t<T>, N>` | **不能**用于已退化为指针的 `T*` 参数；C++17 下需手动写 `std::array<int, 3>{...}` |
+| `std::get<I>(arr)` | `<array>`（C++11） | 编译期按索引 `I` 访问 `std::array` 元素（`I >= N` 直接触发 `static_assert` 报错） | 只接受编译期常量下标 `I`，运行期下标请用 `.at(i)` 或 `arr[i]` |
+| `std::sort(first, last)` | `<algorithm>`（C++98；**C++20 支持 `constexpr`**） | 对 `[first, last)` 左闭右开区间就地升序排序，无返回值 | 默认用 `<` 比较；实验 2 在 `constexpr` 函数内调用 `std::sort` 需要 C++20 |
+| `std::size_t` / `std::uintptr_t` | `<cstddef>` / `<cstdint>`（C++98 / C++11） | 无符号大小/长度模板参数类型 / 可存指针值的无符号整数 | 配合 `reinterpret_cast` 比较 `c_arr + 1`（步长 `sizeof(T)`）与 `&c_arr + 1`（步长 `sizeof(T)*N`） |
+| `std::size(c)` / `static_assert(cond)` | `<iterator>`（C++17） / 语言关键字（C++11 / C++17 单参） | 统一获取原生数组或标准容器的元素个数；编译期断言不成立直接中断编译 | 配合枚举哨兵：`static_assert(std::size(cost) == max_potions);`，增删枚举项忘改数组当场报错 |
+| `std::reference_wrapper<T>` | `<functional>`（C++11） | 把引用包装成可拷贝、可赋值的对象，使 `std::array` / `std::vector` 能“存放引用” | `.get()` 返回 `T&`；**易错**：`refs[0] = y;` 是**重新绑定**到 `y`，而非给原对象赋值 |
+| `std::random_device` / `std::mt19937` / `std::uniform_int_distribution<T>` | `<random>`（C++11） | 硬件/系统熵源播种 + 梅森旋转伪随机引擎 + `[min, max]` 闭区间均匀整数分布 | 替代存在取模偏差且种子粗糙的 C 风格 `rand() % n`；引擎建议做成局部/模块 `static` 避免每次重建 |
+| `std::cout` / `std::boolalpha` / `assert` | `<iostream>` / `<cassert>`（C++98） | 标准输出与布尔文字操纵器 / 运行期断言 | 接 C 接口统一写 `cpp_arr.data(), cpp_arr.size()`，不要写 `&cpp_arr[0]`（空数组更安全） |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp-08` / `cd ~/cs-lab/cpp-08` | 递归建目录 / 切换工作目录 | 分两步执行便于观察每步结果 |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`std::to_array`、`constexpr std::sort` 必需）及严格告警 | `-Wall` 会触发 `-Wsizeof-array-argument` 警告，提醒 `int arr[5]` 形参已退化为 `int*` |
+| `-o <文件名>` / `./` | 指定输出可执行文件 / 运行当前目录程序 | 大型定长数组（如几 MB）不宜放局部栈上的 `std::array`，应改用 `std::vector` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -101,6 +127,19 @@ int main() {
 | int (&a)[3] | 对整个原生数组的引用 | 长度不匹配会被拒绝 |
 | const std::array<int,3>& | 完整数组对象类型 | 不能把另一长度作为相同类型 |
 | 指针与长度 | 两项信息独立 | 调用者可能提供不一致的数字 |
+
+### 实用补遗：枚举哨兵防失同步、`reference_wrapper` 与现代随机数
+
+- **平行数组 + 枚举哨兵 + `static_assert`**：用同一套枚举下标索引多张定长查找表时，在末尾放哨兵项 `max_potions` 并写 `static_assert(std::size(cost) == max_potions);`，谁改了枚举却忘了补数组表项，编译期立刻拦截。
+- **用 `std::reference_wrapper<T>` 存放“引用数组”**：C++ 禁止声明真正的引用数组（`int& refs[2];` 编译失败），需要容器存别名时可用 `std::array<std::reference_wrapper<int>, 2> refs{x, y};`；通过 `refs[0].get() = 10;` 修改目标，而 `refs[0] = y;` 会把该槽位**重新绑定**到 `y`（不改写 `x`）。
+- **现代 C++ 随机数（替代 `rand() % n`）**：涉及随机打乱或随机抽样时，用 `<random>` 组合引擎与分布，避免取模偏差：
+
+```cpp
+// #include <random>
+static std::mt19937 rng{std::random_device{}()};       // 播种一次，重复复用
+std::uniform_int_distribution<int> dist{1, 100};       // 闭区间 [1, 100] 均匀分布
+int roll = dist(rng);
+```
 
 ## 用同一条规则解释更多情况
 

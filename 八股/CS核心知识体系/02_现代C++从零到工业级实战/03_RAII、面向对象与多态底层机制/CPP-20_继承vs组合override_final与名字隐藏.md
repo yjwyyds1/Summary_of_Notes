@@ -64,6 +64,29 @@ flowchart LR
 
 public 继承允许把 MemorySink 当作 Sink 使用。send 是虚函数，override 要求签名确实覆盖基类的虚函数。保存记录这件事由 vector 成员负责，外部没有任意删数据的接口。若基类的约定只要求报告是否接受，这个实现可以拒绝负值。若约定要求接受任意整数，派生类自行收窄输入就违反约定。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 容器接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::vector<int>` | `<vector>`（C++98） | 动态连续数组；本课用作私有组合 `storage_`（暴露 `push`/`pop`/`top`/`size`），对比公有继承泄露 `insert`/`begin` 等危险接口；`.at(i)` 带越界检查（越界抛 `std::out_of_range`） | **两大避坑**：① `back()`/`pop_back()` 对空容器是 UB，真实栈接口需先判 `empty()`；② `std::vector<int>(5, 1)` 是 5 个 `1`，而 `{5, 1}` 会优先匹配 `std::initializer_list` 生成 2 个元素 |
+| `std::initializer_list<T>` | `<initializer_list>`（**C++11**） | 轻量的只读花括号列表视图（`.size()` / `.begin()` / `.end()`），让自定义类型支持 `Obj{1, 2, 3}` 初始化与赋值 | **三大坑**：① 元素是 `const T`，不能移动（`unique_ptr` 无法放入）；② `{...}` 重载优先级极高；③ **不可**保存为成员变量或返回（指向临时底层数组，离开语句即悬空） |
+| `std::unique_ptr<T>` / `std::make_unique<T>` | `<memory>`（C++11 / C++14） | 独占智能指针及其工厂函数；用于需要多态或打破头文件循环依赖的**组合**关系 | 自动 `delete`，免手写析构与三五法则；区别于代表**聚合/关联**的非拥有裸指针 `T*` |
+| `std::invalid_argument` / `std::runtime_error` / `std::exception` | `<stdexcept>`（C++98） | 标准异常体系（巩固自测 `Gate` 容量为 0 抛 `invalid_argument`，`require` 失败抛 `runtime_error`） | 捕获统一用 `catch (const std::exception& e)`，用 `e.what()` 输出原因到 `std::cerr` |
+| `std::size_t` / `std::string` / `std::cout` / `std::cerr` / `assert` | `<cstddef>` / `<string>` / `<iostream>` / `<cassert>` | 无符号计数（`Gate::finish()` 须先判 `pending_ == 0` 防下溢） / 字符串 / 输出与错误流 / 运行期断言 | 基类只要打算被多态继承，析构函数必须写成 `virtual ~Base() = default;` |
+| `virtual` / `override` / `final` / `using Base::log;` | 语言关键字（C++98 / C++11） | `override` 编译期校验签名完全匹配基类虚函数（只写 `override` 无需重复 `virtual`）；`final` 禁止进一步重写或继承；`using Base::log;` 引回被派生类隐藏的基类重载 | **三大坑**：① 派生类同名函数会隐藏基类所有重载（名字查找先于重载决议）；② 默认实参按**静态类型**绑定；③ 基类构造/析构期间虚调用不进派生类 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp-20 && cd ~/cs-lab/cpp-20` | 递归建实验目录并在成功后切换进入 | `~` 用户家目录；`&&` 短路串联 |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20、二级优化（对 `final` 已知静态类型调用可去虚拟化内联）及常见/额外告警 | 排查报错时（实验 2/3 步骤 3）可去掉 `-O2` 加快编译反馈 |
+| `-o exp1` / `-o exp2` / `-o exp3` / `./` | 指定输出可执行文件名 / 运行当前目录程序 | 若漏写 `const` 触发 `override` 报错，编译器会直接给红牌 `marked 'override', but does not override` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -117,6 +140,78 @@ int main() {
 | 重载选择 | 根据静态可见声明和参数匹配 | 写出静态类型与转换序列 |
 | 虚覆盖 | 对选中的虚函数确定最终覆盖者 | 用 override 检查签名 |
 | 默认实参 | 按调用点可见的声明选取 | 避免不同静态接口提供不同缺省值 |
+
+### 补充对照：模块职责分层与三态关闭状态机（`Gate`）
+
+拆模块不是把大函数切进几个 `.cpp` 文件，而是划清**数据所有权**与**接口契约**。典型服务分层为：CLI（拥有标准输入输出）→ Parser（纯词法解析）→ Core（拥有业务状态）→ Gate/队列（控制接纳与排空），核心逻辑不应自行读取 `stdin`。
+
+以单线程关闭状态机 `Gate` 为例（**不含锁与条件变量，不能跨线程直接共享**），关闭不是单个 `bool`，而是三态协议：
+
+| 状态 | 允许的动作 | 关键边界 |
+| --- | --- | --- |
+| `Accepting` | 容量内 `submit()`（`++pending_`）；`close()` 时有在途任务转 `Draining`，无任务直接转 `Stopped` | 构造强制 `capacity > 0` |
+| `Draining` | 拒绝新 `submit()`；`finish()` 扣减 `pending_`，归零转 `Stopped` | 重复 `close()` 保持幂等 |
+| `Stopped` | 拒绝 `submit()` / `finish()`；重复 `close()` 保持 `Stopped` | 无隐式 `reopen`；`finish()` 先判 `pending_ == 0` 防无符号 `size_t` 下溢 |
+
+**预测**　容量为 `1` 的新 `Gate` 先 `submit()` 再 `finish()`，此时若再调用一次 `finish()`，然后 `submit()`，两个返回值依次是什么？
+
+> [!tip]- 检查有没有把空闲当成停机
+> 依次是 `false`、`true`。因为没有调用过 `close()`，状态仍是 `Accepting` 且 `pending == 0`；第一次 `finish()` 在减法前就返回 `false`，随后的 `submit()` 仍能接单。
+
+### 补充核心概念：对象间四大关系对比与 `std::initializer_list`
+
+#### 1. 对象间四大关系对比表（看懂代码里的成员与参数）
+
+判断两个类是什么关系，关键看三件事：**是不是“整体-部分”、谁负责创建与销毁、关系持续多久**。
+
+| 关系（英文） | 语义定位 | 所有权与生命周期 | 典型 C++ 写法 | 常见风险与设计建议 | 直观例子 |
+| --- | --- | --- | --- | --- | --- |
+| **组合（Composition）** | 整体-部分（强） | **同生共死**：整体创建并销毁部分；部分不知道整体 | 值成员 `Point2D pos_;`（首选）；多态时用 `std::unique_ptr<Part>` | 最安全、封装最好；若退回裸指针 `new/delete` 必须补齐三五法则 | `Creature` 拥有 `Point2D` 位置；`Patient` 用 `unique_ptr` 持有 `Injury` |
+| **聚合（Aggregation）** | 整体-部分（弱） | **只借不杀**：整体不负责部分生死，部分可被多个整体共享 | 非拥有指针/引用成员 `std::vector<Student*> roster_;` | 析构**绝不能** `delete`；须确保部分活得比整体久，防悬空 | `Course` 登记多个 `Student*` |
+| **关联（Association）** | 长期“认识/使用”（非整体-部分） | 彼此独立，可动态建立/解除（可为 `nullptr`），可单向或双向 | 成员指针 `Car* car_{};`（双向关联须前置声明 `class B;`） | **双向关联**要两边同步维护防数据不一致，能单向就别双向 | `Driver` 临时开 `Car*`；`Teacher` 与 `Student` 互指 |
+| **依赖（Dependency）** | 临时协作（用完即走） | 无长期拥有，不存为成员 | 函数形参 `void save(File& f)` 或函数内局部对象 `File tmp;` | 耦合最弱，最利于解耦与单元测试 | `TextEditor::save(File& f)` |
+
+> [!note] 值容器 vs 引用容器
+> 存对象副本的容器（如 `std::vector<std::string>`）是**组合语义**——容器销毁，内部副本一并销毁；只存指针的容器（如 `std::vector<Student*>`）是**聚合语义**——容器只负责登记，不销毁外部对象。
+
+#### 2. `std::initializer_list<T>` 接收 `{1, 2, 3}` 的写法与四大坑
+
+加上 `std::initializer_list<T>` 构造函数后，自定义容器也能像标准库一样用花括号初始化与赋值。**优先复用 `std::vector<T>` 存数据**（遵循零法则），避免手写裸 `new[]`/`delete[]` 漏写拷贝构造/赋值导致双重释放：
+
+```cpp
+#include <cassert>
+#include <cstddef>
+#include <initializer_list>
+#include <vector>
+
+class IntList {
+    std::vector<int> data_;
+public:
+    IntList() = default;
+    IntList(std::initializer_list<int> list) : data_(list) {}  // 拷贝元素入自有容器
+    IntList& operator=(std::initializer_list<int> list) {
+        data_ = list;
+        return *this;
+    }
+    int size() const { return static_cast<int>(data_.size()); }
+    int at(std::size_t i) const { return data_.at(i); }  // 越界会抛 std::out_of_range
+};
+
+int main() {
+    IntList a{1, 2, 3};          // 走 initializer_list 构造
+    assert(a.size() == 3 && a.at(2) == 3);
+    a = {4, 5};                  // 走 initializer_list 赋值
+    assert(a.size() == 2 && a.at(0) == 4);
+    IntList empty{};             // 空 {} 优先走默认构造
+    assert(empty.size() == 0);
+}
+```
+
+**四大高频坑（务必记牢）：**
+1. **只读不可移动**：`std::initializer_list<T>` 内部元素永远是 `const T`，无法 `std::move` 出来，因此 `std::unique_ptr` 等只移动类型不能用花括号列表构造。
+2. **花括号劫持重载**：只要提供了 `initializer_list` 构造函数，写 `Obj{5, 1}` 会强烈优先命中它，而非 `Obj(int, int)`（典型如 `std::vector<int>(5, 1)` 是 5 个 `1`，`std::vector<int>{5, 1}` 是 2 个元素）。
+3. **视图悬空风险**：`std::initializer_list<T>` 只是指向临时底层数组的轻量只读视图（不拥有数据），**切勿**把它存成类成员或从函数返回。
+4. **空 `{}` 的特殊规则**：`Obj{}` 优先调用默认构造函数，不会把空列表传给 `initializer_list` 构造（若显式写 `Obj{{}}` 才会匹配）。
 
 ## 用同一条规则解释更多情况
 
@@ -437,6 +532,155 @@ error: 'int FastWorker::priority()' marked 'override', but does not override
 - 输出解读：`override` 立刻精准报错，避免漏写 `const` 导致多态静默失效。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方纯单线程三态状态机 `Gate`（`C++17 教学对照示例`，仅演示接口契约与类不变量，不含并发锁/条件变量），最低通关要求：能给容量 2 的第三次提交标出拒绝原因，算出关闭后还需完成几单，并补全空态关闭边界。
+
+```cpp
+#include <cstddef>
+#include <iostream>
+#include <stdexcept>
+
+void require(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
+}
+enum class State { Accepting, Draining, Stopped };
+
+class Gate {
+public:
+    explicit Gate(std::size_t capacity) : capacity_(capacity) {
+        if (capacity == 0) throw std::invalid_argument("容量必须非零");
+    }
+    bool submit() {
+        if (state_ != State::Accepting || pending_ == capacity_) return false;
+        ++pending_;
+        return true;
+    }
+    void close() {
+        if (state_ != State::Accepting) return; // 重复关闭幂等
+        state_ = pending_ == 0 ? State::Stopped : State::Draining;
+    }
+    bool finish() {
+        if (pending_ == 0) return false; // 防止 size_t 下溢
+        --pending_;
+        if (state_ == State::Draining && pending_ == 0) state_ = State::Stopped;
+        return true;
+    }
+    State state() const { return state_; }
+    std::size_t pending() const { return pending_; }
+private:
+    const std::size_t capacity_;
+    std::size_t pending_ = 0;
+    State state_ = State::Accepting;
+};
+
+int main() {
+    try {
+        Gate gate(2);
+        require(gate.submit() && gate.submit(), "前两项应接纳");
+        require(!gate.submit() && gate.pending() == 2, "容量限制失效");
+        gate.close();
+        require(gate.state() == State::Draining, "有任务时应先排空");
+        require(!gate.submit(), "关闭后仍接单");
+        require(gate.finish() && gate.pending() == 1, "第一次完成错误");
+        require(gate.finish() && gate.state() == State::Stopped, "排空未结束");
+        require(!gate.finish(), "空计数不应完成");
+        gate.close();
+        require(gate.state() == State::Stopped && gate.pending() == 0, "关闭不幂等");
+        std::cout << "accepted=2 rejected=1 closed_submit=rejected stopped pending=0\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> `Accepting`、`Draining`、`Stopped` 各允许哪些动作？
+
+> [!tip]- 回答后核对
+> `Accepting` 可在容量内 `submit`；`Draining` 拒绝新提交，只允许已接纳任务完成；`Stopped` 不接单且计数为零。重复 `close` 不重启，终态没有隐含 `reopen`，避免不同生命周期混合。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 巩固
+
+> [!question] 检查 2/6
+> 容量 2，`submit` 三次、`close`、`finish` 两次后状态是什么？
+
+> [!tip]- 回答后核对
+> 前两次成功，第三次拒绝；`close` 时 `pending == 2` 所以进入 `Draining`，两次 `finish` 分别变 1 和 0，最后 `Stopped`。失败 `submit` 不增加计数，否则会永远排不空。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 复习
+
+> [!question] 检查 3/6
+> 为什么 `finish` 必须先判断 `pending == 0`？
+
+> [!tip]- 回答后核对
+> `size_t` 为无符号计数，零减一会按无符号算术回绕为巨大值，破坏不变量。这里提前返回 `false`，错误操作不改变状态；不能用判断 `pending < 0` 补救。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 为什么不能把 `Gate` 的运行结果当并发关闭已经正确？
+
+> [!tip]- 回答后核对
+> `Gate` 没有锁或等待机制，多线程会竞争字段。并发实现还要将状态和队列条件放在同一锁下，关闭时通知所有相关等待者，并保证线程退出后再销毁资源。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 新学
+
+> [!question] 检查 5/6
+> 核心逻辑为什么不应自己读取 `stdin`？
+
+> [!tip]- 回答后核对
+> 核心只负责命令与状态，控制台由 CLI 拥有。这样相同核心能由测试直接调用，也能日后接其它入口；如果核心隐含读输入，测试和错误传播都会被交互行为绑住。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 任务 `pop` 后就能把服务判为停止完成吗？
+
+> [!tip]- 回答后核对
+> 未必。`pop` 仅表示任务离开待取队列，处理可能仍进行。必须区分排队数与在执行数，并在约定的处理完成点更新关闭条件；本 `Gate` 的 `finish` 语义是处理完成。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 补一个 `close-on-empty` 用例，并编写事件表核对每个事件的返回值、状态与计数。再验证容量 0 构造抛 `invalid_argument`，拒绝事件不改变状态。
+
+> [!hint]- 卡住时先看提示
+> 思路：列一张事件表（动作、返回结果、状态变化、计数），特别核对空状态直接关闭（`close-on-empty`）和容量为 0 抛 `invalid_argument` 两条边界。
+
+> [!tip]- 参考方法与验收
+> 另建 `Gate(1)`，不 `submit` 即 `close`，检查 `Stopped` 和 `pending == 0`，再 `submit` 返回 `false`，重复 `close` 仍 `Stopped`。对已有三次 `submit` 与两次 `finish` 逐步核对，捕获 `Gate(0)` 的 `invalid_argument`。不要给纯模型增加睡眠或线程来假装验证并发。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

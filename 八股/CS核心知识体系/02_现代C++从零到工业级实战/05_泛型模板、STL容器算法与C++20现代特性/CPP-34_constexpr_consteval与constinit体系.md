@@ -65,6 +65,30 @@ flowchart LR
 
 protocol(12) 在这里必须得到常量结果。传 13 会走到 throw，无法形成所需的常量表达式。bytes 可在编译期也可在运行期使用，constinit 不会让 batches 成为只读常量。上线前还得保证条数不超过 size_t 最大值除以 12，否则无符号乘法会回绕。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 编译期求值接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `<version>` / `__cpp_lib_span` | `<version>`（**C++20**） | 轻量级库特性测试宏头文件，用于在编译期探测标准库是否实际实现了某特性（如 `std::span`）。 | **语言模式（`__cplusplus`）与库实现可能不同步**；C++17 无 `<version>` 头文件。 |
+| `std::span<T>` / `.size()` | `<span>`（**C++20**） | 非拥有连续内存视图（见 `CPP-13`）；本课 P086 用它演示特性宏探测后的实际调用验证。 | **C++17 无 `<span>`**，退回 C++17 需提供回退分支且避免无条件 `#include <span>`。 |
+| `std::is_constant_evaluated()` | `<type_traits>`（**C++20**） | 若当前调用处于常量求值语境返回 `true`，否则 `false`；用于同一 `constexpr` 函数在编译期/运行期走不同实现。 | **必须配合普通 `if`**：写成 `if constexpr (std::is_constant_evaluated())` 永远为 `true`，会直接裁掉运行期分支（C++23 提供 `if consteval` 更清晰）。 |
+| `std::vector<T>`（编译期短暂分配） | `<vector>`（C++98；**`constexpr` 化 C++20**） | **C++20 起**允许在 `consteval`/`constexpr` 函数内创建并扩容 `std::vector`，但分配必须在离开常量求值前释放（Transient Allocation）。 | 编译期算完的质数须转存进 `std::array<T, Count>` 等持久对象才能带到运行期。 |
+| `std::array<T, N>` | `<array>`（C++11；`constexpr` 完善 C++17/20） | 定长连续数组，保存编译期生成的常量查表数据（如 `kPrimes`），可直接落入 `.rodata`。 | `constexpr` 修饰变量隐含 `const`，不可再赋值。 |
+| `std::uint32_t` / `std::size_t` / `std::string::c_str()` / `std::cout` / `assert` | `<cstdint>` / `<cstddef>` / `<string>` / `<iostream>` / `<cassert>` | 32 位无符号哈希值（FNV-1a）、字节大小、获取 C 风格 `const char*` 指针、输出与断言。 | `constexpr`/`consteval` 乘法同样要防业务溢出（无符号回绕在常量表达式里合法，却可能算出错误缓冲区大小）。 |
+| `constexpr` / `consteval` / `constinit` | 核心语法（C++11 / **C++20** / **C++20**） | `constexpr`：可用于常量求值（变量隐含 `const`）；`consteval`（**C++20**）：立即函数，普通调用必须在编译期算出结果；`constinit`（**C++20**）：强制静态/线程存储期变量静态初始化，**不隐含 `const`**。 | **C++17 没有 `consteval` 与 `constinit`**；`constinit` 可修饰 `thread_local` 消除首次访问的动态初始化检查分支，但不自动提供多线程同步。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | **本课必需**：启用 `consteval`、`constinit`、编译期 `std::vector`、`std::is_constant_evaluated()`、`<span>` 与 `<version>`。 | 按 P086 切回 `-std=c++17` 时，上述 C++20 特性均不可用，需分别处理语法与库探测回退。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格报错非标准扩展、指定输出文件名。 | `consteval` 传入运行期变量（如 `route.c_str()`）会立刻编译失败，不会退化为运行期调用。 |
+| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归创建目录、进入目录、从当前目录执行二进制文件。 | 静态断言 `static_assert` 在编译期完成核对，无运行时成本。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

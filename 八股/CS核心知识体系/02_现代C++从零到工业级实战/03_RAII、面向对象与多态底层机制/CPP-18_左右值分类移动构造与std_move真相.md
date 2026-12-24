@@ -63,6 +63,29 @@ flowchart LR
 
 std::string&& 在这里声明可以绑定右值的引用。kind 的两个函数只有参数形式不同，返回不同数字让重载选择变得可见。函数体没有把内容交给任何对象。直到 received 初始化时，才真正调用构造函数。这里不检查 s 是否为空，改用重新赋值确认仍能正常接收下一笔。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::move(x)` | `<utility>`（C++11） | 本质是无条件 `static_cast<remove_reference_t<T>&&>(x)`，**不生成任何搬运代码**，仅将表达式标为将亡值（xvalue） | ① 不消耗内容（须由接收方构造/赋值消费）；② **不去掉 `const`**，对 `const` 对象调 `std::move` 会静默退回拷贝构造；③ 勿写 `return std::move(local);`（破坏 NRVO） |
+| `std::vector<T>` 扩容与移动 | `<vector>`（C++98 / C++11） | `reserve(1)` 预留容量，`emplace_back(...)` 原地构造（超容量触发搬迁） | 扩容时标准库借 `std::move_if_noexcept`（`<utility>`）决定搬迁方式：**只有移动构造标了 `noexcept` 且可访问**，才会走移动而非拷贝 |
+| `std::string` | `<string>`（C++98） | 动态字符串；`.empty()` 判空（`bool`） | 移动后的标准库对象处于**有效但未指定状态**，可析构、可重新赋值，但**勿假定必为空**（实验 2 的长串仅为特定实现观察） |
+| `std::is_same_v<T, U>` + `decltype` | `<type_traits>`（C++17） | 编译期检验类型（P053 对比 `decltype(x)` 与 `decltype((x))`） | `decltype(x)` 取变量声明类型 `int`；加括号 `decltype((x))` 按表达式值类别推导为左值引用 `int&`（慎配 `decltype(auto)` 返回局部量） |
+| `noexcept(expr)` / 具名右值引用 | 语言特性（C++11） | 条件 `noexcept`（如 `noexcept(IsNoexcept)`）；具名右值引用形参 `std::string&& s` 在函数体内是**左值表达式** | 想把 `s` 的资源继续转交给下游，必须在最后一次使用处显式写 `std::move(s)` |
+| `std::cout` / `assert` | `<iostream>` / `<cassert>` | 标准输出 / 运行期断言 | 小对象或短字符串（SSO 内联）移动与拷贝成本可能相近 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20、二级优化及常见/额外警告 | 注意 `noexcept` 对 `vector` 扩容策略的影响在 `-O0` 和 `-O2` 下完全一致（属编译期类型分派） |
+| `-Wpessimizing-move` | 诊断 `return std::move(local);` 阻止 NRVO 拷贝省略的负优化写法 | `-Wall` 已默认包含；修复方法就是删掉 `std::move` 直接写 `return h;` |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切换目录 / 指定输出名 / 运行当前目录程序 | 实验 3 需对比 `make_good`（仅 1 次 `Ctor`）与 `make_bad`（多了 `MoveCtor` 和 `Dtor`）的日志 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -107,6 +130,20 @@ std::move 不会去掉 const。普通移动构造通常接收 T&&，无法绑定
 | 具名右值引用变量 x | 左值 | 使用名字的表达式与声明类型是两个问题 |
 | std::move(s) | 将亡值 | 转型允许选择接收右值的重载 |
 | 返回同类型对象值的普通函数调用 | 纯右值 | 可直接初始化目标结果对象 |
+
+### 补充热身：用零法则 `Notebook` 区分四类操作
+
+先看只含一个 `std::vector<int>` 成员的 `struct Notebook { std::vector<int> values; };`：
+
+- **`Notebook copy{original};`**（以及 `Notebook x = copy;`）：目标不存在 → **复制构造**（独立副本）。
+- **`assigned = copy;`**（目标已存在）：**复制赋值**。
+- **`Notebook moved{std::move(original)};`**：目标不存在 → **移动构造**（`original` 进入有效而未指定状态，重新赋值前别猜其 `size`）。
+- **`moved_assigned = std::move(copy);`**：目标已存在 → **移动赋值**。
+
+**预测**　`copy` 为 `{9, 2, 3}`，`assigned` 已从 `copy` 复制完。若先把 `copy.values[0]` 改为 `6`，再执行 `moved_assigned = std::move(copy);`，`assigned` 和 `moved_assigned` 的首项各是多少？这一行属于构造还是赋值？
+
+> [!tip]- 区分时间点与目标是否已存在
+> `assigned` 保留此前复制的 `9`，`moved_assigned` 接手当前的 `6`。因为 `moved_assigned` 已经存在，这一行属于**移动赋值**。不要猜测移后 `copy` 的首项。
 
 ## 用同一条规则解释更多情况
 
@@ -420,6 +457,133 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpessimizing-move exp3_nrvo_pessimizing.cpp -o
 看 `make_good`：整个过程只有 1 次 `[Ctor]`，连移动都没发生；而 `make_bad` 因为多余的 `std::move(h)`，硬生生多跑了 1 次 `[MoveCtor]` 和 1 次 `[Dtor]`！
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方零法则 `Notebook` 对照程序（`C++17 教学对照示例`），最低通关要求：给四次操作分别标明目标是否已存在、源数据是否还可按原内容读取，并说明为什么 `const` 对象只能复制。
+
+```cpp
+#include <cassert>
+#include <iostream>
+#include <utility>
+#include <vector>
+
+struct Notebook { // 零法则：资源交给 vector，不手写特殊成员
+    std::vector<int> values;
+};
+
+int main() {
+    Notebook original{{1, 2, 3}};
+    Notebook copy{original}; // 新对象：复制构造，整数序列独立
+    copy.values[0] = 9;
+    assert(original.values[0] == 1);
+    Notebook assigned{{0}};
+    assigned = copy; // 已存在对象：复制赋值
+    assert(assigned.values[0] == 9);
+
+    Notebook moved{std::move(original)}; // 隐式移动构造转移 vector 资源
+    assert(moved.values.size() == 3 && moved.values[0] == 1);
+    original.values = {7}; // 不猜移后大小，先重新赋值再读
+    assert(original.values.size() == 1 && original.values[0] == 7);
+    Notebook moved_assigned{{8}};
+    moved_assigned = std::move(copy); // 移动赋值替换目标原有内容
+    assert(moved_assigned.values[0] == 9);
+
+    const Notebook fixed{{4, 5}};
+    Notebook copied_const{std::move(fixed)}; // const 未消失，此处选择复制
+    assert(fixed.values.size() == 2 && fixed.values[0] == 4);
+    assert(copied_const.values[0] == 4);
+    std::cout << "moved_first=" << moved.values[0]
+              << " copied_first=" << assigned.values[0]
+              << " reset_first=" << original.values[0] << '\n';
+    return 0;
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> 上方对照程序中复制构造、复制赋值、移动构造和移动赋值分别在哪一行发生？
+
+> [!tip]- 回答后核对
+> `copy{original}` 创建新对象并复制；`assigned = copy` 替换已有对象并复制；`moved{std::move(original)}` 创建并移动；`moved_assigned = std::move(copy)` 替换已有对象并移动。判别首先看目标是否已存在，不仅看是否出现等号。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> `copy.values[0]` 改为 9 后，为什么 `moved` 的第一项仍为 1？
+
+> [!tip]- 回答后核对
+> `copy` 的 `vector<int>` 复制产生独立元素序列，`original` 没变；`moved` 后来接管 `original` 的序列，因此第一项是 1。这一结论依赖成员是拥有整数元素的 `vector`，普通裸指针的默认复制不做目标数据深复制。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> `std::move(original)` 会立即销毁 `original` 吗？
+
+> [!tip]- 回答后核对
+> 不会，它仅提供允许移动选择的表达式，实际由接收方的构造或赋值完成操作。`original` 对象仍存活到作用域结束，移后可以重新赋值；其内容不应按一般规律假定为空。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 为什么 `std::move(fixed)` 在本例选择复制？
+
+> [!tip]- 回答后核对
+> `fixed` 为 `const`，`std::move` 保留 `const`；隐式移动构造通常接收 `Notebook&&`，不能绑定 `const` 源，复制构造的 `const Notebook&` 可以接收。因此写 `move` 不保证移动，也不绕过只读限制。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> 移动后的 `vector` 为什么不能直接访问 `[0]`？怎样安全复用？
+
+> [!tip]- 回答后核对
+> 有效而未指定状态不承诺元素数量至少为 1，`[0]` 有范围前提。本例先赋 `{7}` 建立确定内容，再检查 `size` 与元素；也可以先确认非空，但不能依赖移动前的 `size`。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 为什么 `Notebook` 适合零法则，而资源守卫（如不可复制的 `Lease`）显式禁止复制？
+
+> [!tip]- 回答后核对
+> `Notebook` 的 `vector` 成员已经正确实现资源清理、复制和移动，业务类型组合即可。一次名额责任不能复制成两份归还责任，因此禁用复制；不同资源语义不能强制套相同特殊成员政策。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序中，于移动前把 `assigned.values[1]` 改成 `20`，再断言 `copy.values[1]` 仍为 `2`；移动 `copy` 到 `moved_assigned` 后，把 `copy.values` 重新赋为 `{6, 7}`。验收：`assigned` 为 `{9, 20, 3}`，`moved_assigned` 为 `{9, 2, 3}`，`copy` 为 `{6, 7}`。
+
+> [!hint]- 卡住时先看提示
+> 思路：先改 `assigned` 再断言 `copy`，证明两者互不影响（深拷贝）；再把 `copy` 移动到 `moved_assigned`，最后重新给 `copy` 赋值验证被移走对象仍可正常复用。
+
+> [!tip]- 参考方法与验收
+> 在 `assigned = copy` 后修改 `assigned.values[1]`，验证其独立性；保留移动赋值，再给 `copy.values` 赋列表，重新建立可访问元素。分别检查 `size` 和三个容器的值。不要用 `copy` 移后必空作为验收，不要把重新赋值 `copy` 的变化当成会影响已转移资源的目标。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 

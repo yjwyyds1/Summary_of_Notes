@@ -63,6 +63,30 @@ flowchart LR
 
 读到 Book b = a 时 b 还不存在，这里的等号参与初始化。读到 c = a 时 c 已经有一份 88。离开内层花括号时，先销毁 c 再销毁 b，它们各自的 vector 管理自己的元素。若成员只是一个裸指针，逐成员复制只复制地址。后面看到移动构造时再回来看五法则实验，第一遍能画出三个对象的出生与结束就够了。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::exchange(obj, new_val)` | `<utility>`（C++14） | 将 `obj` 替换为 `new_val`，并返回 `obj` 的**旧值** | 移动构造神器：`data_(std::exchange(other.data_, nullptr))` 一行完成窃取与源指针置空 |
+| `std::swap(a, b)` / `std::move(x)` | `<utility>`（C++11） | 交换两对象 / 转为右值引用（xvalue） | 自定义 `swap` 内先写 `using std::swap;` 再非限定调用 `swap(...)`，启用 ADL 优先命中自定义高效版 |
+| `std::fill_n(first, n, val)` / `std::copy_n(src, n, dst)` | `<algorithm>`（C++98 / C++11） | 填充 `n` 个 `val` / 拷贝 `n` 个元素 | **坑**：当 `n == 0` 且 `data_ == nullptr` 时合法；`n > 0` 须保证目标区间已分配足够空间 |
+| `std::is_copy_constructible_v<T>` / `is_move_constructible_v<T>` / `is_nothrow_move_constructible_v<T>` | `<type_traits>`（C++17） | 编译期查询类型是否可拷贝、可移动、不抛异常移动，返回 `bool` | **Howard Hinnant 规则**：用户哪怕写一个空析构 `~T(){}`，也会抑制隐式移动构造生成，导致 `is_nothrow_move_constructible_v` 变 `false` |
+| `std::unique_ptr<T>` / `std::make_unique<T>(args...)` | `<memory>`（C++11 / C++14） | 独占所有权智能指针（不可拷贝、仅可移动）；`.get()` 借用裸指针 | 含 `unique_ptr` 成员的类遵循**零法则**即可自动合成 move-only 语义；P079 展示不可移动对象可由 `unique_ptr` 包装进 `vector` |
+| `std::vector<int>` / `std::string` / `std::size_t` | `<vector>` / `<string>` / `<cstddef>` | 动态数组 / 字符串（`.swap(other)` 不抛交换） / 无符号长度类型 | Copy-and-Swap 写 `T& operator=(T rhs) noexcept` 时，**禁止**同时再写 `operator=(const T&)`（否则产生调用二义性） |
+| `std::cout` / `std::boolalpha` / `assert` | `<iostream>` / `<cassert>` | 标准输出与布尔文字操纵器 / 运行期断言 | 对 `nullptr` 执行 `delete[]` 是标准保证的安全空操作；析构内勿抛异常 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -O2 -Wall -Wextra` | 启用 C++20、二级优化及常规/额外告警 | `-O2` 下 Copy-and-Swap 与 `std::exchange` 指针流转仍完全按语义执行 |
+| `-Wdeprecated-copy-with-dtor` | GCC 专门抓出“用户声明了析构函数，却依赖编译器隐式生成拷贝函数”的隐患 | 看到该警告应显式补齐五法则（或回归零法则删除空析构） |
+| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切换目录 / 指定输出名 / 运行当前目录程序 | P001/P048/P079/P081 验证命令还使用了 `-pedantic-errors` |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

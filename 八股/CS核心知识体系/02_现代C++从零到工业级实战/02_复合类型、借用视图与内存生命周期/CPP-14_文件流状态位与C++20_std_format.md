@@ -62,6 +62,29 @@ flowchart LR
 
 最后一个 3 后没有换行，读到文件尾时仍可能成功取得这一行，所以下一次才跳出循环。format 中花括号是替换位置，冒号后 04 意为最小宽度四位并用零填充。换成 12345 不会截成四位。若找不到 format 头，检查当前命令实际采用的标准库。为固定实验输入，主例先用字符串流，拓展实验再换文件流。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库 / 文件流接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::ofstream` / `std::ifstream` | `<fstream>`（C++98） | 文件输出流 / 输入流；构造传路径字符串，打开后必用 `if (!file)` 检查是否成功；`.flush()` 刷缓冲，`.close()` 显式关闭 | 常用打开模式：`std::ios::binary`（二进制防换行翻译）、`std::ios::app`（追加不覆盖）；同族 `std::fstream` 读写兼备 |
+| 流状态位 `good()` / `eof()` / `fail()` / `bad()` | `<iostream>` / `<fstream>`（C++98） | `good()` 全无错误；`eof()` 遇文件尾；`fail()` 提取/格式失败或 `badbit` 置位；`bad()` 严重底层 I/O 故障 | **正常读完文件时 `eof=true && fail=true`、`bad=false`**（最后一轮读踩空）；`if (in)` 等价 `!in.fail()`（即仅 `eofbit` 为真时仍为 `true`） |
+| `std::format(fmt, args...)` | `<format>`（**C++20**） | 编译期校验（`consteval`）格式串并生成新 `std::string`；不污染流状态 | 常用语法：`{:04}` 补零宽 4、`{:<8}`/`{:>8}` 左右对齐、`{:#010X}` 带 `0X` 大写十六进制补零、`{:7.2f}` 浮点 2 位小数、`{1} {0}` 位置参数；需 GCC 13+ / Clang 17+ / MSVC 19.30+ |
+| `std::format_to_n(out, n, fmt, args...)` | `<format>`（**C++20**） | 最多向输出迭代器 `out` 写入 `n` 字符；返回 `{out, size}`（`size` 为未截断完整长度） | **不自动补 `'\0'`**！当 C 字符串用时须传 `buf.size() - 1` 并手动 `*res.out = '\0'`；通过 `res.size > n` 检测是否被截断 |
+| `std::istringstream` / `std::getline` | `<sstream>` / `<string>`（C++98） | 内存字符串流 / 按行读取整行（含末尾无换行最后一行） | 搭配 `std::numeric_limits<std::streamsize>::max()`（`<limits>`）和 `.ignore(..., '\n')` 忽略行尾 |
+| `std::array<char, 64>` / `std::cerr` / `assert` | `<array>`(C++11) / `<iostream>`(C++98) / `<cassert>`(C++98) | 栈上固定大小缓冲 / 标准错误流（打开/写盘失败诊断走 `cerr`） / 运行期断言（P050/P066 核验用，受 `NDEBUG` 控制） | 配合 `EXIT_SUCCESS` / `EXIT_FAILURE`（`<cstdlib>`）返回规范退出码；注意 `std::exit` **不会**析构当前栈上局部对象 |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`<format>` 必需）及严格告警 | 若报错找不到 `<format>`，先检查 `g++ --version` 是否 ≥ 13（低版本可选用 `{fmt}` 库或 `snprintf`） |
+| `-pedantic-errors` / `-o` / `./` | 非标扩展升级报错 / 指定输出文件名 / 运行当前目录程序 | 实验 3 会在当前实验目录生成 `scores.txt`，建议在 `~/cs-lab/cpp-14` 独立目录运行 |
+| `mkdir -p` / `cd` | 递归建目录 / 切换工作目录 | 相对路径 `"scores.txt"` 以**进程启动时的工作目录**为基准，而非可执行文件所在目录 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

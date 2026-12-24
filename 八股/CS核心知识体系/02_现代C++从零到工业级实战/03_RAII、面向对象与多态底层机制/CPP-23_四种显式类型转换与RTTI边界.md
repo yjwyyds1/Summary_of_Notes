@@ -66,6 +66,34 @@ flowchart LR
 
 Event 的虚析构让它成为多态类型。dynamic_cast 的指针形式失败得到空指针，引用形式失败抛出 bad_cast。这里的 −1 依赖成交量非负这一业务前提。typeid(e) 能查到真实类型是因为 e 是多态对象的泛左值表达式。检查不同事件时避免先把它们切片。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 语言接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `typeid(expr)` / `std::type_info` / `std::bad_cast` / `std::bad_typeid` | `<typeinfo>`（C++98） | `typeid` 返回 `const std::type_info&`（支持 `==`/`!=` 比较，`name()` 格式由实现决定）；`dynamic_cast<T&>` 失败抛 `std::bad_cast`；对空多态指针写 `typeid(*p)` 抛 `std::bad_typeid`。 | **`typeid(p)` 看指针静态类型，`typeid(*p)` 才查多态动态类型**；关闭 `-fno-rtti` 时不可使用。 |
+| `std::bit_cast<To>(from)` | `<bit>`（**C++20**） | 在编译期或运行期按位重新解释 `from` 为 `To`，要求 `sizeof(To) == sizeof(From)` 且两者均满足 `trivially_copyable`。 | **C++17 无此接口**，须用 `std::memcpy` 到同宽目标变量；仅反映本机端序与对象表示，跨网络仍需约定字节序。 |
+| `std::byte` | `<cstddef>`（**C++17**） | 专门表示原始字节的非算术类型，只支持位运算与 `std::to_integer`。 | 相比 `char` 更少误算术；与 `reinterpret_cast<std::byte*>` 配合仅表示字节视图，不自动创建目标对象寿命。 |
+| `std::uint8_t` / `std::uint32_t` / `std::int64_t` / `std::uintptr_t` | `<cstdint>`（C++11） | 固定宽度整数与可存放指针地址的无符号整数类型（`uintptr_t` 为可选）。 | 窄化转换（如 `int -> uint8_t`）必须**先在宽类型上检查范围**，否则 `256` 会先回绕成 `0`。 |
+| `std::optional<T>` | `<optional>`（**C++17**） | 表示“有值或无值”；返回 `{}` / `std::nullopt` 表达范围校验失败，避免魔法数 `-1` 与合法 `0` 冲突。 | 见 `CPP-37` 详讲；`!opt` 判空，`*opt` 仅在确认有值后使用。 |
+| `std::unique_ptr<T>` / `std::make_unique<T>` / `.get()` | `<memory>`（C++11 / C++14） | 独占托管多态对象，`pet.get()` 借用裸指针交给 `dynamic_cast<Dog*>`。 | 严禁把 `get()` 的结果再包进新的 `unique_ptr`。 |
+| `std::setw(n)` / `std::setfill(ch)` / `std::hex` / `std::dec` | `<iomanip>` / `<iostream>`（C++98） | `setw(8)` 仅对**下一次**输出生效（补齐宽度）；`setfill('0')` 与 `hex`/`dec` 持久生效。 | 输出十六进制固定 8 位补零后记得用 `std::dec` 切回十进制。 |
+| `assert(expr)` | `<cassert>`（C++98） | 运行期断言宏；开启 `-DNDEBUG` 会被移除。 | 仅做验证与前置条件检查，勿含副作用。 |
+| `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` | 核心语法（C++98） | 分别对应：已知关系与数值转换 / 运行期受检多态转换 / 增删 cv 限定 / 底层地址或表示重解释。 | 多重继承下 `static_cast<B*>(pc)` 会**自动加子对象偏移**，而 `reinterpret_cast<B*>(pc)` 原址强贴读错字段；`const_cast` 写入本来就 `const` 的对象是 UB。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20（实验 3 `std::bit_cast` 必需）；主实验与实验 1/2 在 C++17 下可用 `-std=c++17`。 | 使用 `if (auto* d = dynamic_cast<...>(...))` 初始化语句至少需要 C++17；`[[maybe_unused]]` 也是 C++17。 |
+| `-fno-rtti` | 禁止为多态类生成 RTTI 元数据（`type_info`），并禁止 `dynamic_cast` 与动态 `typeid`。 | 普通虚函数派发不受影响；若依赖 `dynamic_cast` 会立即编译报错。 |
+| `-Wold-style-cast` | 只要源码出现 `(T)x` 等 C 风格强转就发出警告。 | 工程中常配合 `-Werror` 彻底杜绝隐蔽的 C 风格强转退化。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格标准扩展报错、指定输出文件名。 | `reinterpret_cast` 读错多重继承偏移通常**不会**产生任何警告，须靠人工与测试防范。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归创建目录、条件切换目录、从当前目录执行程序。 | 注意 `demo.cpp` 需保留断言（勿定义 `NDEBUG`）。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->

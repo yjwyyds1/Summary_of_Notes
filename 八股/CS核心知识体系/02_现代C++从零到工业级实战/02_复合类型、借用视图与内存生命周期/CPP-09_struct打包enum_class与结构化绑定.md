@@ -61,6 +61,32 @@ flowchart LR
 
 先看分号前的右花括号，类型定义到这里结束，真正占据一条记录的是后面的 t。Side::buy 说明从哪个枚举取值。t.qty 用名字找到字段，结构化绑定则按声明顺序拆。给字段换顺序，若两个字段恰好同型，程序可能仍通过编译而含义改变。把 price 和 qty 改成不同的包装类型后，交换位置就更容易暴露。这是第 16 课的设计动机。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 头文件与 C++ 标准库接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `offsetof(Type, member)` | `<cstddef>`（C++98，宏） | 编译期计算成员 `member` 距离结构体 `Type` 首地址的字节偏移量（`std::size_t`） | 标准仅保证适用于标准布局（standard-layout）类型；字段按对齐值降序排列可减少内部填充 |
+| `std::uint16_t` / `std::uint32_t` | `<cstdint>`（C++11） | 精确 16/32 位无符号整数，用于显式锁定 `enum class : std::uint16_t` 底层宽度与结构体字段 | 若不指定底层类型，`enum class` 默认是 `int`（常见 4B）；不能直接把整数当 `enum class`，需 `static_cast` |
+| `std::string_view` | `<string_view>`（C++17） | 零拷贝只读字符串视图，适合 `to_text(HttpStatus)` 返回静态字面量 | 返回字面量安全（静态存储期），**禁止**返回局部 `std::string` 的视图 |
+| `using enum HttpStatus;` | 语言特性（C++20） | 在当前作用域（如函数或 `switch` 内）引入强类型枚举的枚举项名，免写前缀 | C++17 无此特性，需写 `HttpStatus::Ok`；刻意省略 `default:` 配合 `-Wswitch` 可抓出新增枚举漏分支 |
+| 指定初始化 `{.ok = true, .latency_ms = 12}` | 语言特性（C++20） | 按成员名显式初始化聚合 `struct` | 与 C99 不同，C++20 强制要求**严格按成员声明顺序**书写，且不能混用指定与非指定形式 |
+| 结构化绑定 `auto [a, b]` / `const auto& [a, b]` | 语言特性（C++17） | 按成员声明顺序解包聚合 `struct`/`std::array`/`std::pair`/`std::tuple` | `auto [...] = t` 会**拷贝一份隐藏副本**；只读大对象务必写 `const auto& [...] = t` 零拷贝绑定 |
+| NSMI（默认成员初始化器） | 语言特性（C++11） | 在 `struct`/`class` 成员声明处直接写 `{默认值}`（如 `int health{100};`） | 聚合部分初始化时，前项显式覆盖，省略的后缀成员继续使用各自默认初始化器 |
+| CTAD 与推导指引 | 语言特性（C++17 / C++20） | 类模板实例化可省略 `<T>`（如 `Triad t{1, 2, 3};` 推导出 `Triad<int>`） | C++17 对聚合模板需手写推导指引 `template <typename T> Triad(T, T, T) -> Triad<T>;`；C++20 对聚合通常可省 |
+| `std::cout` / `std::boolalpha` / `assert` | `<iostream>` / `<cassert>`（C++98） | 标准输出与布尔文字操纵器 / 运行期断言 | 结构体判等勿用 `memcmp`（对齐填充字节内容未定义），C++20 优先 `= default` |
+
+### 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
+| --- | --- | --- |
+| `mkdir -p ~/cs-lab/cpp-09` / `cd ~/cs-lab/cpp-09` | 递归建目录 / 切换工作目录 | `~` 表当前用户家目录 |
+| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`using enum` 与指定初始化必需）及严格告警 | `-Wall` 已包含 `-Wswitch`，可静态检查 `switch` 是否遗漏 `enum class` 枚举项 |
+| `-o <文件名>` / `./` | 指定输出可执行文件 / 运行当前目录程序 | 若漏写 `struct` 末尾分号，报错常指向下一行（如 `int main()`） |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -107,6 +133,34 @@ auto [side,price,qty]=t 先为这一组名字准备一个隐藏对象，本例�
 | auto& ref = t | 原记录 | 修改会反映到 t |
 | const auto& ref = t | 原记录的只读访问路径 | 其他可写路径仍能改变原记录 |
 | auto [s,p,q] = t | 隐藏的记录副本 | 绑定名操作的是副本成员 |
+
+### 补充易错点：裸 `enum` 污染、聚合默认初始化（NSMI）与 CTAD
+
+1. **为什么不用无作用域裸 `enum`？**
+   - 裸 `enum Color { red, green };` 会把 `red`、`green` 直接泄漏到外层作用域，再写 `enum Fruit { red, apple };` 会重定义编译报错；而且它能**隐式转成 `int`**，容易误传或混比。
+   - `enum class` 把枚举器锁在类型作用域内，且禁止隐式转 `int`（需要底层值时显式 `static_cast`）。
+2. **聚合（Aggregate）与 NSMI（默认成员初始化器）交互**：
+   - 纯数据聚合 `struct`（无用户声明构造函数等）可用 `{}` 按顺序初始化：未提供的尾部成员会优先使用类内 NSMI 默认值；没有默认值的内置类型成员则值初始化为 `0`。
+
+   ```cpp
+   struct Player {
+       int health{100};  // NSMI 默认值
+       int level{1};
+   };
+   Player p1;            // health=100, level=1
+   Player p2{50};        // health=50（覆盖）, level=1（沿用 NSMI）
+   ```
+
+3. **聚合类模板 + CTAD（C++17 vs C++20）**：
+
+   ```cpp
+   template <typename T>
+   struct Triad { T first{}, second{}, third{}; };
+   template <typename T>
+   Triad(T, T, T) -> Triad<T>;  // C++17 必需的推导指引；C++20 聚合通常可省
+
+   Triad t1{1, 2, 3};           // 推导出 Triad<int>
+   ```
 
 ## 用同一条规则解释更多情况
 

@@ -67,6 +67,33 @@ flowchart LR
 
 判断 last 和判断 *last 分别询问是否有值和该整数是否非零。get_if 成功时即使指向 0，指针本身仍非空。第 5 课要求正价，本课故意把零定义成合法结算值，借此检验缺失和值为零有没有混淆。项目仍使用正价规则。
 
+## 本章用到的头文件、库接口与命令参数速查
+
+### 1. 头文件与 C++ 标准库 / 错误处理与解析接口速查表
+
+| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
+| --- | --- | --- | --- |
+| `std::optional<T>` / `std::nullopt` / `.has_value()` / `.value_or(def)` / `.value()` | `<optional>`（**C++17**） | 表达“有值或无值”（无堆分配）；`bool(opt)`/`has_value()` 检查是否有值（`optional<int>{0}` 为真！）；`value_or` 返回值或兜底值；`value()` 为空抛 `bad_optional_access`。 | 未检查是否有值就 `*opt` 属于 UB；仅区分“有无”而不携带多种失败原因时优先选 `optional`。 |
+| `std::variant<Ts...>` / `std::get_if<T>(&v)` / `std::get<T>(v)` / `std::visit(vis, v)` / `std::monostate` / `std::holds_alternative<T>(v)` / `.emplace<T>(args...)` | `<variant>`（**C++17**） | 类型安全可辨识联合体；`get_if` 传入**指针**失败返 `nullptr`；`get` 失败抛 `bad_variant_access`；`visit` 配合 `overloaded` 模式匹配强制穷举全部候选类型；`monostate` 为无默认构造的首类型占位；`emplace` 原位构造新分支。 | 赋值/替换抛异常时可能进入 `valueless_by_exception` 无值态；`overloaded` 推导指引 C++17 必需，C++20 保留更稳妥。 |
+| `std::from_chars(first, last, value)` / `std::errc` | `<charconv>` / `<system_error>`（**C++17**） | 零分配、不受 locale 影响的高速字符串转数值；返回 `{ptr, ec}`，`ptr` 指向首个未消费字符，`ec == std::errc{}` 表示无错误。 | **必查双条件**：解析 `"16x"` 时 `ec` 为成功！必须同时校验 **`parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size()`** 才算整串合法。 |
+| `std::any` / `std::any_cast<T>` | `<any>`（**C++17**） | 可存放任意可复制类型的类型擦除容器；指针版 `any_cast<T>(&v)` 失败返 `nullptr`，值/引用版失败抛 `bad_any_cast`。 | 不自动做数值转换（存 `int` 取 `double` 失败）；候选类型集合已知时优先 `variant`。 |
+| `std::expected<T, E>` / `std::unexpected` / `.error()` | `<expected>`（**C++23**） | P090 前瞻实验：明确区分成功值 `T` 与失败原因 `E`（语义更贴合错误处理）。 | **需要 `-std=c++23`**（检测宏 `__cpp_lib_expected`）；C++17/C++20 主线请使用 `std::variant` 或自定义 `LoadResult`。 |
+| `std::invalid_argument` / `std::logic_error` / `std::runtime_error` / `std::exception` | `<stdexcept>` / `<exception>`（C++98） | 标准异常层次，构造时保存错误信息字符串，`.what()` 返回描述；`<exception>` 另含异常违约终止函数 `std::terminate()`。 | 按 `const std::exception&` 捕获避免对象切片；异常逃出 `noexcept` 函数（含 C++11 起默认隐式 `noexcept` 的析构函数）会直接调用 `std::terminate()`。 |
+| `throw;` / `throw e;` / `catch (...)` / 函数 try 块 | 核心语法（C++98 / 析构默认 `noexcept` C++11） | `throw;` 原样重抛当前异常（保留动态类型）；`throw e;` 按 `e` 静态类型拷贝新异常（易切片）；`catch (...)` 兜底捕获任意类型异常；构造函数函数 try 块 `Foo(int x) try : Base{x} {} catch (...) {}` 是唯一能捕获成员初始化列表异常的语法。 | `catch` 按书写顺序首次匹配即命中，派生类须排在基类前、`catch (...)` 须放最后；构造函数函数 try 块的 `catch` 里 `this` 不可用且到达末尾会自动隐式重抛。 |
+| `std::map<K, V>`：`.emplace` / `.insert_or_assign` / `.find` | `<map>`（C++98 / `emplace` C++11 / `insert_or_assign` C++17） | P088 用结构化绑定 `auto [it, ok] = m.emplace(1, 0);`（C++17）区分新插入与键已存在；`insert_or_assign` 则会覆盖已有键。 | 重复键调用 `emplace` 时保留原值且 `ok == false`。 |
+| `std::string` / `std::string_view` / `std::ostringstream` / `std::vector::swap` / `std::utility` / `std::iostream` / `assert` | `<string>` / `<string_view>` / `<sstream>` / `<vector>` / `<utility>` / `<iostream>` / `<cassert>` | 字符串与只读视图、内存输出流（构造单行 JSON 日志）、强异常保证提交点（`rules_.swap(temp)`）、`std::pair`/`std::move`、输出流（含 `std::cout` 与无缓冲错误流 `std::cerr`）与断言。 | 写入外部日志或发送网络包无法靠内存 `swap` 回滚。 |
+
+### 2. 编译与终端命令参数拆解表
+
+| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
+| --- | --- | --- |
+| `g++ -std=c++20` | 启用 C++20 标准；本课主实验、`exp1`–`exp3` 与巩固自测均可在 `-std=c++17` 下编译（`optional`/`variant`/`any`/`from_chars`/结构化绑定均为 **C++17**）。 | 若在 C++17 环境下，请保留 `overloaded` 推导指引。 |
+| `g++ -std=c++23` | **仅用于 P090 `<expected>` 迁移实验**，开启 C++23 草案/正式标准支持。 | 主线工程仍保持 C++20，避免将尚未全平台普及的 C++23 接口混入主代码。 |
+| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格报错非标准扩展、指定输出文件名。 | 巩固自测失败返回非零退出码 `1`，成功返回 `0`。 |
+| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、成功后切目录、从当前目录运行程序。 | 注意 `std::cout` 与 `std::cerr` 分离普通输出与诊断错误。 |
+
+> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+
 ## 主实验
 
 <!-- lesson:main -->
@@ -117,6 +144,75 @@ int main() {
 | 强保证 | 失败时受保护的状态不变 | 提前写日志无法靠交换撤销 |
 | 不抛出保证 | 操作不会用异常报告失败 | noexcept 函数内部若让异常逃出会终止程序 |
 | 可选值 | 有值和无值两个状态 | 无法单独区分多种错误原因 |
+
+### 补充：异常捕获顺序、重抛切片、函数 try 块与析构禁抛铁律
+
+#### 1. `try` / `catch` 匹配顺序与 `catch (...)` 兜底
+
+`catch` 子句严格按**源码书写顺序**自上而下匹配，命中第一个即停止，不会像函数重载那样挑“最匹配”的：
+
+- **派生类必须写在基类前面**：若把 `catch (const std::exception&)` 写在 `catch (const MyError&)` 之前，前者会彻底遮蔽后者（编译器常发 `-Wexceptions` 警告）。
+- **始终按 `const` 引用捕获**：避免按值捕获触发多余拷贝与对象切片（详见 [[CPP-22_纯虚接口类与对象切片内存截断防御]]）。
+- **`catch (...)` 必须放最后**：用于捕获非 `std::exception` 派生的未知异常，做最后日志兜底或原样重抛。
+
+#### 2. 重抛陷阱：`throw;` vs `throw e;`
+
+| 写法 | 语义与行为 | 风险 / 结论 |
+| --- | --- | --- |
+| **`throw;`**（裸重抛） | 直接继续传递当前正在处理的**原始异常对象** | **推荐**：完整保留派生动态类型与所有成员字段 |
+| **`throw e;`**（带操作数重抛） | 按 `e` 的**静态类型**拷贝构造一个全新异常对象再抛出 | **危险（对象切片）**：若 `e` 声明为 `const std::exception&`，派生类型信息将被切掉，外层 `catch (const MyError&)` 永远接不到 |
+
+```cpp
+try {
+    throw MyError("bad denominator");     // 继承自 std::runtime_error -> std::exception
+} catch (const std::exception& e) {
+    // throw e;  // 错！按 std::exception 静态类型切片，MyError 身份永久丢失
+    throw;       // 对！原样重抛，外层 catch (const MyError&) 仍可精准命中
+}
+```
+
+#### 3. 构造函数函数 try 块（Function-try-block）
+
+构造函数没有返回值，是少数**只能靠抛异常拒绝非法状态**的场景。然而普通 `try { ... }` 只能包住函数体，**罩不住成员初始化列表里基类或成员构造抛出的异常**。此时必须把 `try` 写在初始化列表之前：
+
+```cpp
+class Derived : public Base {
+public:
+    Derived(int x)
+    try : Base{x} {                       // try 在初始化列表之前，可捕获 Base 构造异常
+        // 正常初始化逻辑
+    } catch (const std::exception& e) {
+        std::cerr << "Base init failed: " << e.what() << '\n';
+        throw;                            // 此处 this 不可用；即使漏写 throw;，到达末尾也会自动隐式重抛！
+    }
+};
+```
+
+> [!warning] 标准强制规则
+> 在**构造函数**的函数 try 块 `catch` 中，对象并未成功建成，`this` 及非静态成员均不可访问；且控制流只要到达 `catch` 结尾，C++ 标准会**强制隐式重抛**原异常——**不可能靠空 `catch` 块“吞掉”构造失败**。
+
+#### 4. 析构函数绝不抛异常与 `noexcept` 容器效应
+
+- **析构函数禁抛**：栈展开期间若某个局部对象析构再抛新异常，会形成“两个异常同时活跃”，运行时直接调用 `std::terminate()` 强杀进程。**C++11 起析构函数默认隐式标为 `noexcept(true)`**，即使不在栈展开中，异常逃出析构同样直接 `std::terminate()`。
+- **`noexcept` 对 `std::vector` 扩容的影响**：只有移动构造标了 `noexcept`，`std::vector` 扩容时才敢安全使用移动而非保守回退到拷贝以守住强异常保证（详见 [[CPP-18_左右值分类移动构造与std_move真相]]）。
+
+### 补充对照：配置全量校验提交与单行 JSON 结构化日志
+
+把强异常保证与 `std::optional` 落到工程配置热加载中，核心是“**两列状态：正在用的 `active` vs 准备换入的 `candidate`**”：
+
+| 动作 | `active`（ms，字节） | `candidate`（ms，字节） |
+| --- | --- | --- |
+| 上次加载成功，新一轮进入 `load` | `100, 16` | 从显式默认值 `40, 8` 开始 |
+| 读到 `timeout_ms=200` | `100, 16` | `200, 8` |
+| 读到 `max_pending=16x` | `100, 16` | `from_chars` 停在 `x`，报 `invalid_integer`，丢弃候选 |
+
+- **`std::from_chars` 必须验证全消费**：`16x` 会让 `ec` 成功，必须同时校验 `parsed.ec == std::errc{}` 与 `parsed.ptr == text.data() + text.size()`。
+- **单行 JSON 日志安全转义**：`quote()` 除转义 `"` 和 `\` 外，还须将 `< 0x20` 的控制字符（换行、回车、制表、NUL）转为 `\u00xx`，防止日志伪造多行；`log_error()` 须返回流状态供上层降级，勿递归写坏流。
+
+**预测**　现用值 `active` 是 `(100, 16)`。新一轮只提供 `timeout_ms=300`，加载成功后 `max_pending` 是多少？
+
+> [!tip]- 找出候选从哪里构造
+> 回到默认值 `8`。因为 `load()` 每轮都新建 `Config candidate;`（而不是拷贝 `active`），缺项使用显式默认值，与“给某个键填了非法值”走不同分支。
 
 ## 用同一条规则解释更多情况
 
@@ -658,6 +754,183 @@ Caught: negative rule rejected | rollback check -> size=3, first=1
 > 试着把 `update_with_validation` 里的 `temp` 删掉，直接写 `rules_.clear();` 后往 `rules_` 里 `push_back`。重新运行后会看到 `size=1, first=100`——配置被撕裂成残缺的半成品，彻底丢失了原来的 `{1, 2, 3}`。
 
 ---
+
+## 巩固自测与动手改写
+
+本组自测与改写基于下方配置校验提交 + 结构化 JSON 日志程序（`C++17 教学对照示例`，仅验证内存键值校验、转义与流状态，不冒称完整 OTel 或并发热更），最低通关要求：推算失败后保留哪些值、成功后缺省键取什么值，并能从单行日志定位原因。
+
+```cpp
+#include <charconv>
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+struct Config { unsigned timeout_ms = 40, max_pending = 8; };
+struct LoadResult {
+    std::optional<Config> value;
+    std::string field, code;
+};
+LoadResult load(const std::vector<std::pair<std::string, std::string>>& entries) {
+    Config candidate;
+    bool timeout_seen = false, pending_seen = false;
+    for (const auto& entry : entries) {
+        unsigned number = 0;
+        const auto& text = entry.second;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+            return {std::nullopt, entry.first, "invalid_integer"};
+        if (entry.first == "timeout_ms") {
+            if (timeout_seen) return {std::nullopt, entry.first, "duplicate_key"};
+            if (number == 0 || number > 60000) return {std::nullopt, entry.first, "range"};
+            timeout_seen = true;
+            candidate.timeout_ms = number;
+        } else if (entry.first == "max_pending") {
+            if (pending_seen) return {std::nullopt, entry.first, "duplicate_key"};
+            if (number == 0 || number > 65536) return {std::nullopt, entry.first, "range"};
+            pending_seen = true;
+            candidate.max_pending = number;
+        } else return {std::nullopt, entry.first, "unknown_key"};
+    }
+    return {candidate, "", ""};
+}
+std::string quote(const std::string& text) {
+    std::string result = "\"";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char ch : text) {
+        if (ch == '"' || ch == '\\') { result += '\\'; result += static_cast<char>(ch); }
+        else if (ch < 0x20) {
+            result += "\\u00";
+            result += hex[ch >> 4];
+            result += hex[ch & 15];
+        } else result += static_cast<char>(ch);
+    }
+    return result + '"';
+}
+bool log_error(std::ostream& out, const std::string& field, const std::string& code) {
+    out << "{\"level\":\"error\",\"event\":\"config_rejected\",\"request_id\":\"reload-1\","
+        << "\"field\":" << quote(field) << ",\"code\":" << quote(code)
+        << ",\"elapsed_ms\":3}\n";
+    return static_cast<bool>(out);
+}
+
+int main() {
+    try {
+        Config active;
+        auto good = load({{"timeout_ms", "100"}, {"max_pending", "16"}});
+        if (!good.value) throw std::logic_error("valid config rejected");
+        active = *good.value;
+        auto bad = load({{"timeout_ms", "200"}, {"max_pending", "16x"}});
+        if (bad.value) active = *bad.value;
+        if (bad.value || active.timeout_ms != 100 || active.max_pending != 16)
+            throw std::logic_error("partial config applied");
+        if (load({{"timeout_ms", "0"}}).value ||
+            load({{"timeout_ms", "1"}, {"timeout_ms", "2"}}).value ||
+            load({{"unknown", "1"}}).value || load({{"max_pending", "-1"}}).value)
+            throw std::logic_error("invalid config accepted");
+        const auto escaped = quote("a\n\"\\");
+        if (escaped != "\"a\\u000a\\\"\\\\\"") throw std::logic_error("escaping failed");
+        std::ostringstream log;
+        if (!log_error(log, bad.field, bad.code)) throw std::runtime_error("log failed");
+        const auto line = log.str();
+        if (line.find('\n') != line.size() - 1) throw std::logic_error("multiline log");
+        std::cout << line;
+        std::cout << "active_timeout=100 active_pending=16 escape=1\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+### Q1 · 新学
+
+> [!question] 检查 1/6
+> 为什么配置要写清类型、单位、默认值、重复与未知键策略？
+
+> [!tip]- 回答后核对
+> 这些决定输入到底表示什么，单位混淆会改变超时或容量量级，未知键被忽略会掩盖拼写错误，重复键无策略会产生实现相关结果。上例 `unsigned timeout_ms` 范围 1 至 60000、`max_pending` 字节范围 1 至 65536，缺项用显式默认，重复与未知均拒绝。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q2 · 新学
+
+> [!question] 检查 2/6
+> `from_chars` 解析 `16x` 时为什么 `ec` 可能成功仍应拒绝？
+
+> [!tip]- 回答后核对
+> 它允许解析合法数字前缀，成功时 `ptr` 指向第一个未消费字符。要求整个字段是无符号十进制整数时，还须检查 `ptr == 末尾`，同时处理空串、超出 `unsigned` 范围和业务范围。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q3 · 巩固
+
+> [!question] 检查 3/6
+> 候选 `timeout=200`、`pending=16x` 失败后，为什么 `active` 仍应是 `100`、`16`？
+
+> [!tip]- 回答后核对
+> `load` 只修改局部 `candidate`，全部字段验证通过才返回完整 `Config` 并整体替换 `active`；第二个字段失败时没有提交点，因此旧配置保持。并发热更新还需同锁快照或完整发布协议。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q4 · 新学
+
+> [!question] 检查 4/6
+> 结构化日志中的 `event`、`request_id`、`field`、`code` 分别帮助定位什么？
+
+> [!tip]- 回答后核对
+> `event` 标识稳定事件类型，`request_id` 关联同一次操作，`field` 指出哪个输入字段，`code` 提供可查询的失败原因。自定义 `request_id` 不等于分布式 `trace_id`；原始配置值和凭证不应直接进入日志。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q5 · 复习
+
+> [!question] 检查 5/6
+> JSON 日志只转义双引号够不够？为什么换行是边界问题？
+
+> [!tip]- 回答后核对
+> 不够，反斜杠及 `U+0000` 至 `U+001F` 控制字符都需转义，否则会破坏 JSON 语法或把一个输入伪造成多条物理日志。`quote` 用 `\u00xx` 处理控制字节，仍要求非 ASCII 输入为合法 UTF-8。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### Q6 · 巩固
+
+> [!question] 检查 6/6
+> 记录耗时与墙上时间为什么用不同的时钟？日志写出失败该怎么知道？
+
+> [!tip]- 回答后核对
+> `steady_clock` 差值适合耗时和超时，`system_clock` 适合可关联时间戳但可被校时，不能混用相减或推断跨机精确顺序。`log_error` 返回流状态，失败时上层要选明确降级策略，不能递归写同一个坏出口。
+
+- [ ] 能独立回答，并说明适用边界。
+
+### EX · 动手练习
+
+> [!question] 一个练习
+> 在上方对照程序中增加 `max_retries` 字段，默认 `0`、合法 `0` 至 `3`；验证重复、`4`、`1x` 拒绝且任何候选失败都不修改 `active`。再令 `ostream` 处于失败状态，验收 `log_error` 返回 `false`。
+
+> [!hint]- 卡住时先看提示
+> 思路：解析 `max_retries` 时先校验范围 `[0, 3]`、拒绝重复字段与尾随字符（如 `1x`）；任何一项失败都要保持 `active` 配置原样。用 `badbit` 状态的 `ostream` 验证 `log_error` 返回 `false`。
+
+> [!tip]- 参考方法与验收
+> `Config` 新增 `unsigned max_retries = 0;`，`load` 新增 `retries_seen`，按同样 `from_chars` 全消费规则读取，`number > 3` 时 `range`，重复时 `duplicate_key`，不沿用 `timeout` 的 `number == 0` 禁止条件。先成功装载 `max_retries=2`，再提交 `timeout_ms=300` 和 `max_retries=4` 的候选，确认 `active` 三个字段保持旧值；另测 `1x` 与重复键。创建 `std::ostringstream broken; broken.setstate(std::ios::badbit);`，检查 `!log_error(broken, "max_retries", "range")`。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 具体错误或卡住的词 | 实际日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| EX |  |  |  |
+
+0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
 ## 学习记录
 
