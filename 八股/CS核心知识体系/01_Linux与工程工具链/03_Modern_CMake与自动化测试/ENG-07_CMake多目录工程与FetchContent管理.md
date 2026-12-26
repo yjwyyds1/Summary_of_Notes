@@ -22,419 +22,337 @@ tags:
   - project-layout
 ---
 
-# ENG-07：CMake多目录工程与FetchContent管理
+# ENG-07：CMake 多目录工程与 FetchContent 依赖管理
 
-> [!abstract] 🧭 本课定位
-> 学完本课，你将能组织工业级 `libs/` + `apps/` + `tests/` 多目录工程，用 `ALIAS` 别名消灭隐式链接错误，并用 `FetchContent` 实现“克隆后即可一键编译”的可复现构建。
-> - **前置依赖**：[[ENG-06_Modern_CMake核心Target与属性传播|ENG-06 Modern CMake 核心：Target 与属性传播]]
-> - **跨课联动**：[[ENG-03_静态库与动态库制作及链接排错|ENG-03 库制作与链接]] · [[ENG-09_Git三棵树快照模型与对象原理|ENG-09 Git 仓库管理]]
-> - **上一课**：[[ENG-06_Modern_CMake核心Target与属性传播|ENG-06]] ｜ **下一课**：[[ENG-08_GoogleTest单元测试与CTest回归锁死|ENG-08 GoogleTest 单元测试与 CTest 回归锁死]]
-
----
-
-## 一、为什么需要这个设计？（从痛点到直觉）
-
-当 C++ 项目从单个 `main.cpp` 演进为多模块系统时，传统“写死在同一个 `CMakeLists.txt`”的做法会立刻撞上三堵墙：
-
-- **路径硬编码雪崩**：所有源文件挤在根目录 `CMakeLists.txt`，子模块里写死 `${CMAKE_SOURCE_DIR}/include`。一旦你的仓库被别的项目嵌套引用，顶层根目录变了，所有路径当场报错。
-- **裸名链接误判**：在 `target_link_libraries(app PRIVATE engin)` 里少打一个字母 `e`，CMake 不会报错，而是把 `engin` 当成系统库 `-lengin` 交给链接器，拖到最后才报莫名其妙的 `cannot find -lengin`。
-- **拉库地狱与仓库膨胀**：新人拉下代码编译报错缺 `fmt` 或 `gtest`，README 写着“请手动编译安装指定版本”；若把几十 MB 三方源码直接塞进 Git，仓库体积很快膨胀到难以维护。
-
-Modern CMake 的解法就像**“模块化乐高 + 自动配货清单”**：每个子目录用相对路径和 `ALIAS` 暴露清晰接口，顶层只负责 `add_subdirectory()` 拼装，并用内置的 `FetchContent` 在配置阶段自动拉取锁定版本的轻量依赖。
-
-> [!summary] ⚡ 核心结论
-> 1. **子模块相对定位**：顶层 `CMakeLists.txt` 只管全局选项与 `add_subdirectory()`；子模块一律使用 `CMAKE_CURRENT_SOURCE_DIR` 定位自身文件，严禁写死 `CMAKE_SOURCE_DIR`。
-> 2. **双冒号别名契约**：为内部库定义 `add_library(proj::mod ALIAS mod)`，带 `::` 的名字一旦拼错会在 0.1 秒的**配置期**立刻报错，同时统一内部引用与外部 `find_package` 的写法。
-> 3. **依赖管理二分法**：轻量现代 C++ 库（`fmt`、`spdlog`、`googletest`）用 `FetchContent` 锁死 `GIT_TAG`；重型或系统级库（`OpenSSL`、`Boost`、`Qt`）用 `find_package` + `vcpkg`/`Conan`。
+> [!abstract] 本课定位
+> - **核心目标**：掌握工业级 `libs/` `apps/` `tests/` 多目录分层与单向依赖拓扑、子模块目录变量避坑、`ALIAS` 双冒号契约、`find_package` 与 `FetchContent` 依赖选型及内网断网构建方法。
+> - **先修**：[[ENG-06_Modern_CMake核心Target与属性传播]]
+> - **延伸阅读**：单元测试接入见 [[ENG-08_GoogleTest单元测试与CTest回归锁死]]。
+> - **上一课**：[[ENG-06_Modern_CMake核心Target与属性传播]] ｜ **下一课**：[[ENG-08_GoogleTest单元测试与CTest回归锁死]]
 
 ---
 
-## 二、核心原理分步讲透
+## 一、标准多目录拓扑与单向依赖规则
 
-### 2.1 多目录工程的标准拓扑与目录变量作用域
-
-在工业级 C++ 仓库中，通常会把“可复用库代码”、“可执行程序入口”和“测试代码”拆开存放：
+单文件 `CMakeLists.txt` 长大后会立刻遇到三个痛点：路径硬编码被嵌套引用就炸、库名拼错拖到链接期才报错、三方库拉取全靠 README 口头说明。工业级 C++ 工程通常按如下职责拆分：
 
 ```mermaid
 flowchart TD
-    ROOT["my_project/ (工程根目录)"] --> TOP_CMAKE["CMakeLists.txt (顶层总控: 最低版本 / project() / FetchContent / add_subdirectory)"]
-    ROOT --> DIR_CMAKE["cmake/Dependencies.cmake (可选: 集中声明第三方依赖或编译器门禁)"]
-    ROOT --> DIR_LIBS["libs/engine/ (内部模块库: 对外 include/ 与内部 src/ 严格隔离)"]
-    ROOT --> DIR_APPS["apps/cli/ (可执行程序入口: 仅负责组装与命令行交互)"]
-    ROOT --> DIR_TESTS["tests/ (单元测试目录, 详见 ENG-08)"]
-    ROOT --> DIR_BUILD["build/ (Out-of-source 构建产物目录, 写入 .gitignore)"]
-
-    subgraph SUB_LIB["libs/engine 子目录结构"]
-        LIB_CMAKE["CMakeLists.txt (定义 engine 目标与 demo::engine 别名)"]
-        LIB_INC["include/engine/engine.hpp (带子目录前缀防同名头文件冲突)"]
-        LIB_SRC["src/engine.cpp (内部实现源码)"]
-    end
-
-    subgraph SUB_APP["apps/cli 子目录结构"]
-        APP_CMAKE["CMakeLists.txt (链接 demo::engine)"]
-        APP_MAIN["main.cpp (程序主函数)"]
-    end
-
-    DIR_LIBS --> LIB_CMAKE
-    DIR_LIBS --> LIB_INC
-    DIR_LIBS --> LIB_SRC
-    DIR_APPS --> APP_CMAKE
-    DIR_APPS --> APP_MAIN
-    APP_CMAKE -.->|"单向向下依赖 (PRIVATE demo::engine)"| LIB_CMAKE
+    ROOT["my_project/ (顶层 CMakeLists.txt 总控)"]
+    ROOT --> LIBS["libs/engine/ (核心静态库)"]
+    ROOT --> APPS["apps/cli/ (命令行入口)"]
+    ROOT --> TESTS["tests/ (单元测试, 详见 ENG-08)"]
+    ROOT --> BUILD["build/ (源外构建产物, 进 .gitignore)"]
+    APPS -.->|"单向依赖 PRIVATE demo::engine"| LIBS
+    TESTS -.->|"单向依赖 PRIVATE demo::engine"| LIBS
 ```
 
-这里有三个极易踩坑的设计细节：
+三条黄金组织规范：
 
-1. **头文件为什么要多套一层 `include/engine/`？**
-   外部代码通过 `#include "engine/engine.hpp"` 引入，而不是 `#include "engine.hpp"`。即使项目里同时存在 `network/config.hpp` 和 `engine/config.hpp`，也绝不会发生头文件重名覆盖。
-2. **`libs/` 与 `apps/` 的依赖流向只能单向向下**
-   `apps/cli` 可以链接 `libs/engine`，但 `libs/engine` 绝不能反过来依赖 `apps/`。这样核心逻辑才能同时被 CLI 工具、服务端进程和单元测试（`tests/`）共同复用。
-3. **三个 CMake 目录变量千万别写混**（子模块嵌套时区别巨大）：
+1. **头文件多套一层子目录前缀**：放 `libs/engine/include/engine/engine.hpp`，调用方写 `#include "engine/engine.hpp"`，防止 `network/config.hpp` 和 `engine/config.hpp` 撞名。
+2. **依赖流向严格单向向下**：`apps/` 与 `tests/` 链接 `libs/`，库绝不反向依赖应用入口。
+3. **`add_subdirectory()` vs `include()`**：`add_subdirectory(sub)` 会进入子目录并创建**独立变量作用域与独立输出目录**（用于业务模块）；`include(file.cmake)` 类似 C `#include`，**直接粘贴进当前作用域**（用于复用辅助脚本如 `cmake/Warnings.cmake`）。子目录想把变量传回父目录需加 `PARENT_SCOPE`（但优先用 Target 属性传播）。
 
-| 变量名 | 实际指向路径 | 当本项目被外层工程 `add_subdirectory` 嵌入时 | 使用规范 |
+### 四个目录变量绝对别写混
+
+| 变量名 | 指向路径 | 被外层 `add_subdirectory` 嵌入时 | 规范 |
 | :--- | :--- | :--- | :--- |
-| `CMAKE_SOURCE_DIR` | 最顶层根 `CMakeLists.txt` 所在目录 | 变成**外层宿主工程**的根目录，指向错乱 | **子模块严禁使用** |
-| `PROJECT_SOURCE_DIR` | 最近一次执行 `project(...)` 的目录 | 若子模块没写 `project()`，同样指向外层目录 | 仅顶层工程内部可用 |
-| **`CMAKE_CURRENT_SOURCE_DIR`** | **当前正在解析的 `CMakeLists.txt` 所在目录** | **永远指向子模块自己的目录，嵌套十层也不变** | **子模块唯一推荐写法** |
-
-### 2.2 为什么 `ALIAS` 双冒号 `::` 能在配置期秒抓拼写错误？
-
-当你写 `target_link_libraries(cli_app PRIVATE engine)` 时，如果不小心拼成了 `engin`：
-
-- 没有 `::` 时，CMake 会猜测 `engin` 可能是操作系统里某个预装的系统库，于是默默生成 `-lengin` 参数塞进 Makefile/Ninja；直到最后链接阶段，链接器 `ld` 才报错找不到库，白白浪费前面几分钟的编译时间。
-- 一旦你给内部库加上别名 `add_library(demo::engine ALIAS engine)` 并链接 `demo::engine`，CMake 规定**任何包含 `::` 的名字都必须是已注册的 CMake Target**（Imported 或 Alias Target）。只要拼错成 `demo::engin`，CMake 在 0.1 秒的**配置阶段**就会直接拒绝生成构建文件并精准指出错误行号。
-
-此外，`ALIAS` 还有第二个工程红利：**消费契约完全统一**。未来把 `libs/engine` 拆成独立仓库并通过 `find_package(demo)` 引入时，下游依然写 `target_link_libraries(cli_app PRIVATE demo::engine)`，业务代码与 `CMakeLists.txt` 几乎零改动。
-
-### 2.3 `FetchContent` 在配置期到底干了什么？
-
-很多人容易把 `FetchContent` 和老式的 `ExternalProject_Add` 混淆，两者的工作时机截然不同：
-
-- `ExternalProject_Add` 是在**编译期（Build 阶段）**才去下载和编译三方库，导致你在配置期写 `CMakeLists.txt` 时根本拿不到对方的 Target 名字，传头文件和依赖属性非常痛苦。
-- **`FetchContent` 直接在配置期（Configure 阶段）完成下载并融入同一棵构建树**：
-
-```mermaid
-flowchart TD
-    START["顶层 CMakeLists.txt 启动 Configure 阶段"] --> DECL["FetchContent_Declare (登记仓库地址与 GIT_TAG)"]
-    DECL --> CHECK{"build/_deps/tiny_fmt-src 是否已存在?"}
-    CHECK -->|"否 (首次配置)"| CLONE["下载/浅克隆指定版本到 build/_deps/"]
-    CHECK -->|"是 (已有本地缓存)"| ADD["直接调用 add_subdirectory 纳入当前构建树"]
-    CLONE --> ADD
-    ADD --> SUB["继续解析 add_subdirectory(libs/engine) 与 apps/cli"]
-    SUB --> GEN["生成统一依赖图，随后进入 cmake --build 并发编译"]
-```
-
-因此，**`FetchContent_MakeAvailable(...)` 必须写在 `add_subdirectory(libs/...)` 之前**。只有先让第三方 Target 进入全局构建图，后面的内部库和可执行文件才能链接到它。
-
-### 2.4 CMake 三大依赖管理方案选型对比
-
-| 方案 | 工作时机与原理 | 优点 | 缺点与适用场景 |
-| :--- | :--- | :--- | :--- |
-| **`find_package(Pkg REQUIRED)`** | 查找本机或 `vcpkg`/`Conan` 预装的 `*Config.cmake` | 构建极快，复用二进制缓存，免重复编译 | 需提前装系统 `-dev` 包或配置包管理器；适合 `OpenSSL`、`Boost`、`Qt` |
-| **`FetchContent`** | **配置期**拉取源码进 `build/_deps/` 并 `add_subdirectory` | 零外部工具门槛，Clone 即编，版本与编译参数 100% 一致 | 重型库从零源码编译较慢；适合 `fmt`、`spdlog`、`nlohmann_json`、`GTest` |
-| **Git Submodule** | 手动将子仓库固定在某个 Commit 放到代码树里 | 对离线环境极友好，方便直接改三方源码 | 克隆需带 `--recursive`，切换分支易遗漏同步；适合内部私有共用子仓 |
-
-> [!note]- 🔎 进阶拓展：大型仓库控制开关与断网构建技巧
-> - **被别人嵌入时自动关闭测试和示例**：CMake 3.21+ 原生提供 `PROJECT_IS_TOP_LEVEL` 布尔变量。顶层可以写 `if(PROJECT_IS_TOP_LEVEL) add_subdirectory(tests) endif()`，当你的库被别人用 `FetchContent` 拉走时，不会强迫对方编译你的 `apps/` 和 `tests/`。
-> - **先找本机、找不到再下载（CMake 3.24+）**：在 `FetchContent_Declare` 中加入 `FIND_PACKAGE_ARGS`，CMake 会先尝试 `find_package`，本地已安装就直接复用，找不到才回退到拉源码。
-> - **彻底断网的内网环境如何编译**：无需改动项目里的 `CMakeLists.txt`，只需预先把源码放到内网机器目录，配置时传 `-DFETCHCONTENT_SOURCE_DIR_<UPPER_NAME>=/local/path` 和 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` 即可零联网构建。
+| `CMAKE_SOURCE_DIR` | 最顶层根工程目录 | 变成**外层宿主根目录**（路径全炸） | 子模块禁写 |
+| `PROJECT_SOURCE_DIR` | 最近一次 `project()` 目录 | 子模块没写 `project()` 同样指错 | 仅顶层内部 |
+| **`CMAKE_CURRENT_SOURCE_DIR`** | **当前 `CMakeLists.txt` 所在目录** | **始终指向自己** | **子模块唯一推荐** |
+| **`CMAKE_CURRENT_BINARY_DIR`** | 对应的 `build/` 镜像子目录 | 隔离生成头如 `config.hpp` | 禁往源码目录写生成物 |
 
 ---
 
-## 本章用到的命令参数与接口速查
+## 二、`ALIAS` 双冒号契约：0.1 秒配置期抓拼错
 
-### 1. 命令、CMake 指令与参数逐项拆解表
+- 写 `target_link_libraries(cli_app PRIVATE engin)`（少打一个 `e`）：没有 `::` 时，CMake 会猜 `engin` 是系统库 `-lengin`，白编几分钟到链接期才报 `cannot find -lengin`。
+- 加上 **`add_library(demo::engine ALIAS engine)`** 后：CMake 强制规定**任何带 `::` 的名字必须是已注册的 Target**。拼成 `demo::engin` 在 0.1 秒的**配置阶段**就会立刻报错指出行号，且与日后 `find_package(demo)` 导入的 `demo::engine` 写法完全一致。
 
-| 命令 / 参数 / 符号 | 所属工具或 Shell 机制 | 具体含义与作用 | 高频易错点 / 同族常用参数 |
-| :--- | :--- | :--- | :--- |
-| `mkdir -p` / `&&` / `cd` / `rm -rf` | `coreutils` / Bash | 递归建多级目录（`libs/`、`apps/`、`vendor_mock/`）、切目录、清理测试构建目录 | 头文件推荐多套一层 `include/<模块名>/`，防跨模块同名冲突 |
-| `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` | CMake Configure | 配置多目录工程、运行 `FetchContent` 并生成 Release 构建目录 | 配置期即可拦截 `::` 别名拼写错误（如 `demo::engin`） |
-| `-DFETCHCONTENT_SOURCE_DIR_TINY_FMT="$PWD/..."` | CMake `FetchContent` 覆盖 | **不改 `CMakeLists.txt`**，在断网/内网环境下强行把依赖指向本地源码路径 | 依赖名占位符必须**全大写**；配合 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` 彻底禁联网 |
-| `cmake --build build -j` | CMake Build | 跨平台多核并发编译 `engine` 库与 `cli_app` 可执行文件 | 子模块输出通常在 `build/apps/cli/cli_app` |
-| `sudo apt install libsqlite3-dev` | APT 包管理 | 安装含 `.h` 头文件与 `*Config.cmake` 的开发包 | 普通运行时包（如 `sqlite3`）缺少开发文件，`find_package` 会失败 |
-| `include(FetchContent)` / `FetchContent_Declare` / `FetchContent_MakeAvailable` | CMake 依赖管理模块 | 在**配置期**拉取三方源码进 `build/_deps/` 并 `add_subdirectory` 融入同一构建树 | **`MakeAvailable` 必须写在引用它的 `add_subdirectory` 之前**；生产务必锁死不可变 `GIT_TAG`（勿用浮动 `main`），加 `GIT_SHALLOW TRUE` 加速 |
-| `add_library(demo::engine ALIAS engine)` | CMake 别名 Target | 注册带双冒号 `::` 的别名 Target | 拼错 `::` 名会在 0.1 秒**配置期**立即报错，且与 `find_package` 消费契约完全一致 |
-| `add_subdirectory(libs/engine)` | CMake 子目录编排 | 将子目录的 `CMakeLists.txt` 纳入当前构建树解析 | 依赖流向单向向下：`apps/` → `libs/`，反之禁止 |
-| `CMAKE_CURRENT_SOURCE_DIR` vs `CMAKE_SOURCE_DIR` vs `PROJECT_SOURCE_DIR` | CMake 目录变量 | 前者永远指当前正在解析的 `CMakeLists.txt` 目录；后两者在被宿主工程嵌入时会指向外层根目录 | **子模块内一律只用 `CMAKE_CURRENT_SOURCE_DIR`** |
-| `find_package(Pkg REQUIRED)` / `FIND_PACKAGE_ARGS` | CMake 包查找 | 查找系统或 `vcpkg`/`Conan` 预装的 `*Config.cmake`；CMake 3.24+ 在 `FetchContent_Declare` 中加 `FIND_PACKAGE_ARGS` 可先本地复用再回退下载 | 重型库（OpenSSL/Boost/Qt）优先 `find_package` |
-| `PROJECT_IS_TOP_LEVEL` | CMake 3.21+ 布尔变量 | 判断当前工程是否为最顶层根工程（而非被别人 `FetchContent` 引入） | 用来在被嵌入时自动跳过编 `tests/` 与 `apps/` |
-| `set(VAR OFF CACHE BOOL "" FORCE)` | CMake 缓存覆写 | 在 `FetchContent_MakeAvailable` 前强制关闭三方库自带测试/安装开关 | 避免污染本项目的 `ctest` 与 `install` 目标 |
+### 内部库与顶层总控标准模板（详注）
 
-### 2. 头文件与 C++ 接口速查表
-
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `#pragma once` | 预处理器扩展 | 单翻译单元防重复包含 | 多模块用 `#include "engine/engine.hpp"` 带子目录前缀 |
-| `inline std::string fmt_tag(...)` | 纯头文件库模式 | 头文件内定义普通函数必须加 `inline` 才能多 `.cpp` 包含不撞 ODR | 对应 CMake 中声明为 `INTERFACE` 库 |
-| `std::string` | `<string>` (C++98+) | 拥有所有权的动态字符串，支持 `+` 拼接 | 接口参数按 `const std::string&` 传递避免无谓拷贝 |
-| `std::cout` | `<iostream>` (C++98+) | 标准输出流 | 验证 `cli_app` 调用 `demo::engine` 输出结果 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
----
-
-## 三、动手实践：分步拆解与可运行实验
-
-下面我们按模块一步一步搭建一个真实的多目录工程。为了确保你在离线或弱网环境下也能 100% 跑通，本实验用 `vendor_mock/tiny_fmt` 模拟外部三方库，完整复现 **`FetchContent` 注入 -> 内部库 `PRIVATE` 封装 -> `ALIAS` 跨目录链接** 的全过程。
-
-### 步骤 1：创建隔离的实验目录骨架
-
-**这一步干什么**：建立独立实验沙盒 `eng07_lab` 及 `libs/engine`、`apps/cli`、`vendor_mock/tiny_fmt` 子目录，并切入实验根目录。
-
-```bash
-mkdir -p ~/cs-lab/eng07_lab/libs/engine/include/engine ~/cs-lab/eng07_lab/libs/engine/src ~/cs-lab/eng07_lab/apps/cli ~/cs-lab/eng07_lab/vendor_mock/tiny_fmt/include && cd ~/cs-lab/eng07_lab
-```
-
-- **参数与符号解释**：`mkdir -p` 递归建目录且不报错；`~` 为家目录；`&& cd` 确保目录建好后立刻切换进去。命令静默返回 `0` 即成功。
-
-### 步骤 2：编写模拟第三方库 `tiny_fmt`（理解 `INTERFACE` 与 `ALIAS`）
-
-**这一步干什么**：创建一个纯头文件第三方库 `tiny_fmt`，并为其配置 `CMakeLists.txt`。
-
-`vendor_mock/tiny_fmt/include/tiny_fmt.hpp`：
-```cpp
-#pragma once
-#include <string>
-
-inline std::string fmt_tag(const std::string& tag, const std::string& msg) {
-    return "[" + tag + "] " + msg;
-}
-```
-
-`vendor_mock/tiny_fmt/CMakeLists.txt`：
 ```cmake
-add_library(tiny_fmt INTERFACE)
-add_library(tiny_fmt::tiny_fmt ALIAS tiny_fmt)
-target_include_directories(tiny_fmt INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_compile_features(tiny_fmt INTERFACE cxx_std_17)
-```
-
-- **关键语句逐行解读**：纯头文件库无 `.cpp` 源文件，声明为 `INTERFACE` 仅对外传递头文件路径与 `cxx_std_17`；`add_library(tiny_fmt::tiny_fmt ALIAS tiny_fmt)` 暴露带 `::` 的别名；`CMAKE_CURRENT_SOURCE_DIR` 确保在 `build/_deps/` 下也能准确指向自身 `include/`。
-
-### 步骤 3：编写内部核心库 `engine`（理解 `PUBLIC` 与 `PRIVATE` 封装）
-
-**这一步干什么**：创建静态库 `engine`，让它在 `.cpp` 内部调用 `tiny_fmt`，但对外头文件零泄露。
-
-`libs/engine/include/engine/engine.hpp`：
-```cpp
-#pragma once
-#include <string>
-
-std::string run_engine(const std::string& task);
-```
-
-`libs/engine/src/engine.cpp`：
-```cpp
-#include "engine/engine.hpp"
-#include "tiny_fmt.hpp" // 仅在内部 .cpp 使用，对外头文件零泄露
-
-std::string run_engine(const std::string& task) {
-    return fmt_tag("ENGINE", "Executed -> " + task);
-}
-```
-
-`libs/engine/CMakeLists.txt`：
-```cmake
+# --- libs/engine/CMakeLists.txt ---
 add_library(engine STATIC src/engine.cpp)
+# 注册带命名空间的别名：拼错立即在配置期拦截，统一内部/外部消费写法
 add_library(demo::engine ALIAS engine)
 
+# 子模块一律用 CMAKE_CURRENT_SOURCE_DIR，确保被嵌套十层也不跑偏
 target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(engine PUBLIC cxx_std_17)
-target_link_libraries(engine PRIVATE tiny_fmt::tiny_fmt)
+# 三方依赖未出现在 engine.hpp 中，设 PRIVATE 封死在内部 .cpp
+target_link_libraries(engine PRIVATE fmt::fmt)
 ```
 
-- **为什么这样写**：`include/` 与 `cxx_std_17` 设为 `PUBLIC`，因为调用方 `cli_app` 也要 `#include "engine/engine.hpp"`；`tiny_fmt::tiny_fmt` 未出现在 `engine.hpp` 中，设为 `PRIVATE` 即可把三方库彻底封装在 `.cpp` 内部。
-
-### 步骤 4：编写可执行入口 `cli_app` 与顶层编排 `CMakeLists.txt`
-
-**这一步干什么**：创建命令行程序 `cli_app` 链接 `demo::engine`，并在顶层用 `FetchContent` 把整个工程串联起来。
-
-`apps/cli/main.cpp`：
-```cpp
-#include "engine/engine.hpp"
-#include <iostream>
-
-int main() {
-    std::cout << run_engine("BuildPipeline") << "\n";
-    return 0;
-}
-```
-
-`apps/cli/CMakeLists.txt`：
 ```cmake
-add_executable(cli_app main.cpp)
-target_link_libraries(cli_app PRIVATE demo::engine)
-```
-
-顶层 `CMakeLists.txt`：
-```cmake
-cmake_minimum_required(VERSION 3.16)
+# --- 顶层 CMakeLists.txt ---
+cmake_minimum_required(VERSION 3.21) # 3.21+ 原生提供 PROJECT_IS_TOP_LEVEL
 project(MultiDirDemo VERSION 1.0 LANGUAGES CXX)
 
 include(FetchContent)
-
-# 离线实验使用 SOURCE_DIR；联网生产只需换成 GIT_REPOSITORY + 锁死 GIT_TAG：
-#   GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-#   GIT_TAG        10.2.1
-#   GIT_SHALLOW    TRUE
+# 1. 声明依赖：务必锁死不可变发布 tag 或 40 位 Commit 哈希，禁止用 main 分支
 FetchContent_Declare(
-    tiny_fmt
-    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor_mock/tiny_fmt"
+    fmt
+    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+    GIT_TAG        10.2.1
+    GIT_SHALLOW    TRUE # 浅克隆加速，只拉目标快照不拉全部历史
 )
-FetchContent_MakeAvailable(tiny_fmt)
+# 2. 在 add_subdirectory(libs/...) 之前使依赖进入构建图
+FetchContent_MakeAvailable(fmt)
 
 add_subdirectory(libs/engine)
 add_subdirectory(apps/cli)
+
+# 3. 只有作为顶层项目独立构建时才默认开测试，避免被别人嵌入时拖累对方
+if(PROJECT_IS_TOP_LEVEL)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 ```
-
-- **关键语句逐行解读**：`FetchContent_Declare` 只做声明登记（生产环境务必写死 `GIT_TAG` 并加 `GIT_SHALLOW TRUE` 加速）；`FetchContent_MakeAvailable` 真正获取源码并执行 `add_subdirectory()`，所以必须放在内部模块 `add_subdirectory` 之前。
-
-### 步骤 5：执行 CMake 配置阶段（Configure & Generate）
-
-**这一步干什么**：解析各级 `CMakeLists.txt`，运行 `FetchContent` 并生成构建目录 `build/`。
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-```
-
-- **参数逐个解释**：`-S .` 指定源码根目录；`-B build` 指定独立的构建产物目录；`-DCMAKE_BUILD_TYPE=Release` 传入缓存变量开启编译器优化。
-- **预期输出与解读**：
-```text
--- Configuring done (0.4s)
--- Generating done (0.0s)
--- Build files have been written to: /home/user/cs-lab/eng07_lab/build
-```
-- `Configuring done` 表示 `tiny_fmt::tiny_fmt`、`demo::engine` 与 `cli_app` 的依赖图校验通过；`Generating done` 表示底层构建文件已写入 `build/`。
-
-### 步骤 6：执行并发编译与运行验证（Build & Run）
-
-**这一步干什么**：调用构建系统并发编译 `engine` 静态库与 `cli_app` 可执行文件。
-
-```bash
-cmake --build build -j
-```
-
-- **参数逐个解释**：`--build build` 跨平台驱动 `build/` 里的 `make` 或 `ninja`；`-j` 开启多核并行编译。
-- **预期输出**：
-```text
-[ 50%] Building CXX object libs/engine/CMakeFiles/engine.dir/src/engine.cpp.o
-[ 75%] Linking CXX static library libs/engine/libengine.a
-[100%] Built target cli_app
-```
-
-运行生成的可执行文件验证结果：
-
-```bash
-./build/apps/cli/cli_app
-```
-
-- **预期输出**：`[ENGINE] Executed -> BuildPipeline`
-
-### 步骤 7：两个破坏性小实验，亲眼验证底层机制
-
-#### 实验 7A：验证 `::` 在配置期 0.1 秒秒抓拼写错误
-
-**这一步干什么**：把 `apps/cli/CMakeLists.txt` 里的 `demo::engine` 故意改错成 `demo::engin`（少一个 `e`），再用全新目录重新配置。
-
-```bash
-cmake -S . -B build_typo
-```
-
-- **参数解释**：`-B build_typo` 建立全新构建目录避免旧缓存干扰。
-- **预期报错**：`Target "cli_app" links to: demo::engin, but the target was not found.`。一行 C++ 都不用编，配置期立刻拦下拼写错误（验证后改回 `demo::engine` 并 `rm -rf build_typo`）。
-
-#### 实验 7B：体验命令行零改代码覆写依赖源码目录
-
-**这一步干什么**：模拟内网断网环境，通过命令行变量强行把 `FetchContent` 重定向到指定本地目录。
-
-```bash
-cmake -S . -B build_override -DFETCHCONTENT_SOURCE_DIR_TINY_FMT="$PWD/vendor_mock/tiny_fmt"
-```
-
-- **参数解释**：`-DFETCHCONTENT_SOURCE_DIR_<依赖名全大写>` 强制跳过联网拉取，直接使用 `"$PWD/..."` 绝对路径下的本地源码，配置期瞬间输出 `-- Configuring done`（验证后 `rm -rf build_override` 清理）。
 
 ---
 
-## 四、高频踩坑逐个排雷
+## 三、`FetchContent` vs `find_package` 依赖选型与原理
 
-### 4.1 踩坑 1：`FetchContent` 拉取 `main` 浮动分支，导致构建不可复现
-
-- ❌ **错误写法**：
-```cmake
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-    GIT_TAG        main
-)
+```mermaid
+flowchart TD
+    START["Configure 阶段运行 FetchContent_Declare"] --> CHK{"build/_deps/ 已有缓存?"}
+    CHK -->|"否 (首次)"| FETCH["浅克隆/下载指定版本源码"]
+    CHK -->|"是"| ADD["直接 add_subdirectory 纳入同一构建树"]
+    FETCH --> ADD
+    ADD --> SUB["继续解析 libs/ 与 apps/ -> 生成统一依赖图"]
 ```
-- ✅ **正确写法**：
-```cmake
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-    GIT_TAG        e69e5f977d458f2650bb346dadf2ad30c5320281 # 或不可变版本 tag 如 10.2.1
-    GIT_SHALLOW    TRUE
-)
-```
-- **深层原因**：`GIT_TAG main` 是一个会随时移动的分支名。三个月后别人拉下你的代码重新配置，可能拉到有破坏性更新的新版源码；而且每次配置 `FetchContent` 还会尝试联网检查分支是否前进。锁死具体 tag 或 40 位 Commit 哈希，才能保证任何时间、任何机器编出完全一致的产物。
 
-### 4.2 踩坑 2：在子模块里写死 `${CMAKE_SOURCE_DIR}`
+- **`FetchContent` 发生在 Configure 期**，源码直接融入同一棵构建树，因此 `FetchContent_MakeAvailable` **必须写在业务 `add_subdirectory` 之前**。只要不删 `build/_deps/`，二次配置不会重复联网。
+- **三大方案怎么选**：
 
-- ❌ **错误写法**：
-```cmake
-target_include_directories(engine PUBLIC "${CMAKE_SOURCE_DIR}/libs/engine/include")
-```
-- ✅ **正确写法**：
-```cmake
-target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-```
-- **深层原因**：当项目独立编译时，`${CMAKE_SOURCE_DIR}` 刚好等于项目根目录，Bug 会完美隐藏；一旦你的项目被另一套大工程用 `add_subdirectory()` 或 `FetchContent` 引用，`${CMAKE_SOURCE_DIR}` 会变成外层大工程的根目录，子模块路径当场全部失效。
+| 方案 | 原理 | 优点 | 典型适用库 |
+| :--- | :--- | :--- | :--- |
+| **`FetchContent`** | 配置期拉源码进 `build/_deps/` | Clone 即编、版本与参数 100% 一致 | 轻量库：`fmt` `spdlog` `nlohmann_json` `GTest` |
+| **`find_package`** | 查找本机或 `vcpkg` `Conan` 预装包 | 复用二进制缓存，构建极快 | 重型 系统库：`OpenSSL` `Boost` `Qt` `SQLite3` |
+| **Git Submodule** | 固定子仓 Commit 在代码树中 | 离线友好、便于改三方源码 | 内部私有共用子仓 |
 
-### 4.3 踩坑 3：系统只装了运行时库没装 `-dev` 开发包，或引入三方测试污染 `ctest`
+- **`find_package` 两种模式**：
+  - **Module 模式**：查 `Find<Pkg>.cmake`（CMake 自带，适合老库如 `SQLite3`）。
+  - **Config 模式**：查目标库安装时生成的 `<Pkg>Config.cmake`（现代库标准）。装在非标准路径（如 `/opt/mylib`）时，配置加 **`-DCMAKE_PREFIX_PATH=/opt/mylib`** 即可。
 
-- ❌ **错误做法**：
+### 内网断网环境怎么构建？
+
+无需修改任何 `CMakeLists.txt`，只需提前把源码放进本地目录，在命令行覆写（**依赖名必须全大写**）：
+
 ```bash
-sudo apt install sqlite3
+cmake -S . -B build \
+  -DFETCHCONTENT_SOURCE_DIR_FMT=/local/path/fmt \
+  -DFETCHCONTENT_FULLY_DISCONNECTED=ON
 ```
+
+---
+
+## 四、主流 C++ 包管理器速览：vcpkg 与 Conan（含版本冲突与传递依赖）
+
+当工程引入多个第三方库（且库之间存在间接依赖）时，手动管理或简单 `FetchContent` 会开始吃力。理解下面三块核心机制，就能看懂并排查主流 C++ 包管理器的常见报错。
+
+### 1. 版本冲突、传递依赖与 ABI 身份
+
+假设项目同时依赖日志库 `A` 和导出库 `B`，两者底层都间接依赖格式库 `F`：`A` 只兼容 `F ∈ {1, 2, 3}`，`B` 只测过 `F ∈ {3, 4}`。此时“直接全升到最新 `4` 版”反而违反了 `A` 的约束，合法公共解只有 `F = 3`。
+
+```mermaid
+flowchart TD
+    M["根工程清单 manifest (直接依赖 A 与 B)"] --> T["展开传递依赖 (A 要 F∈{1,2,3}, B 要 F∈{3,4})"]
+    T --> R{"约束求交或上游回溯"}
+    R -->|存在公共解| L["锁定具体版本 F=3 与二进制 ABI 配置"]
+    R -->|空集冲突| E["退回上游旧版重试, 或显式报告冲突边 (绝不硬升)"]
+```
+
+- **清单 vs 锁文件**：清单（manifest）写“允许哪些版本范围”；锁文件（lockfile）记“本次解析选定了哪份精确版本”。**只锁直接依赖不够**，传递依赖仍可能漂移导致半年后编不过。
+- **贪心选最新 ≠ 有解**：若 `A2` 要 `F4`、`A1` 要 `F2 或 F3`，而 `B` 只允许 `F3`，贪心先挑 `A2` 会得空集；完整解析器会**回溯**到 `A1` 得出可行解 `(A1, F3)`。
+- **同源码版本 ≠ 同二进制身份（ABI）**：即使两边都写着 `F 3.0`，编译器、C++ 标准库、目标架构、静态 动态链接、`Debug` `Release` 或公开宏任一不同，都可能破坏对象布局或引发崩溃。
+- **锁文件 ≠ 离线可构建**：断网重建还需提前缓存源码压缩包、补丁、预编译制品及对应工具链。
+
+```text
+# 错：A 与 B 对传递依赖 F 冲突时，强行覆盖成最新版 4 “先编过再说”；
+#     或试图把两个主版本的 include/ 一起塞进同一个 C++ 程序（违反 ODR 或跨边界释放内存）
+# 对：输出双方约束边，优先回溯上游兼容版本，或升级受阻依赖并做明确边界隔离
+```
+
+### 2. vcpkg 清单模式（`vcpkg.json` 与工具链）
+
+vcpkg 通过项目根目录的清单文件 `vcpkg.json` 管理依赖，并在**首次 CMake 配置**时通过工具链文件接管 `find_package`。
+
+**`vcpkg.json`（详注关键字段）**：
+
+```json
+{
+  "name": "fmt-lab",
+  "version-string": "1.0.0",
+  "builtin-baseline": "<提交哈希: 交付工程建议锁死版本基线以防漂移>",
+  "dependencies": [
+    "fmt"
+  ]
+}
+```
+
+**`CMakeLists.txt`（消费导入目标，而非手写头路径）**：
+
 ```cmake
-FetchContent_MakeAvailable(googletest) # 直接拉取，未关闭对方测试/安装开关
+cmake_minimum_required(VERSION 3.20)
+project(VcpkgDemo LANGUAGES CXX)
+
+# CONFIG 只查库自己导出的 fmtConfig.cmake；REQUIRED 找不到立即失败
+find_package(fmt CONFIG REQUIRED)
+
+add_executable(lab demo.cpp)
+target_compile_features(lab PRIVATE cxx_std_20)
+# 链接导入目标 fmt::fmt：成套传递头路径、公开编译宏（如 FMT_HEADER_ONLY）、库文件与传递依赖
+target_link_libraries(lab PRIVATE fmt::fmt)
 ```
-- ✅ **正确做法**：
+
+**首次配置与构建命令**（假设 `VCPKG_ROOT` 已指向 vcpkg 根目录）：
+
 ```bash
-sudo apt install libsqlite3-dev
+# Linux / Bash：-DCMAKE_TOOLCHAIN_FILE 必须在首次配置时传入
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build
+
+# Windows PowerShell 示例（如需配 MinGW，额外追加 -DVCPKG_TARGET_TRIPLET=x64-mingw-dynamic）
+# cmake -S . -B build "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+# cmake --build build --config Debug
 ```
+
+- **改工具链或环境变量后务必换新构建目录**：CMake 会把首次探测的编译器、`CMAKE_TOOLCHAIN_FILE` 与 `fmt_DIR` 缓存在 `CMakeCache.txt` 里，原目录重配容易继续命中旧库。
+- **`triplet` 不只是架构**：例如 `x64-windows` 同时约定了架构（x64）、链接方式（动态）与运行库策略（`/MD`）；同在 Windows 上，MinGW-w64 **不能**混用 MSVC 的 `x64-windows` 制品。
+- **错对同框**：别只手加一条 `target_include_directories` 替代 `target_link_libraries(lab PRIVATE fmt::fmt)`，否则极易漏链接或在部分 `.cpp` 漏定义公开宏导致 ODR 灾难。
+
+### 3. Conan 2 双配置机制（`build` 与 `host` profile）
+
+Conan 2 用两份 profile 明确区分**“谁来执行这个构件”**（原生构建时两者相同，交叉编译如 `x86_64` → `ARM64` 时必须拆开）：
+
+| 构件类型 | 运行或加载位置 | 归属 profile |
+| :--- | :--- | :--- |
+| 代码生成器工具（如 protoc） | 开发机（构建过程运行） | `build` |
+| 生成的 `.h` `.cpp` 源码 | 交给交叉编译器 | 无架构（纯文本） |
+| `fmt` 等依赖库与最终程序 | 目标设备 | `host` |
+
+**`conanfile.txt`（详注关键配置）**：
+
+```ini
+[requires]
+# 声明直接依赖与精确版本
+fmt/10.2.1
+
+[generators]
+# 生成 *-config.cmake 供 CMake find_package(fmt REQUIRED) 使用
+CMakeDeps
+# 生成 conan_toolchain.cmake，把编译器选项、构建类型等传递给 CMake
+CMakeToolchain
+```
+
+**安装与 CMake 衔接命令（参数逐项拆解）**：
+
+```bash
+# conan install .        安装当前目录 conanfile.txt 中的依赖
+# -of out                将生成文件（含 conan_toolchain.cmake）输出到 out/
+# --build=missing        本地缓存缺少预编译包时，自动从源码编译
+# -s build_type=Release  指定 host 构建类型为 Release（必须与下方 CMake 对齐）
+# 交叉编译时追加：-pr:b default -pr:h arm64_profile
+conan install . -of out --build=missing -s build_type=Release
+
+# 首次配置 CMake：指向 out/conan_toolchain.cmake 并保持 build_type 一致
+cmake -S . -B build \
+  -DCMAKE_TOOLCHAIN_FILE=out/conan_toolchain.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+
+# 多配置生成器（如 VS）需带 --config Release
+cmake --build build --config Release
+```
+
+- **包 ID 决定复用预编译还是现场编译**：Conan 的二进制包 ID 不仅看版本号 `fmt/10.2.1`，还取决于编译器版本、架构、标准库、`build_type` 以及选项（如 `shared=True`）。
+- **自定义代码生成器提醒**：目标架构必须通过参数显式传入，绝不能拿构建机的 `sizeof(void*)` 猜测目标；诊断日志写到 `stderr`，避免重定向（`> generated.hpp`）时污染生成的头文件。
+
+---
+
+## 五、高频踩坑（错对同框）
+
 ```cmake
-# 在 FetchContent_MakeAvailable 之前用 CACHE FORCE 覆写三方库选项
+# 错 1：FetchContent 追踪浮动分支 main，破坏构建可复现性
+FetchContent_Declare(fmt GIT_REPOSITORY https://github.com/fmtlib/fmt.git GIT_TAG main)
+
+# 对：锁死具体发布 tag 或 40 位 Commit SHA-1 + 浅克隆
+FetchContent_Declare(fmt GIT_REPOSITORY https://github.com/fmtlib/fmt.git GIT_TAG 10.2.1 GIT_SHALLOW TRUE)
+
+# 错 2：引入 googletest 时不关对方安装/GMock 选项，污染自己的 install 与测试列表
+FetchContent_MakeAvailable(googletest)
+
+# 对：在 MakeAvailable 之前用 CACHE BOOL "" FORCE 覆盖子项目选项
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 ```
-- **深层原因**：Linux 发行版的普通包（如 `sqlite3`）只含命令行工具和 `.so` 运行时，没有头文件和 `*Config.cmake`，`find_package` 必败；而引入三方库前不关闭其自带测试和安装规则，会把对方的测试用例和 `install` 目标混进你自己的工程里。
+
+- **Ubuntu 装系统库别漏 `-dev`**：`sudo apt install sqlite3` 只装 CLI 工具和运行时 `.so`，没有头文件与 CMake 配置，`find_package` 必败；开发编译必须装 **`libsqlite3-dev`**。
 
 ---
 
-## 五、自测与面试追问
+## 六、记忆锚点速记卡
 
-**1. 大型 C++ 项目如何选型 `find_package`、`FetchContent` 与 `vcpkg`/`Conan`？**
-**2. 为什么强烈推荐在子模块库中定义 `add_library(proj::lib ALIAS lib)`？`CMAKE_CURRENT_SOURCE_DIR` 和 `CMAKE_SOURCE_DIR` 有何区别？**
-**3. 公司内网机器完全不能访问外网 GitHub，使用了 `FetchContent` 的项目该如何构建？**
----
-
-> [!tip]- 💡 点击查看解析
-> 1. **轻量级现代 CMake 库**（`GTest`、`fmt`、`nlohmann_json`、`spdlog`）：使用内置 `FetchContent` 并锁死不可变 `GIT_TAG`（配合 CMake 3.24+ `FIND_PACKAGE_ARGS` 可优先复用本地已装版本），做到零外部包管理器即可一键编译。
->    - **重型或依赖复杂编译环境的库**（`OpenSSL`、`Boost`、`gRPC`、`Qt`）：采用 `vcpkg`/`Conan` 配合二进制缓存与 `find_package`，避免每次拉代码都花费几十分钟从零编译。
->    - **系统基础库**（`Threads::Threads`、`SQLite3`、`ZLIB`）：直接通过 `find_package` 发现操作系统预装的 `-dev` 开发包。
-> 2. **`ALIAS` 的两大核心价值**：① 只要目标名带 `::`，拼写错误会在 0.1 秒的**配置期**立刻报错，而不会误当成 `-lxxx` 拖到链接期才崩溃；② 统一了内部 `add_subdirectory` 与外部 `find_package` 的链接契约（都写 `proj::lib`）。
->    - **两个目录变量的本质区别**：`CMAKE_SOURCE_DIR` 永远指向最顶层的根工程目录；`CMAKE_CURRENT_SOURCE_DIR` 永远指向**当前正在解析的 `CMakeLists.txt` 所在目录**，保证子模块被任意嵌套引用时路径始终正确。
-> 3. 完全不需要修改任何 `CMakeLists.txt` 源码。预先将三方库源码压缩包解压到内网本地目录，在 `cmake` 配置命令中传入 **`-DFETCHCONTENT_SOURCE_DIR_<UPPER_NAME>=/path/to/local_src`**（注意依赖名必须全大写），并配合 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` 即可跳过一切联网拉取步骤完成构建。
+- **三个铁律**：子模块只用 `CMAKE_CURRENT_SOURCE_DIR`；内部库必配 `proj::mod` `ALIAS`；`FetchContent` 必锁 `GIT_TAG` 且放业务 `add_subdirectory` 之前。
+- **嵌套礼貌**：用 `PROJECT_IS_TOP_LEVEL` 控制测试与示例是否默认开启。
+- **断网救命**：`-DFETCHCONTENT_SOURCE_DIR_<UPPER_NAME>=...` + `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`。
 
 ---
 
-## 六、本课通关打卡
+## 本章高频基础八股问答
 
-- [ ] 我掌握了工业级 `libs/` + `apps/` + `tests/` 多目录分层与 `add_subdirectory()` 的单向依赖编排原则。
-- [ ] 我已习惯为内部库定义 `proj::mod` 命名空间 `ALIAS`，并用 `CMAKE_CURRENT_SOURCE_DIR` 彻底替代 `CMAKE_SOURCE_DIR`。
-- [ ] 我能熟练写出 `FetchContent_Declare` + `FetchContent_MakeAvailable`，通过锁死 `GIT_TAG` 实现可复现构建，并掌握了断网环境的命令行覆写方法。
+先合上正文口述要点，再展开核对，把薄弱题记进 0–3 分表里。
+
+### 1. [基础必答] `add_subdirectory()` 和 `include()` 在 CMake 中有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `add_subdirectory(sub)` 会创建独立的变量作用域和对应的 `build/` 输出子目录，适合组织业务模块库与应用；`include(file.cmake)` 类似文本粘贴到当前作用域共享全部变量，适合加载公共工具脚本。
+
+### 2. [基础必答] 为什么强烈推荐 `add_library(proj::lib ALIAS lib)`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 一是带 `::` 的名字必须是已注册 Target，拼写错误在 0.1 秒的配置期就会立刻报错，不会被误当成系统库 `-lxxx` 拖到链接期；二是统一内部子目录与外部 `find_package` 的消费契约写法。
+
+### 3. [易混辨析] `CMAKE_CURRENT_SOURCE_DIR` 与 `CMAKE_SOURCE_DIR` 有何区别？`CMAKE_CURRENT_BINARY_DIR` 用于什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `CMAKE_SOURCE_DIR` 永远指最顶层根工程目录，被外层嵌入时会跑偏；`CMAKE_CURRENT_SOURCE_DIR` 永远指当前 `CMakeLists.txt` 所在目录，子模块唯一推荐。`CMAKE_CURRENT_BINARY_DIR` 是当前子目录在 `build/` 下对应的输出目录，用于存放 `configure_file` 生成的文件，不污染源码树。
+
+### 4. [易混辨析] `find_package()` 的 Module 模式和 Config 模式有什么区别？非标准路径找不到库怎么办？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> Module 模式查找 `Find<Pkg>.cmake`（常由 CMake 提供）；Config 模式查找库自身安装生成的 `<Pkg>Config.cmake`（现代库标准）。库装在 `/opt/mylib` 等非标准目录时，配置阶段传 `-DCMAKE_PREFIX_PATH=/opt/mylib`。
+
+### 5. [工作高频] 为什么 `FetchContent` 要锁死 `GIT_TAG` 而不是 `main`？内网无法联网怎么构建？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 锁死发布 tag 或 commit hash 才能保证构建可复现，避免上游更新破坏编译；配合 `GIT_SHALLOW TRUE` 加快克隆。断网环境只需在命令行传 `-DFETCHCONTENT_SOURCE_DIR_<依赖名全大写>=/本地路径` 和 `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`，无需改源码脚本。
+
+### 6. [工作高频] 子模块被别人用 `FetchContent` 引入时，为什么不能无条件打开测试和示例？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 会强迫下游额外编译你的测试和示例，还可能因拉取测试框架导致依赖冲突或离线失败。应使用 CMake 3.21+ 内置变量 `PROJECT_IS_TOP_LEVEL` 控制，仅作为顶层独立工程时默认打开。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 <!-- cs-navigation-start -->
 ---
