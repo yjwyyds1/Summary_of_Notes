@@ -39,12 +39,12 @@ tags:
 
 **现代 POSIX 网络编程用“一套多态结构体家族 + 一个统一查询入口 `getaddrinfo()`”彻底解决了上述痛点**：
 - **首字段对齐实现 C 风格多态**：所有地址结构体（`sockaddr`、`sockaddr_in`、`sockaddr_in6`、`sockaddr_storage`）的**前 2 个字节永远是 `sa_family`（地址族标签：`AF_INET=2`、`AF_INET6=10`）**；接收未知对端地址时一律用 **128 字节的 `sockaddr_storage` 大容器**兜底，读出前 2 字节后再安全转型。
-- **用 `getaddrinfo()` 统一承担地址组装**：你不再需要手动调用 `htons(port)` 或 `inet_pton()` 填结构体，只需传入域名/IP 字符串、服务名/端口字符串和 `hints` 期望，它就会在堆上生成一条排好序的 IPv6/IPv4 候选链表。
+- **用 `getaddrinfo()` 统一承担地址组装**：你不再需要手动调用 `htons(port)` 或 `inet_pton()` 填结构体，只需传入域名/IP 字符串、服务名 端口字符串和 `hints` 期望，它就会在堆上生成一条排好序的 IPv6/IPv4 候选链表。
 
 > [!summary] ⚡ 核心结论
-> 1. **四大地址结构体尺寸与职责**：`sockaddr`（16B，仅作函数指针形参类型，**绝不能实例化用来收数据**）、`sockaddr_in`（16B，IPv4 专用）、`sockaddr_in6`（28B，IPv6 专用）、`sockaddr_storage`（128B，64 位对齐，**接收 `accept`/`recvfrom` 对端地址的唯一安全容器**）。
-> 2. **唯一现代解析入口 `getaddrinfo()`**：线程安全，一站式完成 `/etc/hosts` 检索、DNS `A`/`AAAA` 双栈查询、`/etc/services` 端口映射（如 `"https"` → `443`）以及 RFC 6724 地址优先级排序。
-> 3. **RAII 内存铁律与专属报错**：`getaddrinfo()` 成功后在堆上分配链表，必须配对调用 `freeaddrinfo(res)`（C++ 中用 `std::unique_ptr` 自定义删除器托管）；失败时返回非零错误码，**必须用 `gai_strerror(rc)` 打印，不能用 `perror` / `errno`**。
+> 1. **四大地址结构体尺寸与职责**：`sockaddr`（16B，仅作函数指针形参类型，**绝不能实例化用来收数据**）、`sockaddr_in`（16B，IPv4 专用）、`sockaddr_in6`（28B，IPv6 专用）、`sockaddr_storage`（128B，64 位对齐，**接收 `accept` `recvfrom` 对端地址的唯一安全容器**）。
+> 2. **唯一现代解析入口 `getaddrinfo()`**：线程安全，一站式完成 `/etc/hosts` 检索、DNS `A` `AAAA` 双栈查询、`/etc/services` 端口映射（如 `"https"` → `443`）以及 RFC 6724 地址优先级排序。
+> 3. **RAII 内存铁律与专属报错**：`getaddrinfo()` 成功后在堆上分配链表，必须配对调用 `freeaddrinfo(res)`（C++ 中用 `std::unique_ptr` 自定义删除器托管）；失败时返回非零错误码，**必须用 `gai_strerror(rc)` 打印，不能用 `perror` `errno`**。
 > 4. **同步阻塞红线**：`getaddrinfo()` 进行 DNS 查询时会**同步阻塞当前线程**（甚至长达数秒），单线程 `epoll` 事件循环内严禁直接对域名调用；若确定输入是纯数字 IP，务必在 `hints.ai_flags` 加上 **`AI_NUMERICHOST`** 彻底禁用 DNS 网络请求。
 
 ---
@@ -73,7 +73,7 @@ flowchart TB
 | **`sockaddr`** | **16 B** | `sa_family` | `sa_data[0..1]` | `sa_data[2..5]` | `sa_data[6..13]` | **只用于指针强转 `(sockaddr*)`**，绝不在栈上定义它去接数据！ |
 | **`sockaddr_in`** | **16 B** | `sin_family` (`AF_INET`) | `sin_port` (大端) | `sin_addr` (4B IPv4) | `sin_zero[8]` (凑够 16B) | 手动操作或转型读取 IPv4 地址与端口 |
 | **`sockaddr_in6`** | **28 B** | `sin6_family` (`AF_INET6`) | `sin6_port` (大端) | `sin6_flowinfo` | `sin6_addr` (16B) + `scope_id` (4B) | 手动操作或转型读取 IPv6 地址与端口 |
-| **`sockaddr_storage`** | **128 B** | `ss_family` | 内部填充区 | 内部填充区 | 充裕空间至 128B | **`accept()` / `recvfrom()` / `getsockname()` 接收地址唯一标准写法** |
+| **`sockaddr_storage`** | **128 B** | `ss_family` | 内部填充区 | 内部填充区 | 充裕空间至 128B | **`accept()` `recvfrom()` `getsockname()` 接收地址唯一标准写法** |
 
 当内核或你的代码拿到一个 `sockaddr* ptr`（或 `sockaddr_storage ss`）时，标准的多态分派步骤永远是：
 1. **先看前 2 字节标签**：读取 `ptr->sa_family`（或 `ss.ss_family`）。
@@ -107,10 +107,10 @@ flowchart TD
 
 调用 `getaddrinfo()` 前，**必须先将 `hints` 结构体零初始化（`addrinfo hints{};`）**，然后按需填写以下字段：
 
-| `hints` 字段 / `ai_flags` 标志 | 可选值与含义 | 为什么这么设？（不设会有什么坑？） |
+| `hints` 字段 `ai_flags` 标志 | 可选值与含义 | 为什么这么设？（不设会有什么坑？） |
 | :--- | :--- | :--- |
-| **`hints.ai_family`** | `AF_UNSPEC` / `AF_INET` / `AF_INET6` | 设为 **`AF_UNSPEC`** 让系统同时返回 IPv4 与 IPv6，实现真正的双栈兼容 |
-| **`hints.ai_socktype`** | `SOCK_STREAM` (TCP) / `SOCK_DGRAM` (UDP) | **必填！** 若保持为 `0`，同一个 IP 会按 TCP、UDP、RAW **重复返回 3 个节点** |
+| **`hints.ai_family`** | `AF_UNSPEC` `AF_INET` `AF_INET6` | 设为 **`AF_UNSPEC`** 让系统同时返回 IPv4 与 IPv6，实现真正的双栈兼容 |
+| **`hints.ai_socktype`** | `SOCK_STREAM` (TCP) `SOCK_DGRAM` (UDP) | **必填！** 若保持为 `0`，同一个 IP 会按 TCP、UDP、RAW **重复返回 3 个节点** |
 | **`AI_PASSIVE`**（标志位） | 配合 `node = nullptr` 使用 | **服务端 `bind()` 必用**：自动填入通配监听地址 `0.0.0.0` (`INADDR_ANY`) 或 `::` (`in6addr_any`) |
 | **`AI_NUMERICHOST`**（标志位） | 强制将 `node` 当作纯数字 IP 解析 | **高并发防阻塞神器**：彻底禁止发起 DNS 网络请求，若传入域名直接报错返回，耗时 < 1 微秒 |
 | **`AI_ADDRCONFIG`**（标志位） | 仅返回本机网卡实际配置了路由的地址族 | 防止在纯 IPv4 机器上返回无法连通的外部 IPv6 地址，避免无谓的 `connect` 失败尝试 |
@@ -127,37 +127,57 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、结构体、API、宏与命令；`getaddrinfo` 与 `sockaddr*` 在 Linux/POSIX 与 Windows Winsock2 下语义基本一致，差异处已标注。
+> [!note] 本节只讲本章实际出现的头文件、结构体、API、宏与命令；`getaddrinfo` 与 `sockaddr*` 在 Linux POSIX 与 Windows Winsock2 下语义基本一致，差异处已标注。基础接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `getaddrinfo`（协议无关的地址解析）
+把主机名或 IP 与服务名或端口解析为 `addrinfo` 链表，兼容 IPv4 与 IPv6 双栈。
+```cpp
+#include <netdb.h> // POSIX；Windows 见 <ws2tcpip.h>
+addrinfo hints{}, *res = nullptr;
+hints.ai_family = AF_UNSPEC;
+hints.ai_socktype = SOCK_STREAM;
+int rc = getaddrinfo("localhost", "https", &hints, &res); // rc == 0 成功
+```
+`node` 可为 `nullptr`（配 `AI_PASSIVE` 得到 `0.0.0.0` `::`）。**成功返回 `0`；失败返回非零 `EAI_*` 错误码**（如 `EAI_NONAME=-2`），仅 `EAI_SYSTEM` 时才看 `errno`。`hints` 必须 `{}` 全零初始化；`AI_NUMERICHOST` 可禁止发 DNS 包防止阻塞。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `getaddrinfo(node, service, hints, res)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 将主机名/IP 与服务名/端口解析为 `addrinfo` 链表。`node` 可为 `nullptr`（配 `AI_PASSIVE` 得 `0.0.0.0`/`::`）；`service` 如 `"https"` 或 `"8080"`。**成功返回 `0`；失败返回非零 `EAI_*` 错误码**（如 `EAI_NONAME=-2`），仅 `EAI_SYSTEM` 时才看 `errno`。 | `hints` 必须 `{}` 全零初始化！`ai_family=AF_UNSPEC` 兼顾双栈；`ai_socktype=SOCK_STREAM` 避免重复条目；`AI_NUMERICHOST` 禁发 DNS 包防阻塞。 |
-| `freeaddrinfo(res)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 释放 `getaddrinfo` 在堆上分配的整条 `addrinfo` 单向链表；无返回值。 | 建议立刻交给 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>` 托管，防早退/异常泄漏。 |
-| `gai_strerror(errcode)` | `<netdb.h>`（POSIX；Windows `<ws2tcpip.h>`） | 把 `getaddrinfo` / `getnameinfo` 的非零 `EAI_*` 错误码翻译为可读文本；返回常量 C 字符串。 | 不要用 `strerror(rc)` 或 `perror()` 解释 `getaddrinfo` 返回值——错误码空间完全不同。 |
-| `getnameinfo(sa, salen, host, hlen, serv, slen, flags)` | `<netdb.h>`（POSIX；本章进阶拓展提及） | 通用反向格式化 `sockaddr` → IP 与端口字符串；成功返回 `0`，失败返回 `EAI_*`。 | 务必传 `NI_NUMERICHOST \| NI_NUMERICSERV`，否则会发起反向 DNS PTR 查询阻塞线程！ |
-| `sockaddr` / `sockaddr_in` / `sockaddr_in6` / `sockaddr_storage` | `<sys/socket.h>`、`<netinet/in.h>`（POSIX；Windows `<ws2tcpip.h>`） | `sockaddr`(16B 通用基类)；`sockaddr_in`(16B IPv4)；`sockaddr_in6`(28B IPv6)；`sockaddr_storage`(128B 对齐通用大容器)。四者首字段 `*_family` 偏移均为 `0`。 | 接 `accept`/`recvfrom` 对端地址**一律用 `sockaddr_storage`**，切忌用 `sockaddr` 接 IPv6（会栈溢出截断）。 |
-| `inet_pton` / `inet_ntop` / `htons` / `ntohs` | `<arpa/inet.h>`（POSIX；Windows `<ws2tcpip.h>`） | 文本 IP ↔ 网络大端二进制（`inet_pton` 返回 `1` 为成功、`0` 为非法、`-1` 为地址族错）；16 位端口主机序 ↔ 网络序。 | `inet_ntop` 失败返回 `nullptr`；IPv6 缓冲区大小至少为 `INET6_ADDRSTRLEN`(46)。 |
-| `offsetof(Type, member)` | `<cstddef>`（C++98） | 编译期计算标准布局结构体中某成员相对起始地址的字节偏移。 | 仅用于标准布局类型（Standard-layout），对非标准布局类型是条件支持/UB。 |
-| `std::memcpy(dst, src, n)` | `<cstring>`（C++98） | 按字节拷贝 `n` 字节（源/目标不可重叠）；返回 `dst`。 | 严格别名安全的字节搬运工具，避免违背 strict aliasing；重叠内存须用 `std::memmove`。 |
-| `std::unique_ptr<T, Deleter>` | `<memory>`（C++11） | 独占式智能指针，析构时自动调用自定义删除器 `Deleter`（如 `&freeaddrinfo`）。 | `res.get()` 借用裸指针不移交所有权；注意删除器类型为函数指针时需传 `freeaddrinfo`/`&freeaddrinfo`。 |
-| `std::string_view` | `<string_view>`（C++17） | 零拷贝只读字符串视图（指针+长度），用于无分配比较 CLI 参数（如 `argv[1] == "--passive"`）。 | 不拥有内存且**不保证以 `'\0'` 结尾**，不能直接传给要求 C 字符串的 POSIX 接口（如 `getaddrinfo`）。 |
+### `freeaddrinfo` 与 `gai_strerror`
+`freeaddrinfo(res)`（`<netdb.h>`，Windows `<ws2tcpip.h>`）释放 `getaddrinfo` 在堆上分配的整条链表，推荐立刻交给 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>` 托管防泄漏。`gai_strerror(rc)` 把非零 `EAI_*` 错误码翻译成可读文本；切勿用 `strerror(rc)` 或 `perror()` 解释 `getaddrinfo` 返回值。
 
-### 命令与参数拆解表
+### `getnameinfo`（通用反向地址格式化）
+```cpp
+#include <netdb.h> // POSIX
+int rc = getnameinfo(sa, salen, host, sizeof(host), serv, sizeof(serv),
+                     NI_NUMERICHOST | NI_NUMERICSERV);
+```
+成功返回 `0`，失败返回 `EAI_*`。务必传 `NI_NUMERICHOST | NI_NUMERICSERV`，否则会发起反向 DNS PTR 查询阻塞线程。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-02 && cd ~/cs-lab/net-02` | `-p` 递归建目录且已存在不报错；`&&` 成功后才执行 `cd`。 | Windows PowerShell 用 `;` 分隔。 |
-| `g++ -std=c++20 -O2 -Wall -Wextra exp1_sockaddr_layout.cpp -o exp1_layout && ./exp1_layout` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o exp1_layout` 指定输出名；`&& ./exp1_layout` 编译通过即运行。 | 本课代码亦兼容 `-std=c++17`（仅用 `<string_view>` 等 C++17 特性）。 |
-| `g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip` | 编译双栈地址查询工具 `showip`。 | Windows MinGW 需额外链接 `-lws2_32` 并调 `WSAStartup`。 |
-| `./showip localhost https` | 传主机名 `localhost` + 服务名 `https`，验证 `/etc/hosts` 与 `/etc/services`（映射到端口 `443`）双栈解析。 | IPv4/IPv6 返回顺序受 Linux `/etc/gai.conf` 影响。 |
-| `./showip --passive 8080` | 触发程序内 `node=nullptr` + `AI_PASSIVE`，返回服务端 `bind()` 通配地址 `0.0.0.0` 与 `::`。 | `--passive` 是本实验自定义参数，并非系统标志。 |
-| `./showip 2001:db8::8888 9000 --numeric` / `./showip example.com 80 --numeric` | `--numeric` 触发 `AI_NUMERICHOST`：纯数字 IPv6 立即成功，域名 `example.com` 零发包当场报 `rc=-2`。 | 生产低延迟线程解析用户配置的 IP 时推荐常开 `AI_NUMERICHOST`。 |
+### `sockaddr` `sockaddr_in` `sockaddr_in6` `sockaddr_storage`
+来自 `<sys/socket.h>` `<netinet/in.h>`（Windows `<ws2tcpip.h>`）。`sockaddr`（16B 通用基类）、`sockaddr_in`（16B IPv4）、`sockaddr_in6`（28B IPv6）、`sockaddr_storage`（128B 对齐通用大容器），四者首字段 `*_family` 偏移均为 `0`。接 `accept` `recvfrom` 对端地址**一律用 `sockaddr_storage`**，切忌用 `sockaddr` 接 IPv6。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `inet_pton` `inet_ntop` `htons` `ntohs`
+已在 [[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]] 讲解；本章用 `INET6_ADDRSTRLEN`（46）兼容 IPv6 文本缓冲，`inet_pton` 返回 `1` 成功、`0` 非法、`-1` 地址族错，`inet_ntop` 失败返回 `nullptr`。
+
+### `offsetof` `std::memcpy` `std::unique_ptr` `std::string_view`
+- `offsetof(Type, member)`（`<cstddef>`）：编译期计算标准布局结构体成员字节偏移。
+- `std::memcpy(dst, src, n)`（`<cstring>`）：按字节拷贝不重叠内存，严格别名安全；重叠内存改用 `std::memmove`。
+- `std::unique_ptr<T, Deleter>`（`<memory>`，C++11）：配合自定义删除器（如 `&freeaddrinfo`）自动释放资源，`res.get()` 借用裸指针不移交所有权。
+- `std::string_view`（`<string_view>`，C++17）：零拷贝只读视图，不保证以 `'\0'` 结尾，不能直接传给要求 C 字符串的 `getaddrinfo`。
+
+### 编译与 `showip` 实测命令
+```bash
+mkdir -p ~/cs-lab/net-02 && cd ~/cs-lab/net-02
+g++ -std=c++20 -O2 -Wall -Wextra exp1_sockaddr_layout.cpp -o exp1_layout && ./exp1_layout
+g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip
+./showip localhost https
+./showip --passive 8080
+./showip 2001:db8::8888 9000 --numeric
+./showip example.com 80 --numeric
+```
+- `mkdir -p` 与 `&&` 含义同 NET-01；本课代码亦兼容 `-std=c++17`，Windows MinGW 需额外链接 `-lws2_32` 并调 `WSAStartup`。
+- `./showip localhost https`：验证 `/etc/hosts` 与 `/etc/services`（映射到 `443`）双栈解析，顺序受 `/etc/gai.conf` 影响。
+- `--passive`、`--numeric` 为本实验自定义 CLI 参数：前者触发 `node=nullptr` 与 `AI_PASSIVE` 返回通配地址 `0.0.0.0` 与 `::`；后者触发 `AI_NUMERICHOST`，纯数字 IPv6 立即成功，域名零发包报 `rc=-2`。
 
 ---
 
@@ -404,7 +424,7 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip
 
 - **详细原因说明**：`struct addrinfo` 共有 8 个成员变量，通常我们只手动赋值 `ai_family` 和 `ai_socktype`。如果不加 `{}` 清零，`hints.ai_flags` 和 `hints.ai_protocol` 里会残留栈上的随机垃圾比特位，`getaddrinfo()` 检查到未定义的 flag 位会直接失败并返回 `EAI_BADFLAGS` 或 `EAI_SOCKTYPE`。
 
-### 4.2 踩坑 2：坑位 2：在 `while` 循环里调用 `accept()` / `recvfrom()` 时，把 `addr_len` 定义在循环外
+### 4.2 踩坑 2：坑位 2：在 `while` 循环里调用 `accept()` `recvfrom()` 时，把 `addr_len` 定义在循环外
 
 ```diff
   sockaddr_storage client_addr{};
@@ -449,6 +469,50 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_showip.cpp -o showip
 >    - **风控鉴权隐患**：如果鉴权代码只拿 `inet_ntop` 出来的字符串去匹配 IPv4 黑名单 `"192.168.1.50"`，攻击者就会因为字符串变成 `"::ffff:192.168.1.50"` 而成功绕过黑名单！正确做法是用 POSIX 宏 `IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)` 检查，若为真则提取末尾 4 字节还原为标准 IPv4 再做鉴权，或者显式通过 `setsockopt(..., IPV6_V6ONLY, &on, sizeof(on))` 将 IPv4 与 IPv6 监听 fd 物理隔离。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] 为什么现代网络编程推荐用 `getaddrinfo()` 替代老旧的 `gethostbyname()`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`gethostbyname()` 只支持 IPv4、不可重入且非线程安全（返回静态缓冲区），已经被 POSIX 标记为废弃；`getaddrinfo()` 同时支持 IPv4 与 IPv6、可解析服务名与端口号，并且线程安全。
+> - **原理解释**：`getaddrinfo()` 在 Linux 下位于 `<sys/types.h>` `<sys/socket.h>` `<netdb.h>`，在 Windows 下位于 `<ws2tcpip.h>`。它返回的是一个 `struct addrinfo` 链表（可能同时包含 IPv6 和 IPv4 地址结果），程序可以按顺序逐个尝试 `socket()` + `connect()` 或 `bind()`，天然兼容双栈环境。
+> - **常见误区**：只取 `getaddrinfo()` 返回链表的第一个节点就结束，忽略了第一个地址（比如 IPv6）连接失败时应该继续遍历 `p->ai_next` 回退尝试后续地址。
+
+### 2. [基础必答] 调用完 `getaddrinfo()` 之后，为什么必须调用 `freeaddrinfo(res)`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为 `getaddrinfo()` 在堆上动态分配了整条 `addrinfo` 结果链表及其内部的 `ai_addr` `ai_canonname` 等内存，不调用 `freeaddrinfo()` 会导致内存泄漏。
+> - **原理解释**：在 C++ 中可以把返回指针交给带自定义删除器的 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>`（`<memory>`）管理，做到 RAII 自动释放，避免中间 `return` 或抛异常时漏释放。注意：如果 `getaddrinfo()` 返回非 `0` 错误码（用 `gai_strerror(rc)` 打印原因，不能用 `errno` `perror`），则不应再对未初始化的 `res` 调 `freeaddrinfo`。
+> - **常见误区**：用 `free(res)` 或 `delete res` 手动释放；这样不仅漏释放链表后续节点，还可能与库内分配器不匹配引发崩溃。
+
+### 3. [基础必答] `inet_pton()` 和 `inet_ntop()` 是干什么的？相比旧函数 `inet_ntoa()` 好在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`inet_pton` 把文本 IP（presentation）转成二进制网络序地址（network），`inet_ntop` 做相反转换；它们同时支持 `AF_INET`（IPv4）和 `AF_INET6`（IPv6），且线程安全。
+> - **原理解释**：Linux 下声明在 `<arpa/inet.h>`，Windows 下声明在 `<ws2tcpip.h>`。旧函数 `inet_ntoa()` 只支持 IPv4 且返回一个指向内部静态缓冲区的 `char*`，多线程同时调用或连续两次传给 `printf` 时，后一次结果会直接覆盖前一次。`inet_ntop()` 要求调用方自己传入输出缓冲区（大小用 `INET_ADDRSTRLEN` 或 `INET6_ADDRSTRLEN`），彻底消除了覆盖竞态。
+> - **常见误区**：把 `inet_pton()` 的返回值当成 `0` 表示成功；实际上 `inet_pton()` 返回 **`1` 表示成功**，`0` 表示输入文本不是合法 IP，`-1` 表示地址族不支持或其他错误。
+
+### 4. [机制追问] 在服务端调用 `getaddrinfo()` 时，设置 `hints.ai_flags = AI_PASSIVE` 有什么作用？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：当 `node` 参数传 `nullptr` 且设置了 `AI_PASSIVE` 时，`getaddrinfo()` 会填充通配监听地址（IPv4 的 `0.0.0.0` 或 IPv6 的 `::`），表示绑定本机所有网卡以接受外部连接。
+> - **原理解释**：如果不设 `AI_PASSIVE` 而 `node` 仍传 `nullptr`，函数返回的则是本地回环地址（`127.0.0.1` 或 `::1`），那样服务端启动后只有本机能连上，外部机器全部被拒。另外使用 `hints` 前必须先用 `memset(&hints, 0, sizeof(hints))` 或 `addrinfo hints{};` 全部清零。
+> - **常见误区**：把 `AI_PASSIVE` 标志同时传给客户端发起 `connect()`；客户端应指定具体目标域名或 IP 并把 `ai_flags` 留 `0`。
+
+### 5. [基础必答] IPv4 和 IPv6 的地址长度、通配地址和本地回环地址分别是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：IPv4 是 32 位（4 字节），通配 `0.0.0.0`、回环 `127.0.0.1`；IPv6 是 128 位（16 字节），通配 `::`、回环 `::1`。
+> - **原理解释**：在结构体上，IPv4 使用 `struct sockaddr_in`，IPv6 使用 `struct sockaddr_in6`；写地址无关代码时常先用足够大的 `struct sockaddr_storage` 接收 `accept()` 或 `recvfrom()` 输出的对端地址，再按 `ss_family` 分支转换成 `sockaddr_in*` 或 `sockaddr_in6*`。
+> - **常见误区**：直接把 `struct sockaddr` 定义成栈变量传给 `accept()` 去存 IPv6 地址；`sockaddr` 只有 16 字节，装不下 28 字节的 `sockaddr_in6` 会导致地址被截断。
 
 ## 六、本课通关打卡
 

@@ -36,14 +36,14 @@ tags:
 这三条条款解决的是同一个工程根源：**如何把程序员大脑里的“口头约定”，变成编译器能强制检查、标准库敢放心优化的硬契约。**
 
 - **虚函数重写防手滑（Item 12）**：在 C++98 中，派生类重写基类虚函数没有任何强校验。哪怕你只是少写了一个 `const`、把 `unsigned` 写成 `int`、或漏掉引用限定符，编译器都会把它当成“全新的独立函数”，多态在运行期悄然失效且毫无警告。
-- **临时对象被无谓深拷贝（Item 12 延伸）**：传统成员函数不区分调用者 `*this` 是持久左值还是即将销毁的临时右值，导致 `makeWidget().data()` 也要乖乖拷贝一份内部容器。加上 `&` / `&&` 引用限定符后，临时对象可以直接被 `std::move` 掏空复用。
+- **临时对象被无谓深拷贝（Item 12 延伸）**：传统成员函数不区分调用者 `*this` 是持久左值还是即将销毁的临时右值，导致 `makeWidget().data()` 也要乖乖拷贝一份内部容器。加上 `&` `&&` 引用限定符后，临时对象可以直接被 `std::move` 掏空复用。
 - **泛型只读遍历在原生数组上翻车（Item 13）**：只读不改就该用 `const_iterator`，但模板代码里写 `c.cbegin()` 一遇到原生 C 数组 `int arr[]` 就会编译失败；统一调用非成员 `std::cbegin(c)` 才能通吃所有容器与数组。
 - **没写 `noexcept` 锁死 `std::vector` 移动优化（Item 14）**：`std::vector` 扩容搬迁旧元素时必须遵守强异常安全保证（中途失败能完整回滚）。如果你手写的移动构造没标 `noexcept`，`vector` 不敢冒险掏空旧对象，只能被迫退回慢速拷贝构造！
 
 > [!summary] ⚡ 核心结论
-> 1. **所有派生类重写必加 `override`**：基类与派生类签名必须满足 7 项一致（含 `const` 与成员引用限定 `&`/`&&`），加上 `override` 即可让编译器做全自动把关。
-> 2. **用 `&` / `&&` 引用限定榨干临时对象**：对返回内部大成员的 getter，可提供 `const&`（左值借用）与 `&&`（右值直接 `std::move` 移走）双版本。
-> 3. **泛型只读首选非成员 `std::cbegin` / `std::cend`**：C++14 引入的非成员版本能兼容原生数组与第三方容器，且 C++11 起 `insert`/`erase` 已支持直接传入 `const_iterator`。
+> 1. **所有派生类重写必加 `override`**：基类与派生类签名必须满足 7 项一致（含 `const` 与成员引用限定 `&` `&&`），加上 `override` 即可让编译器做全自动把关。
+> 2. **用 `&` `&&` 引用限定榨干临时对象**：对返回内部大成员的 getter，可提供 `const&`（左值借用）与 `&&`（右值直接 `std::move` 移走）双版本。
+> 3. **泛型只读首选非成员 `std::cbegin` `std::cend`**：C++14 引入的非成员版本能兼容原生数组与第三方容器，且 C++11 起 `insert` `erase` 已支持直接传入 `const_iterator`。
 > 4. **移动操作、`swap` 与析构务必保证 `noexcept`**：这是 `std::vector` 扩容走移动通道的前提；但不要给带前置条件的窄契约函数盲目加 `noexcept`，否则抛异常直接杀进程。
 
 ---
@@ -57,7 +57,7 @@ tags:
 1. 基类中的对应函数必须是 `virtual`；
 2. 基类与派生类的函数名必须完全相同（析构函数除外）；
 3. 形参类型列表必须完全一致；
-4. `const` / `volatile` 修饰符必须完全一致；
+4. `const` `volatile` 修饰符必须完全一致；
 5. 返回类型和异常规范（`noexcept`）必须兼容；
 6. **成员函数引用限定符（`&` 或 `&&`）必须完全一致**；
 7. 函数在基类中对派生类可见。
@@ -76,9 +76,9 @@ flowchart TD
     end
 ```
 
-### 2.2 `std::cbegin` / `std::cend` 如何统一容器与原生数组（Item 13）
+### 2.2 `std::cbegin` `std::cend` 如何统一容器与原生数组（Item 13）
 
-C++98 时代使用 `const_iterator` 非常痛苦：不仅获取麻烦，连 `vec.insert(cit, val)` 都只认普通 `iterator`，逼得大家放弃 `const_iterator`。C++11 不仅让容器新增了 `.cbegin()`/`.cend()`，也把 `insert` 和 `erase` 改成了直接接收 `const_iterator`。
+C++98 时代使用 `const_iterator` 非常痛苦：不仅获取麻烦，连 `vec.insert(cit, val)` 都只认普通 `iterator`，逼得大家放弃 `const_iterator`。C++11 不仅让容器新增了 `.cbegin()` `.cend()`，也把 `insert` 和 `erase` 改成了直接接收 `const_iterator`。
 
 但在泛型模板里，如果你写 `c.cbegin()`，一旦调用方传进一个原生数组 `int a[4]`，编译立刻报错（数组没有成员函数）。C++14 补充的非成员版本 `std::cbegin(c)` 底层实现非常巧妙：
 
@@ -107,13 +107,13 @@ flowchart TD
 
 | 条款 | 关键机制 | 常见误区 | 最佳实践 |
 | :--- | :--- | :--- | :--- |
-| **Item 12** | `override` 与 `&` / `&&` 引用限定 | 漏掉 `const` 或 `&` 静默隐藏基类；只给部分重载加限定 | 所有重写加 `override`；大成员 getter 提供 `const&` 与 `&&` 双版本 |
-| **Item 13** | 非成员 `std::cbegin` / `std::cend` | 以为 `c.cbegin()` 已足够泛化 | 模板中统一使用 `std::cbegin(c)` / `std::cend(c)` 兼容原生数组 |
+| **Item 12** | `override` 与 `&` `&&` 引用限定 | 漏掉 `const` 或 `&` 静默隐藏基类；只给部分重载加限定 | 所有重写加 `override`；大成员 getter 提供 `const&` 与 `&&` 双版本 |
+| **Item 13** | 非成员 `std::cbegin` `std::cend` | 以为 `c.cbegin()` 已足够泛化 | 模板中统一使用 `std::cbegin(c)` `std::cend(c)` 兼容原生数组 |
 | **Item 14** | `noexcept` 接口契约 | 无脑给所有函数加 `noexcept`；手写移动构造忘写 `noexcept` | 移动操作、`swap`、析构优先 `noexcept`；泛型用 `noexcept(noexcept(...))` |
 
 > [!note]- 🔎 进阶拓展：异常表优化、隐式 `noexcept` 与条件 `noexcept`
 > - **汇编与异常表红利**：C++98 的 `throw()` 在抛异常时必须先完成局部对象栈展开，再调用 `std::unexpected()`；而 C++11 `noexcept` 允许编译器**省略栈展开清理表（landing pads）**直接调 `std::terminate()`，生成的代码体积更小、指令缓存命中率更高。
-> - **隐式 `noexcept` 规则**：C++11 起，所有析构函数以及内存释放函数（`operator delete`）**默认隐式为 `noexcept(true)`**，除非某个成员/基类析构显式写了 `noexcept(false)`。
+> - **隐式 `noexcept` 规则**：C++11 起，所有析构函数以及内存释放函数（`operator delete`）**默认隐式为 `noexcept(true)`**，除非某个成员 基类析构显式写了 `noexcept(false)`。
 > - **条件 `noexcept` 写法**：`void swap(T& a, T& b) noexcept(noexcept(a.swap(b)));`——外层 `noexcept(...)` 是异常说明符，接收编译期布尔值；内层 `noexcept(expr)` 是**编译期运算符**（不会真的执行 `expr`），只检查表达式内部是否全为 `noexcept`。
 > - **上下文关键字**：`override` 和 `final` 只出现在函数声明末尾时才是关键字，在变量名等其他位置依然合法（但不建议那样命名）。
 
@@ -145,7 +145,7 @@ cd ~/cs-lab/emc06
 
 ---
 
-### 实验 1：`override` 校验与 `&` / `&&` 引用限定分派（Item 12）
+### 实验 1：`override` 校验与 `&` `&&` 引用限定分派（Item 12）
 
 将以下 29 行代码保存为 `exp1_override_refqual.cpp`：
 
@@ -374,7 +374,7 @@ public:
 };
 ```
 
-- **排雷要点**：用 `override` 代替重复写 `virtual`，任何 `const`、参数类型或 `&`/`&&` 差异都会在编译期立刻现形。
+- **排雷要点**：用 `override` 代替重复写 `virtual`，任何 `const`、参数类型或 `&` `&&` 差异都会在编译期立刻现形。
 
 ### 4.3 踩坑 3：泛型模板里直接写 `c.cbegin()`，遇上原生数组直接报错
 
@@ -392,19 +392,19 @@ bool contains(const Container& c, const T& v) {
 }
 ```
 
-- **排雷要点**：不仅 `cbegin`/`cend`，在手写泛型的 C++11 老工程里甚至可以自己封装 4 行 `cbegin(const C& c)` 转发到 `std::begin(c)`；C++14 及以上直接用 `std::cbegin`。
+- **排雷要点**：不仅 `cbegin` `cend`，在手写泛型的 C++11 老工程里甚至可以自己封装 4 行 `cbegin(const C& c)` 转发到 `std::begin(c)`；C++14 及以上直接用 `std::cbegin`。
 
 ---
 
 ## 五、自测与面试追问
 
 1. **为什么移动构造函数不加 `noexcept` 会导致 `std::vector` 扩容性能暴跌？**
-2. **派生类重写基类虚函数需要满足哪些一致性条件？成员引用限定符 `&` / `&&` 算在内吗？**
+2. **派生类重写基类虚函数需要满足哪些一致性条件？成员引用限定符 `&` `&&` 算在内吗？**
 3. **如果一个声明为 `noexcept` 的函数在运行期真的抛出了异常，会发生什么后果？能不能用它当“普通防异常开关”到处加？**
 
 > [!tip]- 💡 点击查看解析
 > 1. **强异常安全保证约束**：`vector` 扩容搬迁旧元素时，如果搬到一半抛异常，必须保证原缓冲区数据完好无损。若移动构造未标 `noexcept`，`std::move_if_noexcept` 害怕掏空旧对象后半途崩溃无法回滚，只能退回安全的拷贝构造（除非该类型本身不可拷贝）。
-> 2. **虚函数重写 7 项匹配条件**：基类函数为 `virtual`、函数名一致、形参类型列表一致、`const`/`volatile` 一致、返回值与异常规范兼容、**成员引用限定符 `&`/`&&` 一致**、名字可见。全部靠尾部加 `override` 由编译器自动校验。
+> 2. **虚函数重写 7 项匹配条件**：基类函数为 `virtual`、函数名一致、形参类型列表一致、`const` `volatile` 一致、返回值与异常规范兼容、**成员引用限定符 `&` `&&` 一致**、名字可见。全部靠尾部加 `override` 由编译器自动校验。
 > 3. **直接强杀进程且可能不栈展开**：程序立即调用 `std::terminate()` 终止进程，且标准允许编译器**不执行栈展开**（局部对象的析构函数可能根本不会运行，造成资源泄漏）。因此只能给宽契约且确实不抛异常的函数（移动、交换、析构）加 `noexcept`。
 
 ---
@@ -412,7 +412,7 @@ bool contains(const Container& c, const T& v) {
 ## 六、本课通关打卡
 
 - [ ] 能脱口而出 `std::vector` 扩容时调用 `std::move_if_noexcept` 的强异常安全决策逻辑
-- [ ] 能准确说出虚函数重写的 7 项匹配条件（特别是 `const` 与 `&`/`&&` 引用限定）并坚持给所有重写加 `override`
+- [ ] 能准确说出虚函数重写的 7 项匹配条件（特别是 `const` 与 `&` `&&` 引用限定）并坚持给所有重写加 `override`
 - [ ] 已在 `~/cs-lab/emc06` 下依次编译运行 `exp1`、`exp2`、`exp3`，亲眼验证 `copies=7` 变为 `moves=7` 的对比输出
 
 <!-- cs-navigation-start -->

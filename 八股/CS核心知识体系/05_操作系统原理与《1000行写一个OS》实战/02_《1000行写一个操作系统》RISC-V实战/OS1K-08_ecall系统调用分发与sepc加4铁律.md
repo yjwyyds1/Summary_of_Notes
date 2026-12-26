@@ -475,7 +475,7 @@ PANIC: kernel.c:160: switched to idle process
 >    - **攻击手法**：恶意用户程序虽然自己在 U-Mode 下写不了 `0x80200000`，但它可以故意调用 `syscall(SYS_READFILE, "evil.bin", (char *)0x80200000, 4096)`！
 >    - **防御铁律**：内核处于 S-Mode，拥有写 `0x80200000` 的最高权限。如果内核不校验指针范围就直接 `memcpy`，就会**替黑客把内核代码覆盖掉**！因此内核解引用任何用户态传入的指针前，必须严格校验 `[buf, buf + len)` 完全落在合法的用户虚拟地址区间（`[USER_BASE, 0x01800000)`）且无整数溢出回绕。
 > 3. **默认禁止 S-Mode 直接碰 `PAGE_U=1` 的页**：在 RISC-V 中，当 `sstatus.SUM == 0`（默认值）时，哪怕 CPU 处于 S-Mode 内核态，只要直接读写带有 `PAGE_U` 标志的用户态虚拟页，硬件 MMU 也会立刻抛出 Page Fault！
->    - **防止内核空指针/野指针漏洞**：这相当于 x86 的 SMAP 保护。Linux 内核平时保持 `SUM=0`，只有当调用专门经过严格边界检查的 `copy_from_user()` / `copy_to_user()` 函数时，才在函数开头临时置 `SUM=1`，拷贝完立刻清零 `SUM=0`。
+>    - **防止内核空指针 野指针漏洞**：这相当于 x86 的 SMAP 保护。Linux 内核平时保持 `SUM=0`，只有当调用专门经过严格边界检查的 `copy_from_user()` `copy_to_user()` 函数时，才在函数开头临时置 `SUM=1`，拷贝完立刻清零 `SUM=0`。
 
 ---
 

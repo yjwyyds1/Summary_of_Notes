@@ -43,14 +43,14 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **VFS 四大核心对象**：`super_block`（文件系统全局）、`inode`（文件元信息与块索引）、`dentry`（目录项路径缓存）、`file`（进程打开句柄与偏移量）。
 > 2. **文件真正释放的双零条件**：只有硬链接计数 `i_nlink == 0` **且** 进程引用计数 `i_count == 0` 时，内核才真正回收磁盘空间。
-> 3. **Page Cache vs `fsync` / `fdatasync`**：`write()` 只写内存脏页；`fsync()` 刷数据 + 全量元数据，`fdatasync()` 在文件大小不变时跳过非关键元数据刷盘，延迟更低。
+> 3. **Page Cache vs `fsync` `fdatasync`**：`write()` 只写内存脏页；`fsync()` 刷数据 + 全量元数据，`fdatasync()` 在文件大小不变时跳过非关键元数据刷盘，延迟更低。
 > 4. **WAL 两阶段防毁盘**：改主分区分散块之前，先把事务按顺序写进连续日志（Journal）并落盘 `Commit`，断电重放即可秒级恢复。
 
 ---
 
 ## 二、核心原理分步讲透
 
-### 2.1 VFS 四大核心对象与硬链接 / 软链接本质
+### 2.1 VFS 四大核心对象与硬链接 软链接本质
 
 Linux 在内存中用四个核心结构体撑起整套文件抽象：
 
@@ -63,7 +63,7 @@ Linux 在内存中用四个核心结构体撑起整套文件抽象：
 - **硬链接（`ln a b`）**：只是在目录里多加一条指向**同一个 `inode` 号**的新名字，`inode` 上的 `i_nlink` 加 1；删掉 `a` 只是删掉一条名字（`i_nlink` 减 1），只要 `i_nlink > 0` 数据毫发无损。
 - **软链接（`ln -s a c`）**：是一个**拥有独立 `inode`** 的小文件，它的数据内容里只存着 `"a"` 这串文本路径；若原文件 `a` 被删，软链接立刻变成“悬空死链”。
 
-### 2.2 Page Cache 读写链路与 `fsync` / `fdatasync` 差异
+### 2.2 Page Cache 读写链路与 `fsync` `fdatasync` 差异
 
 ```mermaid
 flowchart TD
@@ -106,58 +106,58 @@ flowchart TD
 1. **数据优先落盘**：先把 4KB 新数据写进 `Data Block #500` 并等磁盘写完（此时 `inode` 还没改，旧文件完好无损）。
 2. **顺序写 Journal 事务**：把 `TxB`（事务头）+ 修改后的 `Bitmap` 和 `inode` 物理镜像块顺序追加到连续日志区。
 3. **硬件刷盘提交**：发送刷盘指令确保带校验和的 `TxE`（提交尾块）落盘——只要 `TxE` 落盘，事务逻辑上就**永久提交**。
-4. **异步 Checkpoint**：后台慢慢把日志里的 `Bitmap`/`inode` 覆盖回主分区原位。断电重启时，内核只检查 Journal：**有完整 `TxE` 就幂等重放一遍，缺 `TxE` 就整笔丢弃**，几秒钟恢复如初。
+4. **异步 Checkpoint**：后台慢慢把日志里的 `Bitmap` `inode` 覆盖回主分区原位。断电重启时，内核只检查 Journal：**有完整 `TxE` 就幂等重放一遍，缺 `TxE` 就整笔丢弃**，几秒钟恢复如初。
 
-| 方案 / 模式 | 写日志内容 | 写入放大 | 崩溃安全性 | 典型场景 |
+| 方案 模式 | 写日志内容 | 写入放大 | 崩溃安全性 | 典型场景 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`fsck`（无日志）** | 无 | `1x` | 开机扫盘极慢（TB 级需数小时） | 远古 Ext2、极简嵌入式 |
 | **Ext4 `data=journal`** | 元数据 + 数据全写日志 | `2x`（最慢） | 最高（数据和元数据绝对原子） | 极少数高敏小文件 |
 | **Ext4 `data=ordered`（默认）** | 先写数据块，再记元数据日志 | `~1.1x` | 高（不会出现指向垃圾数据的 inode） | 绝大多数 Linux 服务器 |
 | **Ext4 `data=writeback`** | 只记元数据日志，不管数据顺序 | `~1.05x` | 中（断电可能读到旧残余数据） | 追求极速且上层自带校验 |
-| **CoW 文件系统（ZFS / Btrfs）** | 不原地覆盖，写新块后切根指针 | `1x` + 碎片 | 极高（天然秒级快照） | 企业存储与容器镜像层 |
+| **CoW 文件系统（ZFS Btrfs）** | 不原地覆盖，写新块后切根指针 | `1x` + 碎片 | 极高（天然秒级快照） | 企业存储与容器镜像层 |
 
 > [!note]- 🔎 进阶拓展：硬件磁盘缓存欺骗与数据库组提交（Group Commit）
 > 1. **磁盘内部缓存欺骗**：商用 SSD/HDD 内部自带易失性 DRAM Write Cache，收到写请求就提前给 OS 报“完成”；必须由 OS 发送 `REQ_FUA / FLUSH` 硬件屏障指令，才能把驱动器缓存真正强刷进 NAND 闪存介质。
-> 2. **Group Commit（组提交）**：单次硬件 Flush 耗时数百微秒，若 1000 个并发事务各刷一次每秒最多 2000 TPS；RocksDB / MySQL 会把同时到达的一批事务日志合并在内存里，由一个 Leader 线程调一次 `write + fdatasync` 批量落盘，吞吐直接翻 20~50 倍。
+> 2. **Group Commit（组提交）**：单次硬件 Flush 耗时数百微秒，若 1000 个并发事务各刷一次每秒最多 2000 TPS；RocksDB MySQL 会把同时到达的一批事务日志合并在内存里，由一个 Leader 线程调一次 `write + fdatasync` 批量落盘，吞吐直接翻 20~50 倍。
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `open(path, flags, mode)` | `<fcntl.h>`（**Linux/POSIX**，Windows 近似 `_open`） | 打开/创建文件返回 `fd`；标志如 `O_WRONLY \| O_CREAT \| O_TRUNC`、`O_RDONLY \| O_DIRECTORY`（打开目录用于 `fsync`）、`O_DIRECT`（绕过 Page Cache）；**成功返非负 `fd`，失败返 `-1` 并置 `errno`** | **坑**：判错务必写 `if (fd < 0)`（`0` 是合法 stdin）；含 `O_CREAT` 时必传第 3 参数权限（如 `0644`） |
-| `write(fd, buf, count)` | `<unistd.h>`（Linux/POSIX） | 将字节拷贝进内核 Page Cache（**不代表已落盘**）；**成功返实际写字节数（可能 `< count` 即短写），失败返 `-1` 并置 `errno`**（注意 `EINTR`） | 工程写入需封装 `write_all` 循环推进指针并重试 `EINTR` |
-| `fsync(fd)` vs `fdatasync(fd)` | `<unistd.h>`（Linux/POSIX） | `fsync` 刷脏数据 + 全量元数据（含 `mtime`）；`fdatasync` 仅刷数据 + 读回必需元数据（如 `i_size` 变大时）；成功 `0`，失败 `-1` 并置 `errno` | 预先固定大小的 WAL 用 `fdatasync` 延迟更低；高并发需配合 **Group Commit** |
-| `lseek(fd, offset, whence)` | `<unistd.h>`（Linux/POSIX） | 移动打开文件描述的读写偏移量；`SEEK_SET` 从头、`SEEK_CUR` 从当前、`SEEK_END` 从尾；成功返新偏移量，失败返 `(off_t)-1` 并置 `errno` | 管道与 Socket 不支持 `lseek`（返 `ESPIPE`） |
-| `close(fd)` / `unlink(path)` | `<unistd.h>`（Linux/POSIX） | `close` 释放 `fd` 槽位；`unlink` 删除目录项使 `i_nlink` 减 1（仅 `i_nlink==0 && i_count==0` 才真正释放磁盘块）；成功 `0`，失败 `-1` | 切勿对 `close` 遇到 `EINTR` 盲目重试；`unlink` 正被进程打开的日志会导致 `df` 满但 `du` 小 |
-| `rename(oldpath, newpath)` | `<stdio.h>`（POSIX 原子语义） | **同文件系统内**原子切换目录项指向新 `inode`；成功 `0`，失败 `-1` 并置 `errno`（跨挂载点报 **`EXDEV`**） | 崩溃安全保存四步法：同目录写 `.tmp` → `fsync(file)` → `rename` → `fsync(父目录)` |
-| `stat(path, &st)` | `<sys/stat.h>`（Linux/POSIX） | 读取文件元数据至 `struct stat`（含 `st.st_ino` 即 inode 号）；成功 `0`，失败 `-1` 并置 `errno` | 符号链接本身信息用 `lstat()`，已打开 `fd` 用 `fstat()` |
-| `clock_gettime(CLOCK_MONOTONIC, &ts)` | `<time.h>`（POSIX） | 单调高精度时钟计时，换算为微秒比较 Page Cache / `fsync` / `fdatasync` 耗时 | 避免使用受校时影响的 `CLOCK_REALTIME` |
-| `memset(ptr, val, n)` | `<string.h>`（C89，跨平台） | 将 `n` 字节填充为 `val`（此处初始化 4KB `'X'` 缓冲） | 注意第 2 参数按字节填入，不可用于把 `int[]` 设为非 `0`/`-1` 值 |
-| `uint64_t` | `<stdint.h>`（C99，跨平台） | 64 位无符号微秒时间戳类型 | 打印或转浮点计算单次平均耗时 |
+### `open` `write` `lseek` `close`（`<fcntl.h>` `<unistd.h>`，Linux POSIX）
 
-### 命令与参数拆解表
+- `open(path, flags, mode)`：返回非负 `fd`，失败 `-1` 并置 `errno`（**判错须写 `fd < 0`**）。含 `O_CREAT` 时必传第 3 参数权限（如 `0644`）；`O_RDONLY` `O_DIRECTORY` 用于打开目录做 `fsync`，`O_DIRECT` 绕过 Page Cache。Windows 近似 `_open`。
+- `write(fd, buf, count)`：只拷进内核 Page Cache（不代表已落盘）；可能短写或被 `EINTR` 打断，工程写入需封装 `write_all`。
+- `lseek(fd, offset, whence)`：移动打开文件描述偏移量（管道与 Socket 不支持，返 `ESPIPE`）。
+- `close(fd)`：释放 `fd` 槽位；遇到 `EINTR` 切勿盲目重试。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/os07-wal && cd ~/cs-lab/os07-wal` | 递归建目录并进入 |
-| `ln a.txt b.txt` / `ln -s a.txt c.txt` | 无 `-s` 创建**硬链接**（共享 inode）；`-s` 创建**软链接**（独立 inode 存路径文本） |
-| `stat -c "%n -> inode=%i links=%h type=%F" a.txt b.txt c.txt` | **Linux GNU `stat`**；`-c` 自定义格式：`%n` 文件名、`%i` inode 号、`%h` 硬链接数、`%F` 文件类型 |
-| `rm a.txt && cat b.txt && cat c.txt` | 删除 `a.txt` 验证硬链接 `b.txt` 仍可读、软链接 `c.txt` 变悬空死链（`No such file or directory`） |
-| `gcc -O2 -Wall src.c -o out && ./out` | 编译并直接运行测试程序 |
-| `strace -e trace=openat,write,fsync,rename ./exp3_atomic_rename 2>&1 \| grep -E "cfg\.json\|fsync\|\."` | `strace -e trace=...` 只跟踪指定系统调用；`2>&1` 将 `strace` 默认输出到 `stderr(2)` 合并到 `stdout(1)` 以便管道过滤；`grep -E` 扩展正则保留关键路径行 |
-| `df -h` / `du -sh *` / `lsof \| grep deleted`（面试追问提及） | `df -h` 查分区总占用、`du -sh *` 统计可见目录大小、`lsof \| grep deleted` 揪出已 `rm` 但未 `close` 的占盘进程 |
+### `fsync` vs `fdatasync` 与 `rename` `unlink` `stat`
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- `fsync(fd)` 刷脏数据 + 全量元数据（含 `mtime`）；`fdatasync(fd)` 仅刷数据 + 读回必需元数据（固定大小的 WAL 延迟更低，高并发需配 Group Commit）。
+- `rename(oldpath, newpath)`（`<stdio.h>`）：**同文件系统内**原子切换目录项指向新 `inode`（跨挂载点报 `EXDEV`）。崩溃安全四步法：写 `.tmp` → `fsync(file)` → `rename` → `fsync(父目录)`。
+- `unlink(path)`：删目录项使 `i_nlink` 减 1（仅 `i_nlink==0 && i_count==0` 才释放磁盘块）。
+- `stat(path, &st)`（`<sys/stat.h>`）：读 `st.st_ino` 等元数据；符号链接本身用 `lstat()`，已打开 `fd` 用 `fstat()`。
+
+### 辅助工具函数
+
+`clock_gettime(CLOCK_MONOTONIC, &ts)` 测微秒耗时；`memset(ptr, val, n)` 按字节填充缓冲（不可用于把 `int[]` 设为非 `0` `-1` 值）；`uint64_t` 存时间戳。
+
+### 本章文件系统与追踪命令
+
+- `mkdir -p ~/cs-lab/os07-wal && cd ~/cs-lab/os07-wal`：创建并进入目录。
+- `ln a.txt b.txt` 与 `ln -s a.txt c.txt`：前者创建**硬链接**（共享 inode），后者创建**软链接**（独立 inode 存路径）。
+- `stat -c "%n -> inode=%i links=%h type=%F" a.txt b.txt c.txt`：GNU `stat` 自定义输出文件名、inode 号、硬链接数与文件类型。
+- `rm a.txt && cat b.txt && cat c.txt`：验证硬链接仍可读、软链接变死链。
+- `strace -e trace=openat,write,fsync,rename ./exp3_atomic_rename` 配合 `2>&1` 与管道 `grep -E "cfg\.json|fsync|\."`：`2>&1` 将 `strace` 的 `stderr` 合并到 `stdout` 以便过滤。
+- `df -h` `du -sh *` 与 `lsof` 配合管道 `grep deleted`：排查已 `rm` 但未 `close` 的占盘进程。
 
 ---
 
 ## 三、动手实践：分步拆解与可运行实验
 
-下面拆成 **3 个独立小实验**：先用命令实操透视 `inode` 与硬/软链接 $\rightarrow$ 再用程序对比缓冲写、`fsync` 与 `fdatasync` $\rightarrow$ 最后实测四步原子文件替换并用 `strace` 看系统调用路径。
+下面拆成 **3 个独立小实验**：先用命令实操透视 `inode` 与硬 软链接 $\rightarrow$ 再用程序对比缓冲写、`fsync` 与 `fdatasync` $\rightarrow$ 最后实测四步原子文件替换并用 `strace` 看系统调用路径。
 
 ### 步骤 1：创建独立实验工作目录
 
@@ -274,7 +274,7 @@ EOF
 gcc -O2 -Wall exp2_pagecache_fsync.c -o exp2_pagecache_fsync && ./exp2_pagecache_fsync
 ```
 
-- **预期终端输出**（取决于本地 SSD / WSL2 盘性能）：
+- **预期终端输出**（取决于本地 SSD WSL2 盘性能）：
   ```text
   Buffered (PageCache)  :     2.40 us/op
   Append + fsync        :   420.50 us/op
@@ -398,24 +398,68 @@ strace -e trace=openat,write,fsync,rename ./exp3_atomic_rename 2>&1 | grep -E "c
 > [!tip]- 💡 点击查看解析
 > **1. 硬链接的限制原因**
 > - **不能跨分区**：硬链接在目录项里记录 `<文件名, inode 号>`，而 `inode` 号只在单个文件系统分区内唯一。
-> - **不能连目录**：若允许目录硬链接，目录树会变成带环有向图，导致 `find`/`du` 死循环且引用计数永久 $\ge 1$ 无法回收。
+> - **不能连目录**：若允许目录硬链接，目录树会变成带环有向图，导致 `find` `du` 死循环且引用计数永久 $\ge 1$ 无法回收。
 > - **软链接**：独立 `inode`，内容只存路径文本，按路径解析所以无上述限制（内核靠最大递归深度防环）。
 >
 > **2. `fsync` vs `fdatasync`**
-> - **`fsync(fd)`**：刷数据块 + **全部元数据**（含 `mtime`/`atime` 等），哪怕文件大小不变也会多刷一次 inode。
+> - **`fsync(fd)`**：刷数据块 + **全部元数据**（含 `mtime` `atime` 等），哪怕文件大小不变也会多刷一次 inode。
 > - **`fdatasync(fd)`**：只刷数据块 + **读回数据必需的元数据**（如 `i_size` 变大时）。对于预先 `fallocate` 固定大小的 WAL 文件，可省去非必要元数据落盘，延迟显著更低。
 >
 > **3. `df` 满但 `du` 很小的排查（已删未释放文件）**
 > - 磁盘释放条件是 `i_nlink == 0` **且** `i_count == 0`。运维 `rm` 删了正在狂写日志的文件名（`i_nlink=0`，`du` 沿目录找不到），但服务进程仍握着 FD（`i_count > 0`），空间不释放。
-> - 用 `lsof | grep deleted` 找出进程，优雅重启/切日志，或向 `/proc/<pid>/fd/<fd>` 重定向空字符截断释放空间。
+> - 用 `lsof | grep deleted` 找出进程，优雅重启 切日志，或向 `/proc/<pid>/fd/<fd>` 重定向空字符截断释放空间。
 
 ---
 
 ## 六、本课通关打卡
 
 - [ ] 我能讲清 `super_block`、`inode`、`dentry`、`file` 四大对象的职责，以及 `i_nlink == 0 && i_count == 0` 双零释放规则。
-- [ ] 我已分别完成实验 1~3，亲眼验证了硬/软链接的 `inode` 差异、`fsync` vs `fdatasync` 耗时差以及 `strace` 下的四步原子替换链路。
+- [ ] 我已分别完成实验 1~3，亲眼验证了硬 软链接的 `inode` 差异、`fsync` vs `fdatasync` 耗时差以及 `strace` 下的四步原子替换链路。
 - [ ] 我记住了崩溃安全替换四步法（同目录 `.tmp` $\rightarrow$ `fsync` $\rightarrow$ `rename` $\rightarrow$ `fsync` 目录）、`write_all` 循环和 `lsof | grep deleted` 排障套路。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] Linux 为什么要在应用层和具体文件系统（如 Ext4 XFS）之间加一层 VFS（虚拟文件系统）？它的四个核心数据结构分别是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：VFS 向上提供统一的 `open` `read` `write` 接口，向下适配各种底层文件系统；四个核心结构是 `super_block`、`inode`、`dentry`、`file`。
+> - **原理解释**：`super_block` 描述一个已挂载的整个文件系统全局信息；`inode` 描述单个文件的元数据与数据块位置；`dentry` 缓存“目录名 文件名 → `inode`”映射以加速路径查找；`file` 代表某个进程打开的一次文件实例，记录读写偏移量 `offset` 与打开标志（如 `O_RDONLY`）。
+> - **常见误区**：以为多个进程同时 `open` 同一个文件会共享同一个读写偏移量 `offset`——实际上每个独立 `open` 都有自己的 `file` 对象，只有 `fork` 或 `dup` 出来的 `fd` 才共享它。
+
+### 2. [基础必答] `inode` 里存了文件的哪些元数据？它为什么不包含文件名？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`inode` 存文件大小、权限、属主属组、时间戳、硬链接计数和数据块指针等定长元数据；文件名存在“目录的数据块”里，便于定长管理和支持硬链接。
+> - **原理解释**：文件名长度可变，如果硬塞进 `inode` 会破坏定长索引数组的快速寻址；把文件名和 `inode` 解耦后，多个不同的目录项（即多个文件名）可以同时指向同一个 `inode` 编号，自然实现了硬链接和原子 `rename` 替换。
+> - **常见误区**：以为修改文件名（`mv` 同分区）需要修改文件本身的数据块或 `inode` 内容——其实只需改动所属目录项里的映射。
+
+### 3. [机制追问] `df -h` 显示磁盘还有大量剩余空间，但创建新文件却报 `No space left on device`，可能是什么原因？怎么排查？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：通常是磁盘分区的 `inode` 数量被海量小文件耗尽了，而不是数据块（Data Block）用完了；用 `df -i` 命令可以查看各分区的 `inode` 使用率。
+> - **原理解释**：`df -h`（以人类可读单位显示容量）只展示块空间剩余情况；每个新建文件都必须占用 1 个 `inode`，如果有几百万个几十字节的日志或缓存小文件，数据块只用了一点点就会把 `inode` 池填满。此时往已有大文件里追加写入反而可能成功。
+> - **常见误区**：遇到 `No space left on device` 只盯着找最大文件删除，忽略了可能是某个隐藏目录里堆满了海量小文件。
+
+### 4. [机制追问] 从用户调用 `write()` 到数据真正落到磁盘，内核经过了 Page Cache 的哪些关键步骤？如果断电会怎样？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：默认缓冲 I/O 下，`write()`（`<unistd.h>`）只是把数据拷贝进内核内存的 Page Cache 并标记为“脏页”就立刻返回；内核后台线程随后异步刷盘，若在刷盘前突然断电则数据会丢失。
+> - **原理解释**：如果只是用户态进程崩溃（如段错误），数据已安全躺在内核 Page Cache 里，不会丢失；但整机断电会清空易失性内存。因此数据库 WAL 或重要配置必须显式调用 `fsync(fd)`（数据+元数据落盘）或 `fdatasync(fd)`（仅数据与必要元数据落盘）才能确保崩溃一致性。
+> - **常见误区**：以为 `write()` 和 `close()` 都返回了 `0`，数据就已经稳妥地写进硬盘磁性介质或闪存颗粒了。
+
+### 5. [易混辨析] 硬链接和软链接删除源文件后各自的表现有什么不同？为什么 Linux 只有当 `i_nlink` 和 `i_count` 都归零时才真正回收文件数据块？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：删源文件后，硬链接依然能正常读写（只是 `i_nlink` 减 1），软链接则变成失效的断链；只有磁盘硬链接数 `i_nlink` 与内存打开引用数 `i_count` 同时归零，内核才会释放数据块。
+> - **原理解释**：硬链接和原文件平起平坐指向同一 `inode`；软链接是独立文件，里面只存目标路径字符串，原路径没了自然找不到。内核保留“双零释放”规则，是为了避免正在读写该文件的进程突然踩到已被别人分配复用的空块，这也是为何 `rm` 掉大日志后若进程没重启，`df -h` 仍显示空间没回来。
+> - **常见误区**：以为执行 `rm` 成功后磁盘空间一定会立刻释放。
 
 <!-- cs-navigation-start -->
 ---

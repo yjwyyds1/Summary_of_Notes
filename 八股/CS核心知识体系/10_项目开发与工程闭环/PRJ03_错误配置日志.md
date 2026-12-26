@@ -21,7 +21,7 @@
 | 新 key 超 cap | `CAPACITY` | 数据不变，保存失败结果 | 释放容量后用新 ID 尝试 |
 | ID 内容改变 | `CONFLICT` | 不改变原记录 | 修复调用方 ID 管理 |
 | history 已满 | `HISTORY_FULL` | 新请求不执行、不记录 | 结束会话或重新设计记录寿命 |
-| 语法/字段非法 | `INVALID`，ID显示为 `-` | 不执行、不记录 | 修正输入 |
+| 语法 字段非法 | `INVALID`，ID显示为 `-` | 不执行、不记录 | 修正输入 |
 | 提交前 gate 拒绝 | `FAULT` | 两张 map 均不变、不记录 | gate 恢复后可原 ID 重试 |
 | 启动参数非法 | stderr诊断，退出2 | 未开始读取请求 | 修改配置 |
 | 内部异常或流 I/O 失败 | 退出3；异常有固定 fatal 日志 | 进程停止；输出是否已送达可能不确定 | 核对结果边界；不能声称已恢复 |
@@ -38,31 +38,51 @@
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-> 本课聚焦错误分类、配置解析与双输出流分离（正文无独立 `#include` 代码块），下表拆解正文涉及的关键 C++ 标准库契约与 PowerShell 重定向命令。
+标准输出和错误流见 [[PRJ01_需求与验收]]。本课重点是将命令行字符串严格解析为数字。
 
-### 1. 头文件与 C++ 接口速查表
+### `std::from_chars` 解析整数
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::from_chars(first, last, val)` | `<charconv>`（C++17） | 无区域设置、无分配、不跳过空白的严格数字解析；返回 `{ptr, ec}` | 必须同时检查 **`ec == std::errc{}` 且 `ptr == last`**，否则 `"12x"` 会部分成功；再手动拒绝前导 `'0'` 或 `'+'`/`'-'` |
-| `std::errc` | `<system_error>`（C++11） | 标准错误码枚举，`std::errc{}` 表示成功（无错误） | 替代 `atoi`（`<cstdlib>`，无法区分失败与 `0`）且**不依赖 `errno`**（`<cerrno>`） |
-| `std::getline`（正文提及的 `read_line` 对比） | `<string>`（C++98） | 默认按换行无界读取整行并动态扩容 | 网络/CLI 边界不能直接用无界 `getline` 读取超长恶意输入后再判长度，须先限长（本实验最多存 513 字节） |
-| `std::cout` / `std::cerr` | `<iostream>`（C++98） | 分别对应 stdout 协议响应流与 stderr 诊断日志流 | 日志字段严禁回显 `value` 与原始未知参数值，防敏感信息泄漏 |
+```cpp
+#include <charconv>
+#include <cassert>
+#include <string_view>
+#include <system_error>
 
-### 2. 命令与参数拆解表
+int main() {
+    std::string_view text = "12";
+    int number = 0;
+    const char* last = text.data() + text.size();
+    auto result = std::from_chars(text.data(), last, number);
+    assert(result.ec == std::errc{});
+    assert(result.ptr == last);
+    assert(number == 12);
+}
+```
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `Join-Path $env:TEMP 'prj-results.txt'` | PowerShell 安全拼接跨路径分隔符的文件路径，输出放系统临时目录 `$env:TEMP` | 避免把临时日志或结果写进 Git 仓库工作区 |
-| `--cap 2 --log-level error` | 设置数据容量为 `2`，日志级别为 `error`（只记录错误请求，不静音错误） | `--cap` 与 `--history` 仅接受 `1..100000` 的无前导零正整数，非法配置退出码为 `2` |
-| `1> $resultFile 2> $logFile` | PowerShell 流重定向：`1>` 将 **stdout** 写入结果文件，`2>` 将 **stderr** 写入日志文件 | 两个独立文件分离协议输出与诊断日志；若不分离，下游解析器会把日志误当响应 |
-| `$sessionExit = $LASTEXITCODE` | 立即捕获 `kv_cli.exe` 的退出码（`0` 全成功 / `1` 含业务或语法错 / `2` 配置错 / `3` 异常或 I/O 错） | 必须在执行下一条外部命令前保存，否则会被后续命令覆盖 |
-| `Get-Content -LiteralPath $resultFile` | 按字面路径读取文本文件内容，不对 `[` / `]` 等通配符做展开 | 路径含特殊字符时 `-LiteralPath` 比 `-Path` 更安全 |
+`<charconv>` 从 C++17 起提供 `from_chars`。前两个参数指定字符范围的起点和末尾之后的位置，第三个参数接收解析后的整数。返回值的 `ec` 是错误码，`ptr` 指向停止解析的位置。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+例如输入 `"12x"` 时，`ec` 可能表示成功，但 `ptr` 会停在 `x`。要求整段输入都是数字时，要同时检查 `ec == std::errc{}` 和 `ptr == last`。`std::errc` 定义在 `<system_error>`，这里不通过 `errno` 读取结果。
+
+### `std::getline` 读取一行
+
+```cpp
+#include <cassert>
+#include <sstream>
+#include <string>
+
+int main() {
+    std::istringstream input("GET key\nNEXT\n");
+    std::string line;
+    std::getline(input, line);
+    assert(line == "GET key");
+}
+```
+
+`<string>` 提供读取字符串的 `getline`，第一个参数是输入流，第二个参数接收内容，默认读到换行符并丢弃该分隔符。示例的 `<sstream>` 输入流方便独立运行。面对可能过长的输入，直接读取整行后再检查长度会先分配整行空间。工程中的 `read_line` 在读取过程中限制缓冲区大小。
+
+本节对照 [std::from_chars](https://en.cppreference.com/w/cpp/utility/from_chars) 和 [std::getline](https://en.cppreference.com/w/cpp/string/basic_string/getline)，2026-12-24 核验。
 
 ---
-
 ## 示例：把协议结果和日志分开检查
 
 在实验工程目录中运行下列 PowerShell，所有输出文件都放 TEMP：
@@ -78,6 +98,10 @@ Get-Content -LiteralPath $resultFile
 Get-Content -LiteralPath $logFile
 $sessionExit
 ```
+
+`Join-Path $env:TEMP 'prj-results.txt'` 将系统临时目录与文件名拼成路径。数组 `@(...)`、管道 `|` 和调用运算符 `&` 在 [[PRJ01_需求与验收]] 的运行示例中介绍。
+
+`--cap 2` 设置最多两个活跃键，`--log-level error` 只记录错误级别的请求日志。`1>` 将标准输出写入结果文件，`2>` 将标准错误写入日志文件。`$LASTEXITCODE` 是上一条原生程序的退出码，应立即保存到 `$sessionExit`。`Get-Content -LiteralPath` 按字面路径读取文件，避免把文件名中的方括号解释成通配符。
 
 结果文件包含两条协议响应，日志只包含 r2 的错误记录，退出码为1。日志形式是固定键值字段，例如 `level=error event=request request_id=r2 code=NOT_FOUND replayed=0`。它没有 value，也没有原始坏输入。
 
@@ -111,7 +135,7 @@ $sessionExit
 - 捕获所有异常后继续使用未知状态：只有能恢复不变量才继续。此处意外异常结束进程，固定日志不泄漏细节。
 - 只写“errno非零”：C++接口未必设置 errno。按实际接口读取 from_chars 的 ec 或流状态。
 - 把每个 value 都写日志便于调试：长期会造成泄漏和日志膨胀。优先记录关联 ID、状态和有限元数据。
-- 给同一配置加多个来源但没写优先级：先决定覆盖规则及重复键策略，再引入文件/环境变量。
+- 给同一配置加多个来源但没写优先级：先决定覆盖规则及重复键策略，再引入文件 环境变量。
 - 用错误日志行数当错误请求总数：日志过滤、写失败和重放都会影响它；完整指标要定义计数位置。
 
 ## 官方原始资料与阅读任务
@@ -120,7 +144,51 @@ $sessionExit
 
 - [WG21 C++17 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：查阅 `[charconv.from.chars]`、`[iostreams]`，核对错误返回与流状态；不要假定 from_chars 会跳过空白。
 - [C++ Core Guidelines：E.1、E.6、E.12](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：错误处理应有整体策略，资源通过 RAII 管理；将这里的三类错误放入你自己的策略。
-- [Google SRE，Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/)：对照黑盒/白盒观察思路，指出这版日志能回答和仍不能回答的运行问题。
+- [Google SRE，Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/)：对照黑盒 白盒观察思路，指出这版日志能回答和仍不能回答的运行问题。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] C++ 工程中，“返回错误码”和“抛出异常（Exception）”各自适合什么场景？为什么高性能后端常慎用异常？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**可预期的常规业务失败**（如键不存在、参数非法、队列已满、网络超时）推荐**用返回值 返回错误码**（如 `enum class ErrorCode` 或 C++23 `std::expected`）；**异常**适合极少数**无法继续的致命错误**（如构造函数初始化失败、严重配置错误）。
+> - **原理解释**：错误码在函数签名上显式提醒调用方处理失败分支，控制流清晰且无栈展开开销。异常在正常路径通常开销很小，但一旦真正**抛出**就会沿调用栈查找 `catch` 并逐层析构局部对象（栈展开），耗时波动大且容易在忘记 `noexcept` 时引发 `std::terminate()` 崩掉进程。
+> - **常见误区**：用 `throw` 来做常规 `if-else` 分支控制（比如用户密码输错就抛异常），或者在析构函数里抛异常。
+
+### 2. [基础必答] 异常安全的三个等级（基本保证、强保证、不抛保证 `noexcept`）分别承诺了什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**基本保证**（不泄漏资源、对象仍有效但状态可能已改）；**强保证**（失败后状态完全回滚到调用前，如同事务）；**不抛保证 `noexcept`**（承诺绝不抛出异常，析构函数和移动构造必须满足）。
+> - **原理解释**：C++ 依靠 **RAII**（如 `std::lock_guard` `std::unique_ptr`）天然容易做到基本保证；要做到强保证通常采用“先在副本修改，成功后再 `swap`”的模式。移动构造函数如果不标 `noexcept`，`std::vector` 扩容时为了维持强异常安全，会退回成本更高的拷贝构造。
+> - **常见误区**：以为只要写了 `try { ... } catch (...) {}` 吞掉异常就算“异常安全”——其实吞掉异常既掩盖了故障，也往往让对象停留在半修改的损坏状态里。
+
+### 3. [易混辨析] 为什么工程配置推荐“启动时尽早校验并失败（Fail Fast）”，而不是运行到一半发现配置错了再报错？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**Fail Fast** 能在服务刚启动、尚未接入线上流量时就立即暴露错误配置（如 `--capacity 0` 或非法端口），避免带着定时炸弹运行数小时后在高峰期崩溃。
+> - **原理解释**：配置校验不仅要检查参数是否存在，还要检查类型转换是否完整（如拒绝 `"16x"`）、取值范围是否合理（上下界）以及参数之间是否自相矛盾。如果启动失败，配合容器编排或发布系统可以直接触发回滚，保护线上服务。
+> - **常见误区**：把环境变量或命令行参数读错后悄悄退回硬编码默认值，结果线上以为开启了限流保护，实际跑的却是默认无限容量。
+
+### 4. [基础必答] 一条合格的后端结构化日志应该包含哪些要素？`stdout` 和 `stderr` 在工程里一般怎么分工？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：日志至少应带**时间戳、日志级别（`DEBUG` `INFO` `WARN` `ERROR`）、模块名 关键上下文 ID（如 `request_id`）和具体错误原因**；在 CLI 或管道工具中，**`stdout` 只输出契约结果数据，`stderr` 输出诊断日志**。
+> - **原理解释**：这样下游脚本或验收器才能干净地从 `stdout` 解析程序输出，而不会被混进去的调试信息或警告行破坏格式。日志里严禁打印密码、密钥、令牌等敏感信息，也要避免在高频热路径上无节制刷 `INFO` 日志拖慢磁盘。
+> - **常见误区**：所有调试信息全用 `std::cout` 输出，或者打印 `"error happened"` 却不带是哪个 `key`、哪个 `request_id` 或哪个错误码，出事后无从定位。
+
+### 5. [机制追问] 错误码设计为什么要分层分类，而不建议在代码里到处写 `-1` `1` `2` 这类魔法数字？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：统一集中管理的分层错误码（如区分**参数层、协议层、容量层、系统内部错误**）能让调用方和监控系统精准决定**该不该重试、该报警给谁**。
+> - **原理解释**：例如“输入格式非法”重试 100 次也还是错，客户端应立刻修正请求；而“暂时过载 队列满”或“短暂超时”往往可以按退避策略重试。如果函数只返回笼统的 `false` 或 `-1`，调用方就丢失了区分能力，只能一刀切。
+> - **常见误区**：不同模块各自返回 `-1` 表示完全不同的意思，导致上层汇总后误把业务拒绝当成系统宕机报警。
 
 <!-- cs-navigation-start -->
 ---

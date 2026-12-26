@@ -60,8 +60,8 @@ tags:
 
 | RISC-V 特权级 | 硬件编码 | 对应 x86 概念 | 典型运行软件 | 核心特权 CSR 寄存器前缀 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M-Mode (Machine)** | `3 (11b)` | BIOS / UEFI / SMM | OpenSBI / RustSBI 固件 | `mstatus`, `mtvec`, `mepc`, `mcause` |
-| **S-Mode (Supervisor)** | `1 (01b)` | Ring 0 (Kernel) | Linux / 1000 行 OS 内核 | `sstatus`, `stvec`, `sepc`, `satp` |
+| **M-Mode (Machine)** | `3 (11b)` | BIOS UEFI SMM | OpenSBI RustSBI 固件 | `mstatus`, `mtvec`, `mepc`, `mcause` |
+| **S-Mode (Supervisor)** | `1 (01b)` | Ring 0 (Kernel) | Linux 1000 行 OS 内核 | `sstatus`, `stvec`, `sepc`, `satp` |
 | **U-Mode (User)** | `0 (00b)` | Ring 3 (User) | Shell、普通应用程序 | 无权访问特权 CSR（访问即触发异常） |
 
 **为什么多出 M-Mode 这一层？** 不同厂商的 RISC-V 开发板，底层串口芯片、中断控制器和复位方式各不相同。把芯片原厂差异全部收口在 M-Mode 的 OpenSBI 固件里，S-Mode 的操作系统只需要调用统一的 **SBI（Supervisor Binary Interface）** 标准接口，就能一套内核代码通吃各种硬件板卡。
@@ -86,21 +86,21 @@ flowchart TD
 2. **Boot ROM 交接硬件参数**：CPU 通电后在 M-Mode 从只读区 `0x1000` 启动，将当前 CPU 核编号 `hartid` 放入寄存器 `a0`、DTB 设备树地址放入 `a1`，随后跳往 `0x80000000`。
 3. **OpenSBI 完成三项初始化**：
    - 初始化 `UART0` 串口（位于 `0x10000000`），在终端打印 OpenSBI 启动 Logo。
-   - 设置 **`medeleg` / `mideleg` 委托寄存器**：告诉硬件“以后 U-Mode 触发的 `ecall` 系统调用和缺页异常，不要来烦 M-Mode，直接交给 S-Mode 内核处理”，从而避免每次系统调用多绕一次 M-Mode。
+   - 设置 **`medeleg` `mideleg` 委托寄存器**：告诉硬件“以后 U-Mode 触发的 `ecall` 系统调用和缺页异常，不要来烦 M-Mode，直接交给 S-Mode 内核处理”，从而避免每次系统调用多绕一次 M-Mode。
    - 配置 **PMP（物理内存保护）**：把 `0x80000000 ~ 0x801FFFFF` 这 2MB 固件内存锁死，禁止 S-Mode 和 U-Mode 读写或覆盖。
 4. **`mret` 单指令原子降权**：OpenSBI 将 `mepc` 寄存器设为 `0x80200000`，把 `mstatus.MPP` 字段设为 `01`（代表 S-Mode），最后执行一条 `mret` 指令，CPU 瞬间降权到 S-Mode 并从 `0x80200000` 开始执行我们的第一条指令。
 
 ### 2.3 QEMU `virt` 物理内存映射图（Memory Map）
 
-在 RISC-V 平台上，CPU 访问外设不像 x86 那样使用独立的 `in`/`out` 端口指令，而是采用 **MMIO（内存映射 I/O）**：外设寄存器和物理内存共用同一套 32 位物理地址空间，读写特定地址就是在操作对应硬件：
+在 RISC-V 平台上，CPU 访问外设不像 x86 那样使用独立的 `in` `out` 端口指令，而是采用 **MMIO（内存映射 I/O）**：外设寄存器和物理内存共用同一套 32 位物理地址空间，读写特定地址就是在操作对应硬件：
 
-| 物理地址 | 大小 | 设备 / 区域 | 用途与访问权限说明 |
+| 物理地址 | 大小 | 设备 区域 | 用途与访问权限说明 |
 | :--- | :--- | :--- | :--- |
-| `0x0000_1000` | `4 KB` | **Boot ROM** | 上电复位第一条指令，传 `hartid`/`dtb` 后跳往 `0x80000000` |
-| `0x0200_0000` | `64 KB` | **CLINT** | 核心本地中断器与硬件定时器（`mtime` / `mtimecmp`） |
+| `0x0000_1000` | `4 KB` | **Boot ROM** | 上电复位第一条指令，传 `hartid` `dtb` 后跳往 `0x80000000` |
+| `0x0200_0000` | `64 KB` | **CLINT** | 核心本地中断器与硬件定时器（`mtime` `mtimecmp`） |
 | `0x0C00_0000` | `4 MB` | **PLIC** | 平台级外设中断控制器（路由串口、磁盘等外部中断） |
 | `0x1000_0000` | `256 B` | **UART0** | 16550 兼容串口 MMIO 寄存器，OpenSBI 替我们操作它打印字符 |
-| `0x1000_1000` | `4 KB` | **VirtIO-MMIO** | 虚拟磁盘 / 网卡等半虚拟化设备槽位 |
+| `0x1000_1000` | `4 KB` | **VirtIO-MMIO** | 虚拟磁盘 网卡等半虚拟化设备槽位 |
 | `0x8000_0000` | `2 MB` | **OpenSBI 固件** | M-Mode 常驻内存，受 PMP 硬件保护，S-Mode 无权读写 |
 | `0x8020_0000` | `~126 MB` | **OS 内核与物理 RAM** | **我们的 `kernel.elf` 入口位置与内核可用物理内存池** |
 
@@ -108,10 +108,10 @@ flowchart TD
 > **1. 写汇编前必背：RISC-V 32 位通用寄存器 ABI 速查**
 > | 编号 | 别名 | 用途与在 OS1K 实战中的角色 | 调用约定保存者 |
 > | :--- | :--- | :--- | :--- |
-> | `x0` | `zero` | 硬件恒为 `0`（清零源/丢弃写入结果，无需保存到栈） | — |
+> | `x0` | `zero` | 硬件恒为 `0`（清零源 丢弃写入结果，无需保存到栈） | — |
 > | `x1` | `ra` | 返回地址（进程上下文切换时，通过改写栈上 `ra` 伪造入口） | Caller |
 > | `x2` | `sp` | 栈指针（`boot()` 第一条指令必须先初始化它） | Callee |
-> | `x3` / `x4` | `gp` / `tp` | 全局指针 / 线程指针（异常现场 `trap_frame` 全量保存） | — |
+> | `x3` `x4` | `gp` `tp` | 全局指针 线程指针（异常现场 `trap_frame` 全量保存） | — |
 > | `x5~7, 28~31` | `t0~t6` | 临时寄存器（函数调用不保留，但异常 `trap_frame` 必须保存） | Caller |
 > | `x8~9, 18~27` | `s0~s11` | 保留寄存器（任务切换 `switch_context` 必须保存这 12 个） | Callee |
 > | `x10~x17` | `a0~a7` | 参数与返回值（SBI 规定 `a6`=FID, `a7`=EID, `a0/a1` 返回） | Caller |
@@ -126,7 +126,7 @@ flowchart TD
 
 ### 步骤 1：创建本课独立实验目录
 
-这一步干什么：在宿主 Linux / WSL2 / macOS 终端下建立专属实验目录并进入该目录，避免污染其他项目文件。
+这一步干什么：在宿主 Linux WSL2 macOS 终端下建立专属实验目录并进入该目录，避免污染其他项目文件。
 
 ```bash
 mkdir -p ~/cs-lab/os1k-01 && cd ~/cs-lab/os1k-01
@@ -149,10 +149,10 @@ command -v clang ld.lld llvm-objdump llvm-nm llvm-objcopy qemu-system-riscv32
   - `command -v`：POSIX 标准命令，用于查找可执行文件的绝对路径（若全部找到则返回状态码 `0`，漏掉任意一个则后续需要安装）。
   - `clang`：自带多架构后端的 C 编译器（无需单独安装 `riscv32-unknown-elf-gcc`，靠 `--target` 即可交叉编译）。
   - `ld.lld`：LLVM 跨平台链接器，专门按 `kernel.ld` 布局 RISC-V ELF 文件（宿主机默认 `ld` 只认 x86/ARM64，不能用）。
-  - `llvm-objdump` / `llvm-nm` / `llvm-objcopy`：分别用于反汇编机器码、查看符号地址表、裁剪二进制镜像。
+  - `llvm-objdump` `llvm-nm` `llvm-objcopy`：分别用于反汇编机器码、查看符号地址表、裁剪二进制镜像。
   - `qemu-system-riscv32`：32 位 RISC-V 硬件全系统模拟器。
 - **预期输出与安装补救**：终端会逐行打印这 6 个命令的绝对路径（如 `/usr/bin/clang`）。如果输出行数不足 6 行，请按系统补装：
-  - Ubuntu / WSL2：`sudo apt update && sudo apt install -y clang lld llvm qemu-system-misc`
+  - Ubuntu WSL2：`sudo apt update && sudo apt install -y clang lld llvm qemu-system-misc`
   - macOS（Homebrew）：`brew install llvm lld qemu`
 
 ### 步骤 3：验证 QEMU 支持 `virt` 开发板
@@ -201,7 +201,7 @@ clang -std=c11 -O2 --target=riscv32-unknown-elf -ffreestanding -fno-stack-protec
   - `-std=c11`：指定使用 C11 语言标准。
   - `-O2`：开启二级优化，消除冗余栈帧，让生成的 RISC-V 汇编干净紧凑。
   - `--target=riscv32-unknown-elf`：告诉 Clang 目标 CPU 是 **32 位 RISC-V**、无特定厂商（`unknown`）、输出裸机 **ELF** 格式。
-  - `-ffreestanding`：告诉编译器当前是“独立裸机环境”（没有完整 `libc`，入口函数也不一定是 `main`），它不是“绝不生成 `memcpy`/`memset`”的保证；GCC 的独立环境仍要求提供 `memcpy`、`memmove`、`memset`、`memcmp`。
+  - `-ffreestanding`：告诉编译器当前是“独立裸机环境”（没有完整 `libc`，入口函数也不一定是 `main`），它不是“绝不生成 `memcpy` `memset`”的保证；GCC 的独立环境仍要求提供 `memcpy`、`memmove`、`memset`、`memcmp`。
   - `-fno-stack-protector`：关闭栈溢出金丝雀保护（否则编译器会插入 `__stack_chk_fail` 调用，在没有 `libc` 的裸机里直接链接报错）。
   - `-c`：只编译生成目标文件（`.o`），暂不执行链接。
   - `-o smoke.o`：指定输出文件名。
@@ -331,7 +331,7 @@ Domain0 Next Mode         : S-mode
 
 - [ ] 我已配齐 `clang`、`ld.lld`、`llvm-objdump`、`llvm-nm`、`llvm-objcopy` 和 `qemu-system-riscv32`，跑通了 `smoke.c` 交叉编译反汇编，并在空载 QEMU 中看到了 `Domain0 Next Address : 0x0000000080200000`。
 - [ ] 我记住了 QEMU `virt` 核心物理地址（`0x1000`、`0x10000000`、`0x80000000`、`0x80200000`）以及 `Ctrl-A -> X` 退出、`Ctrl-A -> C` 切入 Monitor 的操作。
-- [ ] 我能清晰说出 RISC-V M/S/U 三级特权模型、`medeleg` 异常委托，以及 `--target` / `-ffreestanding` / `-nostdlib` / `-fno-stack-protector` 每个参数的作用。
+- [ ] 我能清晰说出 RISC-V M/S/U 三级特权模型、`medeleg` 异常委托，以及 `--target` `-ffreestanding` `-nostdlib` `-fno-stack-protector` 每个参数的作用。
 
 
 ### 裸机内存辅助函数核对
@@ -354,8 +354,8 @@ llvm-nm -u kernel.elf
 核验日期：2026-11-28。以下仅支持列出的修订点；`source_books` 是阅读线索，不表示已逐章核验。
 
 - [GCC Standards §2.1](https://gcc.gnu.org/onlinedocs/gcc/Standards.html)：明确列出独立环境仍需提供的四个内存函数。
-- [GCC C Dialect Options / -ffreestanding](https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html)：独立环境及隐含 -fno-builtin 的含义。
-- [GCC Link Options / -nostdlib](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)：省略默认链接不代表编译器不生成辅助调用。
+- [GCC C Dialect Options -ffreestanding](https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html)：独立环境及隐含 -fno-builtin 的含义。
+- [GCC Link Options -nostdlib](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)：省略默认链接不代表编译器不生成辅助调用。
 
 <!-- cs-navigation-start -->
 ---

@@ -46,7 +46,7 @@ tags:
    一是**防止最后一次 `ACK` 在路上丢了**：如果主动方发完 `ACK` 直接销毁离开，服务端没收到 `ACK` 会重传 `FIN`，此时没人应答或被新进程回 `RST` 就会导致服务端异常报错。
    二是**让网络中残留的迷途旧包自然消亡**：等待 2 倍报文最大生存时间（Linux 下固定 `60s`），确保这四元组在网络上的所有滞留老包彻底过期，绝不串入后续复用同一端口的新连接。
 
-记住线上排障的两条红线：**服务器上堆积大量 `CLOSE_WAIT`，几乎 100% 是你的业务代码漏调了 `close(fd)`（连接泄露 Bug）**；而**堆积大量 `TIME_WAIT`，则是高频短连接主动断链的架构问题**（应改用长连接池 / HTTP Keep-Alive，严禁盲目开启已废弃的 `tcp_tw_recycle`）。
+记住线上排障的两条红线：**服务器上堆积大量 `CLOSE_WAIT`，几乎 100% 是你的业务代码漏调了 `close(fd)`（连接泄露 Bug）**；而**堆积大量 `TIME_WAIT`，则是高频短连接主动断链的架构问题**（应改用长连接池 HTTP Keep-Alive，严禁盲目开启已废弃的 `tcp_tw_recycle`）。
 
 > [!summary] ⚡ 核心结论
 > 1. **三次握手的三大使命**：① 同步双方初始序列号（ISN）；② 确认双方的收、发通道均正常；③ **拦截滞留的历史重复 `SYN` 脏连接**。
@@ -83,7 +83,7 @@ sequenceDiagram
     Note over C: "60 秒定时器到期 -> 彻底销毁 (CLOSED)"
 ```
 
-### 2.2 TCP 首部固定 20 字节二进制布局（每行 = 32 bits / 4 Bytes）
+### 2.2 TCP 首部固定 20 字节二进制布局（每行 = 32 bits 4 Bytes）
 
 我们在状态机里看到的 `seq`、`ack`、`SYN`、`FIN`、`RST` 在网卡发出的二进制报文里究竟长什么样？下面是 RFC 9293 定义的 20 字节固定首部：
 
@@ -101,18 +101,18 @@ flowchart TD
 
 | 字节偏移 | 位宽 | 核心字段 | 关键工程语义 |
 | :--- | :---: | :--- | :--- |
-| `0..3` | 16b + 16b | `Source Port` / `Dest Port` | 与源/目的 IP 共同构成 TCP 连接唯一四元组 |
-| `4..7` | 32b | `Sequence Number (seq)` | 本报文携带的第一字节在字节流中的序号（`SYN`/`FIN` 各占 1 号） |
+| `0..3` | 16b + 16b | `Source Port` `Dest Port` | 与源 目的 IP 共同构成 TCP 连接唯一四元组 |
+| `4..7` | 32b | `Sequence Number (seq)` | 本报文携带的第一字节在字节流中的序号（`SYN` `FIN` 各占 1 号） |
 | `8..11` | 32b | `Acknowledgment Number (ack)` | 累积确认号：告知对端“此序号之前的字节已全部收齐，下次请发该号” |
-| `12..15` | 4b+4b+8b+16b | `Offset` / `Flags` / `Window` | 首部长度（4B 为单位，最大 60B）、控制位（`ACK/PSH/RST/SYN/FIN`）、接收窗口 |
-| `16..19` | 16b + 16b | `Checksum` / `Urgent Pointer` | 覆盖伪首部+TCP 头+载荷的校验和 |
+| `12..15` | 4b+4b+8b+16b | `Offset` `Flags` `Window` | 首部长度（4B 为单位，最大 60B）、控制位（`ACK/PSH/RST/SYN/FIN`）、接收窗口 |
+| `16..19` | 16b + 16b | `Checksum` `Urgent Pointer` | 覆盖伪首部+TCP 头+载荷的校验和 |
 
 ### 2.3 什么时候会触发暴力 `RST`（Connection reset by peer）？
 
 正常调用 `close()` 发的是温和的 `FIN`，但以下 **4 种典型场景** 内核会直接向对端发射一枚 **`RST` 导弹**：
 1. **向未监听的端口发起 `connect()`**：目的主机发现没有任何进程绑定该端口，内核立即回一个 `RST`，客户端 `connect()` 报错 `ECONNREFUSED`。
 2. **接收缓冲区里还有未读数据就调用 `close(fd)`**：依 RFC 1122 规定，应用程序还没把内核收到的已确认数据读完就强行关连接，内核为了警告对端“你发的数据被我丢了”，**不会发 `FIN`，而是直接发 `RST`**！
-3. **显式开启了 `SO_LINGER` 且设 `l_onoff = 1, l_linger = 0`**：调用 `close(fd)` 时内核直接丢弃发送/接收缓冲区数据并强发 `RST`，自身直接跳回 `CLOSED`（不经过 `TIME_WAIT`）。
+3. **显式开启了 `SO_LINGER` 且设 `l_onoff = 1, l_linger = 0`**：调用 `close(fd)` 时内核直接丢弃发送 接收缓冲区数据并强发 `RST`，自身直接跳回 `CLOSED`（不经过 `TIME_WAIT`）。
 4. **向已经关闭或因超时重启丢掉状态的连接发数据**：对端查不到该四元组对应的 Socket，直接回 `RST`。
 
 ### 2.4 线上异常 TCP 状态排障速查表
@@ -121,49 +121,48 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **海量 `SYN_RECV`** | 服务端 | 遭遇 SYN Flood 攻击，或高并发建链打满半连接队列 | 开启 `net.ipv4.tcp_syncookies = 1`，调大 `tcp_max_syn_backlog` |
 | **海量 `CLOSE_WAIT`** | **被动关闭方** | **100% 是本端业务代码 Bug**：对端已发 `FIN`（`recv` 返回 `0`），但本端漏调 `close(fd)` 或业务线程死锁 | 用 C++ RAII（如 `UniqueFd`）托管描述符；检查 `recv == 0` 分支是否一定执行 `close` |
-| **海量 `TIME_WAIT`** | **主动关闭方** | 高频短连接且由本端主动关连接（如 Nginx 反向代理短连接调后端微服务） | **治本**：启用长连接池 / HTTP Keep-Alive；**治标**：客户端开启 `tcp_tw_reuse = 1` |
-| **频繁 `ECONNRESET` / `EPIPE`** | 任意通信方 | 接收缓冲未读空就 `close`、空闲连接被中间网关/NAT 静默掐断后继续发包 | 优雅关闭前先 `shutdown(SHUT_WR)` 读空余包；对齐上下游 Keepalive 超时阈值 |
+| **海量 `TIME_WAIT`** | **主动关闭方** | 高频短连接且由本端主动关连接（如 Nginx 反向代理短连接调后端微服务） | **治本**：启用长连接池 HTTP Keep-Alive；**治标**：客户端开启 `tcp_tw_reuse = 1` |
+| **频繁 `ECONNRESET` `EPIPE`** | 任意通信方 | 接收缓冲未读空就 `close`、空闲连接被中间网关/NAT 静默掐断后继续发包 | 优雅关闭前先 `shutdown(SHUT_WR)` 读空余包；对齐上下游 Keepalive 超时阈值 |
 
-> [!note]- 🔎 进阶拓展：半连接/全连接队列与 `SO_LINGER` 三种模式对照
+> [!note]- 🔎 进阶拓展：半连接 全连接队列与 `SO_LINGER` 三种模式对照
 > - **三次握手背后的两个内核队列**：
 >   1. **半连接队列（SYN Queue）**：服务端收到第 1 次 `SYN` 后创建轻量级 `request_sock` 放入半连接队列，状态为 `SYN_RECV`。
 >   2. **全连接队列（Accept Queue）**：服务端收到第 3 次 `ACK` 后创建完整 `sock` 移入全连接队列，状态变为 `ESTABLISHED`，等待用户态 `accept4()` 取走。队列最大长度为 $\min(\text{backlog}, \text{net.core.somaxconn})$。
 > - **`struct linger { int l_onoff; int l_linger; }` 三种组合的精确语义**：
 >   - `l_onoff = 0`（Linux 默认）：`close()` 立即返回，内核在后台异步把发送缓冲剩余数据发完后发 `FIN`，正常走完 `TIME_WAIT`。
->   - `l_onoff = 1, l_linger = 0`：`close()` 立即返回，**直接丢弃缓冲区未发/未读数据并强发 `RST`**，跳过 `TIME_WAIT` 直接销毁。
+>   - `l_onoff = 1, l_linger = 0`：`close()` 立即返回，**直接丢弃缓冲区未发 未读数据并强发 `RST`**，跳过 `TIME_WAIT` 直接销毁。
 >   - `l_onoff = 1, l_linger > 0`：`close()` 阻塞挂起调用线程，直到缓冲区数据全部发出并收到对端 ACK，或者超过 `l_linger` 秒超时返回 `EWOULDBLOCK`。
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、POSIX Socket/选项接口与 Linux 诊断/内核参数命令；`ss` 与 `sysctl` 均为 Linux 专属工具。
+> [!note] 本节只讲本章实际出现的头文件、POSIX Socket 选项接口与 Linux 诊断命令；`ss` 与 `sysctl` 均为 Linux 专属工具。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `setsockopt(SO_LINGER)` 与 `struct linger`
+```cpp
+#include <sys/socket.h> // POSIX；Windows 行为近似
+linger lg{1, 0}; // l_onoff=1, l_linger=0 -> 丢弃发送缓冲并直接发 RST
+setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+```
+成功 `0`，失败 `-1` 置 `errno`。生产环境**严禁滥用 `SO_LINGER{1,0}` 规避 `TIME_WAIT`**，可能导致对端丢数据并收到 `ECONNRESET`。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg))` + `struct linger` | `<sys/socket.h>`（POSIX；Windows 行为近似） | 控制 `close()` 的挥手/复位策略：`{ l_onoff=1, l_linger=0 }` 表示丢弃发送缓冲并**直接发射 `RST`**，主动方跳过 `TIME_WAIT`。**成功 `0`，失败 `-1` 置 `errno`**。 | 生产环境**严禁滥用 `SO_LINGER{1,0}` 规避 `TIME_WAIT`**——可能导致对端丢最后一段数据并收到 `ECONNRESET`！ |
-| `setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, ...)` | `<sys/socket.h>`（POSIX） | 允许服务端 `bind()` 复用处于 `TIME_WAIT` 的端口；成功 `0`，失败 `-1`。 | 必须在 `bind()` 之前调用。 |
-| `socket` / `bind` / `listen` / `accept` / `connect` / `recv` | `<sys/socket.h>`（POSIX） | 本章用 `recv()` 区分优雅关闭与强制复位：**`0` = 对端发 `FIN`（EOF）；`-1` 且 `errno=ECONNRESET (104)` = 对端发 `RST`**。 | 漏调用 `close(cfd)` 会把连接长期滞留在 `CLOSE_WAIT` 直至耗尽 fd（用 RAII `UniqueFd` 兜底，见 4.1 节）。 |
-| `std::strerror(errnum)` | `<cstring>`（C++11） | 把 `errno` 数值（如 `104`）转换为可读字符串（如 `"Connection reset by peer"`）。 | 非严格线程安全（部分实现返回静态缓冲）；多线程生产代码推荐 `strerror_r()`（POSIX）。 |
-| `errno` / `ECONNRESET` | `<cerrno>`（C++11） | Linux 上 `ECONNRESET=104` 表示连接被对端 `RST` 强行重置。 | Windows Winsock2 下对应 `WSAECONNRESET (10054)`。 |
-| `close(fd)` / `usleep(usec)` | `<unistd.h>`（POSIX） | 递减内核文件引用计数（归零发 `FIN` 或受 `SO_LINGER` 控制发 `RST`）；`usleep` 暂停微秒级以等待服务端进入 `recv()`。 | — |
-| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>` / `<netinet/in.h>`（POSIX） | 回环地址与端口大端转换。 | — |
-| `std::thread` | `<thread>`（C++11） | 并发运行服务端线程，主线程退出前 `join()`。 | 编译须加 `-pthread`。 |
+### `recv` 区分 `FIN` 与 `RST` 及 `std::strerror`
+- `recv()` 返回 `0` 表示对端发 `FIN`（EOF）；返回 `-1` 且 `errno=ECONNRESET`（Linux 为 `104`，Windows 为 `WSAECONNRESET=10054`）表示对端发 `RST`。漏调 `close(cfd)` 会把连接滞留在 `CLOSE_WAIT`（推荐 RAII `UniqueFd` 兜底）。
+- `std::strerror(errno)`（`<cstring>`）把错误码转成可读字符串，非严格线程安全；多线程生产代码推荐 `strerror_r()`（POSIX）。
+- `SO_REUSEADDR`、`close` `usleep`、`std::thread` 详见 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]] 与 [[NET-05_非阻塞IO_select与多人广播聊天室]]。
 
-### 命令与参数拆解表
-
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-09 && cd ~/cs-lab/net-09` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net09_fin_vs_rst.cpp -o tcp_state` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o tcp_state` 输出名。 | — |
-| `./tcp_state` | 运行程序，直观对比 Round 1（`FIN`→`recv()==0`）与 Round 2（`RST`→`errno=104`）。 | 结束后 **60 秒内**立刻跑下一条 `ss` 命令才能抓到 `TIME-WAIT`。 |
-| `ss -tan state time-wait '( sport = :19094 or dport = :19094 )'` | `-t` 仅 TCP；`-a` 含非 `LISTEN` 全状态；`-n` 纯数字不反解；`state time-wait` 过滤 `TIME-WAIT`；括号表达式按源/目的端口过滤。 | 外层单引号防止 Shell 误解析圆括号 `(` `)`。 |
-| `sudo sysctl -w net.ipv4.tcp_timestamps=1` | `sudo` 提权；`sysctl -w` 运行时写入内核参数（临时生效，重启后复原，持久化须写 `/etc/sysctl.d/*.conf`）。开启 TCP 时间戳选项（RFC 1323）。 | **切忌**开启已在 Linux 4.12 移除的 `tcp_tw_recycle=1`（NAT 下会静默丢弃 `SYN`）。 |
-| `sudo sysctl -w net.ipv4.tcp_tw_reuse=1` | 在开启 `tcp_timestamps=1` 前提下，允许**出站主动建连方**（客户端/反代）在安全窗口后复用旧的 `TIME_WAIT` 四元组。 | 仅作用于出站 `connect()`，不解决服务端监听端口冲突。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 编译运行、`ss` 与 `sysctl` 命令
+```bash
+mkdir -p ~/cs-lab/net-09 && cd ~/cs-lab/net-09
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net09_fin_vs_rst.cpp -o tcp_state
+./tcp_state
+ss -tan state time-wait '( sport = :19094 or dport = :19094 )'
+sudo sysctl -w net.ipv4.tcp_timestamps=1
+sudo sysctl -w net.ipv4.tcp_tw_reuse=1
+```
+- `./tcp_state` 结束后 **60 秒内**运行 `ss -tan state time-wait ...`（`-t` 仅 TCP、`-a` 全状态、`-n` 纯数字，单引号防止 Shell 误解析圆括号）。
+- `sudo sysctl -w` 运行时临时写入内核参数；开启 `tcp_timestamps=1` 后，`tcp_tw_reuse=1` 仅作用于出站 `connect()`，不解决服务端监听端口冲突。**切忌**开启已在 Linux 4.12 移除的 `tcp_tw_recycle=1`。
 
 ---
 
@@ -417,19 +416,63 @@ Recv-Q  Send-Q   Local Address:Port     Peer Address:Port
 3. 什么是 SYN Flood 攻击？为什么 Linux 内核不干脆废除半连接队列，把所有连接默认全用 `SYN Cookies` 处理？
 
 > [!tip]- 💡 点击查看解析
-> 1. **`TIME_WAIT` 的归属只看“谁先发 `FIN`”，不看客户端/服务端身份**：
+> 1. **`TIME_WAIT` 的归属只看“谁先发 `FIN`”，不看客户端 服务端身份**：
 >    **谁先调用 `close()`（或 `shutdown(SHUT_WR)`）主动发起第一次挥手 `FIN`，谁就进入 `TIME_WAIT`**。
 >    - 如果是传统 HTTP/1.0 服务端发完网页立即主动 `close()`，那么 `TIME_WAIT` 全部堆积在**服务端**；
->    - 如果是客户端用完短连接主动 `close()`，或者网关连接池空闲超时主动回收连接，那么 `TIME_WAIT` 就会堆积在**客户端/网关侧**。
+>    - 如果是客户端用完短连接主动 `close()`，或者网关连接池空闲超时主动回收连接，那么 `TIME_WAIT` 就会堆积在**客户端 网关侧**。
 > 2. **破除“单机出站最多 65535 条连接”的迷思**：
 >    一条 TCP 连接在内核中是由 **四元组 `(源IP, 源端口, 目的IP, 目的端口)`** 唯一标识的！
->    假设本地可用临时端口范围（`ip_local_port_range`）有 `50,000` 个端口，只要后端 10 台微服务的 **目的 IP（或目的端口）不同**，同一个本地源端口（例如 `50001`）可以同时复用于连后端 `IP_1:8080`、`IP_2:8080` …… `IP_10:8080`（内核通过 `SO_REUSEADDR` / 出站四元组哈希无冲突匹配），因此理论出站并发上限是 `50,000 * 10 = 500,000` 条！
+>    假设本地可用临时端口范围（`ip_local_port_range`）有 `50,000` 个端口，只要后端 10 台微服务的 **目的 IP（或目的端口）不同**，同一个本地源端口（例如 `50001`）可以同时复用于连后端 `IP_1:8080`、`IP_2:8080` …… `IP_10:8080`（内核通过 `SO_REUSEADDR` 出站四元组哈希无冲突匹配），因此理论出站并发上限是 `50,000 * 10 = 500,000` 条！
 > 3. **SYN Flood 与 `SYN Cookies` 的工程权衡**：
 >    SYN Flood 攻击者伪造海量源 IP 狂发 `SYN` 却绝不回第 3 次 `ACK`，旨在把服务端半连接队列塞爆导致正常用户连不上。
 >    开启 `tcp_syncookies = 1` 后，只有**当半连接队列真的满了**时内核才会启用 Cookie：将客户端 IP/端口、时间戳和 MSS 加密哈希进 `SYN+ACK` 的 32 位初始序列号 `ISN` 中，不在内存分配半连接节点，等第 3 次 `ACK` 带回 `ack = ISN + 1` 验证通过才分配内存。
 >    **为何不默认全用它？** 因为 32 位序列号空间太小，塞不下 **SACK、Window Scale（大窗口缩放因子）** 等现代高性能 TCP 选项，且不存状态意味着如果 `SYN+ACK` 丢了服务端无法主动超时重传，所以它只作为队列满时的保命降级手段。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 完整复述 TCP 三次握手过程。为什么必须是三次，两次为什么不行？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：① 客户端发 `SYN(seq=x)` 进入 `SYN_SENT`；② 服务端回 `SYN+ACK(seq=y, ack=x+1)` 进入 `SYN_RCVD`；③ 客户端回 `ACK(ack=y+1)` 进入 `ESTABLISHED`。三次既能同时确认双方的收发能力正常，又能防止**网络中滞留的旧 `SYN` 报文**误导服务端白白建立历史无效连接。
+> - **原理解释**：若只有两次握手，客户端早先发出的一个因网络延迟滞留的 `SYN` 后来到达服务端，服务端回复 `SYN+ACK` 后就单方面进入 `ESTABLISHED` 分配资源并一直干等；而在三次握手下，客户端发现这不是自己当前发起的连接，不会回第三次 `ACK`（反而可能回 `RST`），服务端收不到确认就不会建立无效连接。此外双方还能借此交换各自的初始序列号（ISN）与 MSS 窗口缩放等 TCP 选项。
+> - **常见误区**：只回答“因为要确认双方能发能收”，漏掉了最核心的“防止已失效历史连接请求（旧 SYN）导致资源浪费”以及同步初始序列号。
+
+### 2. [基础必答] 完整复述 TCP 四次挥手过程。为什么挥手通常需要四次而不是三次？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：① 主动方发 `FIN` → `FIN_WAIT_1`；② 被动方回 `ACK` → `CLOSE_WAIT`，主动方收到后 → `FIN_WAIT_2`；③ 被动方数据发完后发 `FIN` → `LAST_ACK`；④ 主动方回 `ACK` → `TIME_WAIT` 并等待 `2MSL` 后 `CLOSED`。需要四次是因为 TCP **全双工**，被动方收到 `FIN` 时可能还有未发完的数据，必须把 `ACK` 和自己的 `FIN` 分两次发送。
+> - **原理解释**：当然，如果被动方在收到 `FIN` 的瞬间恰好也没有任何数据要发送（且关闭动作很快，如启用延迟确认捎带），协议允许把第 2 次的 `ACK` 和第 3 次的 `FIN` 合并成一个 `FIN+ACK` 包，此时抓包确实能看到“三次挥手”。
+> - **常见误区**：以为任何情况下挥手都绝对是 4 个包，或者以为被动方发完 `ACK` 后主动方就已经彻底关闭不再收数据。
+
+### 3. [基础必答] `TIME_WAIT` 状态为什么要等待 `2MSL`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：MSL（Maximum Segment Lifetime）是报文在网络中的最大生存时间。等待 `2MSL` 有两个原因：① **确保最后一个 `ACK` 可靠到达对端**（若丢包，留出对端重传 `FIN` 和自己重发 `ACK` 的时间）；② **让本连接在网络中残留的所有旧报文自然消亡**，防止污染后续复用同一四元组的新连接。
+> - **原理解释**：如果主动方发完最后的 `ACK` 就立刻 `CLOSED`，万一这个 `ACK` 丢了，被动方会超时重发 `FIN`，此时新来的同端口连接或已关闭端口会回 `RST`，导致被动方认为连接异常关闭而不是正常结束。此外，`2MSL` 正好覆盖“一个 `ACK` 去程最大时间 + 重传 `FIN` 回程最大时间”。在 Linux 中默认 `TIME_WAIT` 持续时间通常固定为 60 秒（即 MSL 视作 30 秒）。
+> - **常见误区**：为了省端口在服务端盲目开启早已被新内核废弃的 `tcp_tw_recycle`，在 NAT 环境下直接导致大量正常客户端连接被丢弃。
+
+### 4. [易混辨析] 线上服务器出现大量 `CLOSE_WAIT` 状态通常说明什么？怎么排查？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：大量 `CLOSE_WAIT` 几乎一定是**应用程序自己的代码 Bug**——说明对端已经发来 `FIN` 关闭了连接，内核也回了 `ACK`，但本端进程**一直没有调用 `close()`**（或 `shutdown`）收尾释放套接字。
+> - **原理解释**：`TIME_WAIT` 多通常是短连接压测或主动关闭方行为，属于正常协议保护；而 `CLOSE_WAIT` 积压往往意味着读到 `recv() == 0` 后漏了关闭分支、异常路径提前 `return` 没用 RAII 关 `fd`，或业务线程卡死没机会执行 `close()`。排查时在 Linux 可用 `ss -antp state close-wait`（查看对应进程 PID 与端口）或 `lsof -i :端口` 定位具体服务，再检查该服务收到 EOF 与异常后的资源释放路径。
+> - **常见误区**：一看到 `CLOSE_WAIT` 暴涨就去改 Linux 内核 `sysctl` 超时参数；内核不能替忘记 `close()` 的应用层强行回收描述符，根治必须修代码。
+
+### 5. [机制追问] TCP 什么时候会发送 `RST`（复位）报文？收到 `RST` 后应用程序会看到什么错误？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`RST` 用于**异常强制终止连接**（不走四次挥手），常见触发场景有：连接未监听的端口、向已关闭或不存在的连接发数据、套接字接收缓冲区还有未读数据时调用 `close()`、开启 `SO_LINGER` 强断（`l_onoff=1, l_linger=0`）。
+> - **原理解释**：对端收到 `RST` 后，内核会直接丢弃该连接并清零状态，应用程序下一次 `recv()` 或 `send()` 时通常会收到 `-1` 且 `errno == ECONNRESET`（Connection reset by peer）。`RST` 的好处是不需要等 `TIME_WAIT`，但风险是可能导致刚发出去但还没被对端读走的数据丢失。
+> - **常见误区**：把服务端正常断开的 `FIN` 和异常中断的 `RST` 混为一谈；看到 `ECONNRESET` 就以为是自己代码内存越界。
 
 ## 六、本课通关打卡
 

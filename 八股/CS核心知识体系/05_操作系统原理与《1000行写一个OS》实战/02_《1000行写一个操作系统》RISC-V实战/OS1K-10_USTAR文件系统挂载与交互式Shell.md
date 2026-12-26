@@ -102,10 +102,10 @@ sequenceDiagram
 
 ### 2.4 教学级 USTAR 文件系统 vs 工业级 Ext4 对比
 
-| 对比维度 | 本课 USTAR 内存镜像文件系统 | 工业级磁盘文件系统（Ext4 / XFS） |
+| 对比维度 | 本课 USTAR 内存镜像文件系统 | 工业级磁盘文件系统（Ext4 XFS） |
 | :--- | :--- | :--- |
 | **磁盘布局结构** | 顺序线性拼接：`512B Header + 512B 对齐 Data` | 分区 Superblock + 块位图 + Inode 表 + Extent 树 |
-| **文件查找复杂度** | 内存数组 `files[FILES_MAX]` 线性扫描 $O(N)$ | 目录项 Dentry 哈希缓存 / B+ 树索引 $O(1) \sim O(\log N)$ |
+| **文件查找复杂度** | 内存数组 `files[FILES_MAX]` 线性扫描 $O(N)$ | 目录项 Dentry 哈希缓存 B+ 树索引 $O(1) \sim O(\log N)$ |
 | **修改单文件代价** | `fs_flush()` 重打包全部文件全盘刷写（写入放大） | Page Cache 标记 4KB 脏页，仅异步刷写变更块与 Inode |
 | **断电崩溃一致性** | 刷盘中途断电会损坏 tar 归档结构 | WAL 预写日志（JBD2）保证事务原子性（详见 [[OS-07_VFS_inode页缓存与WAL崩溃一致性]]） |
 | **教学与调试优势** | **代码不足 90 行**，宿主机原生 `tar` 命令直接造盘验盘 | 代码数万行，需专用 `mkfs` 与挂载工具 |
@@ -126,7 +126,7 @@ sequenceDiagram
 
 ### 3.1 代码模块分步拆解
 
-#### 模块 1：USTAR 512 字节头部定义与八进制转换函数（写入 `kernel.h` / `kernel.c`）
+#### 模块 1：USTAR 512 字节头部定义与八进制转换函数（写入 `kernel.h` `kernel.c`）
 
 `struct tar_header` 必须严格按照 POSIX.1-1988 规范的字节偏移定义，总大小恰好为 512 字节。末尾的 `char data[]` 是 C99 **柔性数组成员（Flexible Array Member）**，它本身占 0 字节，但能让我们直接用 `header->data` 访问紧跟在 512B 头部后面的文件内容：
 
@@ -276,7 +276,7 @@ void fs_flush(void) {
 
 #### 模块 4：文件读写系统调用分发与 U-Mode 交互式 `shell.c`
 
-首先在 `kernel.c` 中补充 `fs_lookup` 和 `handle_syscall` 的 `SYS_READFILE` / `SYS_WRITEFILE` 分支：
+首先在 `kernel.c` 中补充 `fs_lookup` 和 `handle_syscall` 的 `SYS_READFILE` `SYS_WRITEFILE` 分支：
 
 ```c
 struct file *fs_lookup(const char *filename) {
@@ -536,7 +536,7 @@ tar xOf disk.tar hello.txt
 >    - **AppleDouble `._` 隐藏文件**：macOS 会为带有扩展属性的文件额外打包一个 `._hello.txt` 放在最前面。由于本课 `FILES_MAX` 设为 `2`（若有两个文件就会挤掉真正的 `hello.txt`），打包时必须前缀 `COPYFILE_DISABLE=1`。
 > 3. **从千行教学 OS 到生产级内核的三大演进方向**：
 >    - **调度演进（协作式 → 抢占式多核 SMP）**：当前 OS 只有在进程主动调 `yield()` 或阻塞读串口时才切换；生产级需配置 RISC-V 时钟中断（`sie.STIE` + `sbi_set_timer`）在时间片耗尽时强制抢占，并引入自旋锁与 Per-CPU 队列支持多核并发。
->    - **内存演进（只分不收 Bump Allocator → 空闲链表/伙伴系统 + 按需分页）**：当前 `alloc_pages` 没有 `free_pages`；生产级需维护空闲页链表回收退出的进程内存，并通过 Page Fault 处理函数实现写时复制（CoW）与栈自动增长。
+>    - **内存演进（只分不收 Bump Allocator → 空闲链表 伙伴系统 + 按需分页）**：当前 `alloc_pages` 没有 `free_pages`；生产级需维护空闲页链表回收退出的进程内存，并通过 Page Fault 处理函数实现写时复制（CoW）与栈自动增长。
 >    - **存储与加载演进（全盘 USTAR + 静态嵌入 Shell → 块级按需读写 + ELF 动态加载器）**：将 `fs_flush()` 的全量刷盘升级为带 Page Cache 和 WAL 日志的按需块读写，并在内核中编写 ELF Program Header 解析器，直接从磁盘上的 `/bin/sh` 文件动态创建进程，彻底告别 `llvm-objcopy` 静态嵌入。
 
 ---

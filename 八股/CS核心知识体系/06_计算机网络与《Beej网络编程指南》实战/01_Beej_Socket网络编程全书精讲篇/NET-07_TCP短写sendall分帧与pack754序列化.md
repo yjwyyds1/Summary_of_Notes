@@ -24,7 +24,7 @@ tags:
 # NET-07：NET-07：TCP 短写 sendall、分帧与 pack754 序列化
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你将彻底抛弃“一次 `send` 对应一次 `recv`”的错觉，掌握 `send_all` 抗短写、Length-Prefix 分帧协议以及防 OOM / 防未定义行为（UB）的工业级二进制序列化实战。
+> 学完本课，你将彻底抛弃“一次 `send` 对应一次 `recv`”的错觉，掌握 `send_all` 抗短写、Length-Prefix 分帧协议以及防 OOM 防未定义行为（UB）的工业级二进制序列化实战。
 > - **课程脉络**：上一课 [[NET-06_poll事件驱动与pollserver动态扩容]] ｜ 下一课 [[NET-08_Linux_epoll_LT与ET及Reactor架构]]
 > - **跨科联动**：[[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]] · [[CSAPP-01_整数补码位运算与溢出边界]]
 
@@ -50,7 +50,7 @@ tags:
    直接调用 `send(fd, &my_struct, sizeof(my_struct), 0)` 会把编译器自动插入的**未初始化内存对齐填充（Padding）**泄漏到网络上。
    更糟的是，不同架构的大小端字节序不同，且如果结构体内含 `std::string` 或指针，发过去的只是本机虚拟内存地址，对端解引用必触发 `SIGSEGV` 崩溃。
 
-同时要看清适用边界：**本课实现的阻塞循环版 `send_all()` / `recv_all()` 适用于独立同步线程、客户端 SDK 或测试工具**。如果在单线程非阻塞 `epoll` 事件循环（详见下一课 [[NET-08_Linux_epoll_LT与ET及Reactor架构]]）中遇到慢速连接，绝不能在原地死循环等待，而应当改为“非阻塞读入每连接 `InputBuffer` + 状态机增量切帧”。
+同时要看清适用边界：**本课实现的阻塞循环版 `send_all()` `recv_all()` 适用于独立同步线程、客户端 SDK 或测试工具**。如果在单线程非阻塞 `epoll` 事件循环（详见下一课 [[NET-08_Linux_epoll_LT与ET及Reactor架构]]）中遇到慢速连接，绝不能在原地死循环等待，而应当改为“非阻塞读入每连接 `InputBuffer` + 状态机增量切帧”。
 
 > [!summary] ⚡ 核心结论
 > 1. **永远循环 `send_all()`**：只要 `send()` 返回值 `0 < n < len`，就必须推进源缓冲区指针 `data + sent`，循环补发剩余的 `len - sent` 字节。
@@ -121,11 +121,11 @@ flowchart TB
     end
 ```
 
-| 传输方式 | 字节偏移（Offset） | 字段名 | 位宽（字节） | 字节序 / 编码格式 | 安全性与跨平台评估 |
+| 传输方式 | 字节偏移（Offset） | 字段名 | 位宽（字节） | 字节序 编码格式 | 安全性与跨平台评估 |
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | **❌ 裸发 `struct`** | `+0` | `type` | `1 B` | 单字节无字节序问题 | 普通字段 |
 | **❌ 裸发 `struct`** | `+1 .. +3` | `PAD`（对齐填充） | `3 B` | **未初始化栈内存残留** | **致命隐患**：向客户端泄漏未初始化栈数据 |
-| **❌ 裸发 `struct`** | `+4 .. +7` | `len`（或 `std::string`） | `4 B` | 主机小端序 / 本机指针 | **致命隐患**：大小端错乱；含指针必致对端 `SIGSEGV` |
+| **❌ 裸发 `struct`** | `+4 .. +7` | `len`（或 `std::string`） | `4 B` | 主机小端序 本机指针 | **致命隐患**：大小端错乱；含指针必致对端 `SIGSEGV` |
 | **✅ 标准紧凑帧（帧头）** | `+0 .. +3` | `body_len` | `4 B` | 网络大端序（`htonl`） | 显式声明后续载荷长度（如 `18`），零填充 |
 | **✅ 标准紧凑帧（Body）** | `+4 .. +5` | `id` (`symbol_id`) | `2 B` | 网络大端序（`htons`） | `std::memcpy` 紧凑写入，无对齐空洞 |
 | **✅ 标准紧凑帧（Body）** | `+6 .. +13` | `price` | `8 B` | IEEE 754 + 大端序（`bit_cast` + `htobe64`） | 免除未对齐 `SIGBUS` 与严格别名 UB，精度零损失 |
@@ -152,35 +152,36 @@ flowchart TB
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节覆盖主实验（`socketpair` + `send_all`/`recv_all` + IEEE 754 大端二进制分帧）及章末 `## 巩固自测与动手改写` 纯内存增量分帧器用到的全部头文件、API 与命令。
+> [!note] 本节覆盖主实验（`socketpair` `send_all` `recv_all` IEEE 754 大端分帧）及章末纯内存增量分帧器用到的核心接口与命令。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `socketpair`（创建匿名全双工流套接字对）
+```cpp
+#include <sys/socket.h> // POSIX；Windows 不原生提供
+int sv[2]{};
+int rc = socketpair(AF_UNIX, SOCK_STREAM, 0, sv); // 成功 0，失败 -1 置 errno
+```
+语义与 TCP 完全一致（无消息边界、可能短写），非常适合单机分帧单元测试；Windows 替代用回环 TCP 连接。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `socketpair(AF_UNIX, SOCK_STREAM, 0, sv)` | `<sys/socket.h>`（POSIX；Linux/macOS 支持，**Windows 不原生提供**） | 创建一对已相互连接的匿名本地全双工字节流套接字 `sv[0]`、`sv[1]`。**成功 `0`，失败 `-1` 置 `errno`**。 | 语义与 TCP 完全一致（无消息边界、可能短写），非常适合单机分帧单元测试；Windows 替代用回环 TCP 连接。 |
-| `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP/Unix 流收发。`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`；返回实际推进字节数（可能 `< len`），`-1` 看 `errno`（`EINTR` 重试，`EPIPE`/`ECONNRESET` 终止）。`recv==0` 表示对端有序 EOF。 | 循环 `send_all`/`recv_all` 必须推进 `data + sent` 并缩减剩余长度 `len - sent`；`recv_all` 遇 `0` 必须立刻返回 `false` 防止死循环！ |
-| `htonl` / `ntohl` / `htons` / `ntohs` | `<arpa/inet.h>`（POSIX） | 32 位（帧长）与 16 位（`symbol_id`）主机序 ↔ 网络大端序。 | 帧长解包后必须先校验上下界（`kMinBodySize <= body_len <= kMaxFrameSize`），防内存炸弹和无符号下溢！ |
-| `htobe64` / `be64toh` | `<endian.h>`（**Linux glibc 扩展**；非 POSIX 标准） | 64 位无符号整数主机序 ↔ 大端序（用于 IEEE 754 `double` 转成的 `uint64_t`）。 | macOS 需用 `<libkern/OSByteOrder.h>` 的 `OSSwapHostToBigInt64`；Windows 用 `_byteswap_uint64`；C++23 起有标准 `std::byteswap`。 |
-| `std::bit_cast<To>(from)` | `<bit>`（**C++20**） | 在两个**大小相等、可平凡复制**的类型间安全按位重解释（如 `double` ↔ `uint64_t`），零 UB、零运行时开销。 | **C++17 无 `std::bit_cast`**，须用 `std::memcpy(&u64, &dbl, sizeof(u64))` 实现同效！严禁 `*reinterpret_cast<uint64_t*>(&dbl)`（违反 strict aliasing）。 |
-| `std::memcpy` | `<cstring>`（C++98） | 按字节写入/读出不对齐的协议字段（如偏移 `+6` 处的 8 字节价格）。 | 避开 ARM/SPARC 上未对齐强转触发的 `SIGBUS` 与未定义行为。 |
-| `std::vector<uint8_t>`（`data`/`size`/`insert`） / `uint8_t`~`uint64_t` | `<vector>` / `<cstdint>`（C++11） | 定宽无符号整数与连续字节缓冲；`merged.insert(merged.end(), f1.begin(), f1.end())` 拼接两帧模拟粘包。 | 按声明 `body_len` 分配前务必先检查上限！ |
-| `std::string`（`assign`/`push_back`/`clear`/`substr`） | `<string>`（C++11） | `out.note.assign(ptr, len)` 从无 `'\0'` 的原始载荷精准赋值；章末模型用 `push_back`/`clear`/`substr` 模拟任意分片。 | 读取 `char` 字节做移位前必须强转 `unsigned char`，防有符号 `char` 负值发生符号扩展污染高位！ |
-| `std::fixed` / `std::setprecision` | `<iomanip>`（C++98） | 固定小数点格式与小数位数（如 `6` 位），均为粘性流状态。 | — |
-| `close` / `usleep` / `errno` / `EINTR` / `std::thread` | `<unistd.h>` / `<cerrno>` / `<thread>` | 关 fd、20ms 人工拆包延迟、`errno` 检查与后台发送线程（须 `join()`）。 | — |
-| `std::length_error` / `std::runtime_error` / `std::logic_error` | `<stdexcept>`（C++11） | 章末 C++17 增量分帧模型用于区分超长帧、截断/失败状态与断言违背。 | — |
+### `htobe64` `be64toh` 与 `std::bit_cast`
+- `htobe64` `be64toh`（`<endian.h>`，**Linux glibc 扩展**）：64 位无符号整数主机序与大端序互转。macOS 用 `OSSwapHostToBigInt64`，Windows 用 `_byteswap_uint64`，C++23 起有标准 `std::byteswap`。
+- `std::bit_cast<To>(from)`（`<bit>`，**C++20**）：在大小相等且可平凡复制的类型间安全按位重解释（如 `double` 与 `uint64_t`），零 UB、零运行时开销。**C++17 须用 `std::memcpy(&u64, &dbl, sizeof(u64))`**；严禁 `*reinterpret_cast<uint64_t*>(&dbl)`（违反 strict aliasing）。
 
-### 命令与参数拆解表
+### `std::memcpy` `std::vector` `std::string` 与异常处理
+- `std::memcpy`（`<cstring>`）：按字节读写不对齐的协议字段，避开未对齐强转导致的 UB。
+- `std::vector<uint8_t>`（`<vector>` `<cstdint>`）：按声明 `body_len` 分配前务必先校验上下界（`kMinBodySize <= body_len <= kMaxFrameSize`），防内存炸弹和无符号下溢。
+- `std::string`（`<string>`）：`out.note.assign(ptr, len)` 精准拷贝无 `'\0'` 的原始载荷；读取 `char` 做移位前必须强转 `unsigned char` 防符号扩展污染高位。
+- `std::fixed` `std::setprecision`（`<iomanip>`）为粘性流格式；`std::length_error` `std::runtime_error` `std::logic_error`（`<stdexcept>`）用于章末模型异常分类。
+- `send` `recv` `htonl` `ntohl` `htons` `ntohs` 详见 [[NET-01_Beej网络心智SOCK_STREAM_DGRAM与字节序]] 与 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]]。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-07 && cd ~/cs-lab/net-07` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing` | `-std=c++20` 必需（`std::bit_cast`）；`-O2` 顺带暴露潜在 aliasing UB；`-pthread` 供 `std::thread` 链接；`-Wall -Wextra` 严格警告；`-o framing` 输出名。 | 编译章末 C++17 增量分帧模型改用 `-std=c++17`，无需 `-pthread`。 |
-| `./framing` | 运行实验，验证 4B 长度头被 3B+1B 拆断且两帧粘连时仍能精确还原两帧与负数浮点。 | 若在非 Linux 平台运行需替换 `<endian.h>` 与 `socketpair`。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 编译与运行命令
+```bash
+mkdir -p ~/cs-lab/net-07 && cd ~/cs-lab/net-07
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
+./framing
+```
+`-std=c++20` 为 `std::bit_cast` 必需；编译章末 C++17 增量分帧模型改用 `-std=c++17` 且无需 `-pthread`。非 Linux 平台需替换 `<endian.h>` 与 `socketpair`。
 
 ---
 
@@ -190,7 +191,7 @@ flowchart TB
 
 ### 3.1 核心模块逐段拆解
 
-#### 模块 1：抗短写与抗信号中断的 `send_all` / `recv_all`
+#### 模块 1：抗短写与抗信号中断的 `send_all` `recv_all`
 
 ```cpp
 bool send_all(int fd, const uint8_t* data, size_t len) {
@@ -211,7 +212,7 @@ bool send_all(int fd, const uint8_t* data, size_t len) {
 - **为什么必须推进 `data + sent` 并削减长度为 `len - sent`？** 如果不加 `sent` 偏移量，下一轮循环又会从头重发已经发出去的前半截字节，导致接收端收到重复乱码。
 - **为什么 `recv_all` 中 `recv() == 0` 必须立即返回 `false`？** `recv() == 0` 代表对端已发送 `FIN` 关闭写端；此时 `got < len` 说明当前这一帧还没收齐对端就挂断了，属于残帧错误，若不退出会永远返回 `0` 造成 CPU 100% 死循环。
 
-#### 模块 2：无 Padding、无对齐 UB 的显式编解码 `encode_frame` / `recv_frame`
+#### 模块 2：无 Padding、无对齐 UB 的显式编解码 `encode_frame` `recv_frame`
 
 ```cpp
 // 编码核心：逐字段转大端 + std::memcpy 写入连续字节缓冲
@@ -436,7 +437,7 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
   std::memcpy(out.data() + 6, &net_px, sizeof(net_px));
   ```
 
-### 4.3 踩坑 3：混淆“空消息 / 空流 / 半帧截断”，或企图跳字节重同步
+### 4.3 踩坑 3：混淆“空消息 空流 半帧截断”，或企图跳字节重同步
 
 - **三类结束态不能共用哨兵**：空消息（收到 `\x00\x00`）应向 `messages` 提交一条空正文 `""`；无残留的空流在 EOF 时 `finish()` 正常通过且无消息；残留半个头或正文未齐时 EOF 必须抛错。
 - **超长声明立即锁定失败状态**：长度头声明超过上限时，绝不按不可信输入预分配内存，也不要“跳几个字节找下一帧头”（正文里可能碰巧有像头的字节）。应立刻置 `failed_ = true` 并拒绝后续 `feed()`。
@@ -447,7 +448,7 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
 
 ## 五、自测与面试追问
 
-1. 在非阻塞 `epoll` 单线程事件循环中，可以直接套用本课阻塞循环版的 `recv_all()` 吗？如果不行，工业级网络库（如 Muduo / Netty）是怎么分帧的？
+1. 在非阻塞 `epoll` 单线程事件循环中，可以直接套用本课阻塞循环版的 `recv_all()` 吗？如果不行，工业级网络库（如 Muduo Netty）是怎么分帧的？
 2. 为什么连续调用两次 `send(fd, buf, 10, 0)`，用 Wireshark 抓包常看到被合成了一个 20B 的 TCP 包？开启 `TCP_NODELAY = 1` 后，应用层还有必要把多条小消息合并成一次 `send`（或 `writev`）吗？
 3. 既然现代 x86 和 ARM 机器都遵循 IEEE 754 浮点数标准，为什么网络传输 `double` 时依然需要 `std::bit_cast` + `htobe64`？
 
@@ -465,7 +466,7 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net07_framing.cpp -o framing
 
 ## 六、本课通关打卡
 
-- [ ] 彻底摒弃“一次 `send` 对应一次 `recv`”的错觉，能独立手写带 `EINTR` 重试与 `MSG_NOSIGNAL` 保护的 `send_all` / `recv_all`
+- [ ] 彻底摒弃“一次 `send` 对应一次 `recv`”的错觉，能独立手写带 `EINTR` 重试与 `MSG_NOSIGNAL` 保护的 `send_all` `recv_all`
 - [ ] 已在本地分步编译运行 `net07_framing.cpp`，验证“第一帧 4B 头部被拆成 3B+1B 且两帧粘连”下的 100% 精确还原
 - [ ] 牢记 `std::memcpy` + `std::bit_cast` + `kMinBodySize/kMaxFrameSize` 防未对齐崩溃、防严格别名 UB、防 OOM 的二进制编解码铁律
 
@@ -676,6 +677,50 @@ int main() {
 | EX |  |  |  |
 
 > 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是 TCP 粘包和拆包？为什么 UDP 不会出现这个问题？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：粘包是多次发送的小消息在一次 `recv()` 里一起被读出来；拆包是一条大消息被拆成多次 `recv()` 才能读完。根源是 TCP 面向**字节流**没有消息边界，而 UDP 面向**数据报**天然保留消息边界。
+> - **原理解释**：严格来说 TCP 协议本身根本没有“包”的概念，发送缓冲区会按 MSS/窗口/Nagle 算法合并或切分字节流，接收缓冲区只按先后顺序存储字节。应用程序什么时候读、每次给多大缓冲区，都可能切在任意字节位置上。
+> - **常见误区**：以为只要在局域网或本机回环 `127.0.0.1` 测试就不会拆包粘包，于是直接按“一次 `send` 对应一次 `recv`”写业务协议。
+
+### 2. [基础必答] 应用层解决 TCP 分帧（Framing）最常用的三种方案是什么？各有什么优缺点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：常见有三种：**固定长度**、**特殊分隔符**（如 `\r\n`）、**消息头携带长度字段（Length-Prefixed）**；工业界二进制 RPC 协议最常用第三种。
+> - **原理解释**：固定长度实现最简单，但消息长短不一时浪费带宽。分隔符法适合文本协议（如 HTTP 头部、Redis RESP），但正文若包含分隔符就必须转义或切换模式。长度前缀法先发固定大小的长度头（例如 4 字节大端 `uint32_t`），接收端先收满 4 字节解析出正文长度 `N`，再等缓冲区凑齐 `N` 字节后一次性交付完整一帧，支持任意二进制载荷且无需转义。
+> - **常见误区**：在长度前缀法里收到长度头后立刻按对端声明的 `N` 字节做 `buf.resize(N)`，不做上限校验。
+
+### 3. [机制追问] 在长度前缀分帧协议里，如果不校验消息长度上限会有什么安全风险？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：恶意客户端只需发来 4 字节假头部（例如 `0xFFFFFFFF`，约 4GB），就能诱骗服务端试图预分配超大内存直接触发 OOM 崩溃或抛出 `std::bad_alloc`。
+> - **原理解释**：解析出 `frame_len` 后必须立刻与业务允许的 `MAX_FRAME_SIZE`（例如 1MB 或 16MB）对比，超过阈值或为非法值就立即关闭连接，且接收缓冲区按实际收到的数据逐步增长，而不是提前一次性分配。
+> - **常见误区**：只在客户端限制发送消息的最大长度，服务端却无条件信任网络发来的长度字段。
+
+### 4. [易混辨析] 为什么网络通信里不能直接把 C++ `struct` 强转成 `char*` 发出去？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为不同编译器、平台和架构下的**内存对齐填充字节（Padding）**、**字节序（Endianness）**以及类型宽度（如 `long` 在 Linux x86-64 是 8B 而在 Windows x64 是 4B）可能完全不同，且结构体若含指针或 `std::string` 发过去的只是本机无效地址。
+> - **原理解释**：正确的做法是定义与平台无关的线协议格式（Wire Format）：固定宽度整数类型（如 `uint32_t` `int64_t`，`<cstdint>`），显式按字段序列化与反序列化并转为大端字节序；复杂业务常用 Protobuf FlatBuffers 等成熟序列化框架。
+> - **常见误区**：在两台同型号机器上测试 `send(fd, &msg, sizeof(msg), 0)` 恰好跑通，就误以为这是一种通用可靠的跨平台协议设计。
+
+### 5. [机制追问] `writev()`（分散/聚集写，Scatter-Gather I/O）相比连续调用两次 `send()` 有什么优势？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`writev()`（Linux `<sys/uio.h>`）可以把不连续的多块内存（如“协议头”和“消息体”）在**一次系统调用**中原子性地按顺序写入套接字，既减少系统调用次数，又省去了先拷贝拼成一块大缓冲区的开销。
+> - **原理解释**：相比在用户态 `memcpy` 拼包再 `send()`，`writev()` 传入 `struct iovec` 数组直接让内核依次读取多段缓冲区；同时避免两次独立 `send()` 在开启 `TCP_NODELAY` 时把头和体拆成两个小 TCP 包发出去。注意 `writev()` 同样可能发生短写，仍需按返回字节数更新剩余 `iovec` 偏移。
+> - **常见误区**：以为 `writev()` 一定不会发生短写、不需要检查返回值。
 
 <!-- cs-navigation-start -->
 ---

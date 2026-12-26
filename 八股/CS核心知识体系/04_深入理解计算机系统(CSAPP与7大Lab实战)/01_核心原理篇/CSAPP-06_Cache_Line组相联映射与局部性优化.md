@@ -141,11 +141,11 @@ flowchart TD
 
 1. **先校验后比速度**：两种遍历必须先输出完全相同的 `checksum`，否则只是在比较两个不同或错误的工作。
 2. **用 `std::chrono::steady_clock` 隔离无关开销**：分配、初始化、暖身、`require` 校验、排序和打印全部放在计时区间外；`high_resolution_clock` 不保证单调不倒退。
-3. **吞吐与延迟不可互换**：本节示例的 `elements_per_second` 是全部采样批次的总元素数除以总用时所得的每秒元素数，`batch_p50_ns` / `batch_p99_ns` 是 20 轮批次耗时的**最近秩分位数**，不能直接外推为线上服务 QPS 或请求 SLA。
+3. **吞吐与延迟不可互换**：本节示例的 `elements_per_second` 是全部采样批次的总元素数除以总用时所得的每秒元素数，`batch_p50_ns` `batch_p99_ns` 是 20 轮批次耗时的**最近秩分位数**，不能直接外推为线上服务 QPS 或请求 SLA。
 
 **四次假想计时手推 `report`**：假设同一种遍历 4 批耗时分别为 `5、2、10、3` ms（每批 4 格，共 16 格，总耗时 20 ms = 0.020 s）：
 
-- 吞吐量 = `16 / 0.020 = 800` 格/秒（源码以纳秒计，因此乘 `1e9` 换算）。
+- 吞吐量 = `16 / 0.020 = 800` 格 秒（源码以纳秒计，因此乘 `1e9` 换算）。
 - 排序后为 `2、3、5、10` ms，按最近秩排名 `ceil(p * N)`（排名从 1 开始，数组下标为 `rank - 1`）：`p50` 取 `ceil(0.50 * 4) = 2` → 第 2 项 `3` ms（`sorted[1]`）。
 
 **预测**：上述 4 批耗时 `{2, 3, 5, 10}` ms 中，`p99` 是 `5`、`9.9` 还是 `10` ms？
@@ -153,7 +153,7 @@ flowchart TD
 > [!question]- 展开核对排名
 > 选 **`10` ms**。`5` 只覆盖 3/4；`9.9` 是拿最大值乘比例，定义错误。最近秩应用样本数乘比例：`ceil(4 × 0.99) = 4`，向上取整后取第 4 项（`sorted[3]`）。若换作 20 批，`p50` 为第 10 项，`p99` 为第 20 项（即该小样本的最大值）。
 
-**最低通关**：能写出 `2×2` 数组按行/按列两条下标序列，并解释 20 批采样中最近秩为何取第 10 和第 20 项。缓存硬件细节与线上排队尾延迟可随后再展开。
+**最低通关**：能写出 `2×2` 数组按行 按列两条下标序列，并解释 20 批采样中最近秩为何取第 10 和第 20 项。缓存硬件细节与线上排队尾延迟可随后再展开。
 
 > [!note]- 🔎 进阶拓展：VIPT（虚索引、物标记）如何与 TLB 并行查找
 > - **串行查表的慢点**：如果 L1 必须等 MMU/TLB 把虚拟地址翻译成物理地址后才开始查 Cache，每次 L1 访存都要平白多等一个 TLB 周期。
@@ -161,36 +161,39 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::stoull(str)` | `<string>`（C++11，跨平台；实验 1 经 `<iostream>`/`<cstdlib>` 间接或显式引入） | 将命令行字符串解析为 `unsigned long long`；非法字符抛 `std::invalid_argument`，越界抛 `std::out_of_range` | 严格工程代码应使用 `std::from_chars`（`<charconv>`，C++17，无异常零分配） |
-| `std::atomic<uint64_t>::fetch_add(1, order)` | `<atomic>`（C++11，跨平台） | 原子自增并返回**自增前**的旧值；传 `std::memory_order_relaxed` 仅保证原子性不加额外内存栅栏 | 本章特意用 `relaxed` 排除屏障干扰，纯测 MESI 缓存行 RFO 争抢 |
-| `std::thread`（`join()`） | `<thread>`（C++11，跨平台） | 创建 OS 线程并在 `join()` 处阻塞等待其结束；未 `join()`/`detach()` 析构会直接 `std::terminate()` | C++20 可改用 `std::jthread` 自动汇合；Linux GCC 编译必加 `-pthread` |
-| `alignas(64)` / `std::hardware_destructive_interference_size` | 关键字（C++11）/ `<new>`（**C++17**） | 强制变量按 64 字节缓存行对齐以隔离伪共享；必须标在**每个**被不同核心高频写的成员上，而非仅标在 `struct` 外层 | GCC 对 `hardware_destructive_interference_size` 常给出 ABI 告警 `-Winterference-size` |
-| `std::chrono::steady_clock::now()` / `duration<double, std::milli/nano>` | `<chrono>`（C++11，跨平台） | 单调时钟计时并转为毫秒或纳秒；分配、暖身、校验与排序务必隔离在计时区间之外 | `high_resolution_clock` 不保证单调，基准测试统一用 `steady_clock` |
-| `std::ceil(x)` | `<cmath>`（C++98，跨平台） | 向上取整用于最近秩分位计算 `rank = ceil(p * N)`，返回 `double` | 排名从 1 开始，取数组下标需 `rank - 1` |
-| `std::accumulate(first, last, init)` | `<numeric>`（C++98，跨平台） | 对区间元素求和并返回与 `init` 同类型的值 | **坑**：第 3 个参数写 `0` 会按 `int` 累加溢出；浮点求和务必写 `0.0` |
-| `std::sort` | `<algorithm>`（C++98，跨平台） | 原地排序 `samples` 以计算 `p50`/`p99` 最近秩分位 | `report` 按值传 `std::vector<double>` 排序，避免修改调用方原始序列 |
-| `std::vector<T>`（`at()` / `push_back()` / `empty()` / `size()`） | `<vector>`（C++98，跨平台） | 连续动态数组；`at(idx)` 带越界检查（越界抛 `std::out_of_range`），`operator[]` 无检查 | 预先知道样本量可 `reserve()` 避免扩容重分配 |
-| `std::runtime_error` / `std::exception::what()` | `<stdexcept>`（C++98，跨平台） | 校验失败时抛异常，在 `main` 顶层 `catch (const std::exception& e)` 捕获并返回非 0 退出码 | 保证正确性校验（`checksum`）失败时立即中止，绝不带着错结果谈性能 |
-| `_mm256_stream_si256`（正文边界提及） | `<immintrin.h>`（x86 AVX2） | 非临时存储（Non-Temporal Store），绕过 Cache 直写主存，防止超大一次性初始化冲刷热缓存 | 需目标地址 32 字节对齐且编译启用 `-mavx2` |
-| `uint64_t` / `std::uint64_t` | `<cstdint>`（C++11，跨平台） | 固定 64 位无符号整数，用于实验 2/3 计数器与校验和防止溢出 | `std::size_t` 来自 `<cstddef>` 或标准容器头 |
+### `std::stoull(str)`（`<string>`）
 
-### 命令与参数拆解表
+将命令行字符串解析为 `unsigned long long`；非法字符抛 `std::invalid_argument`，越界抛 `std::out_of_range`（C++11，跨平台）。严格工程代码可用 `<charconv>` 的 `std::from_chars`（C++17，无异常零分配）。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/csapp-06 && cd ~/cs-lab/csapp-06` | 递归创建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra src.cpp -o out` | `-pthread`：链接 POSIX 线程库并定义 `_REENTRANT`（`std::thread` 在 Linux GCC 必需）；其余同前 |
-| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 3 的 Windows 本机验证命令：`-std=c++17` 对照标准；`-O0` 关闭优化便于调试；`-g` 生成调试信息；`-Wpedantic` 严格检查标准 ISO C++ 兼容性 |
-| `./exp1 2048` / `./exp1 2049` | 通过命令行参数 `argv[1]` 切换矩阵边长，对比 2 的幂（冲突抖动）与质数/奇数边长差距 |
-| `perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048` | **Linux 专属**（WSL/Windows 原生通常不可用或需特定内核权限）；`perf stat` 汇总运行期间硬件 PMU 计数器，`-e` 指定逗号分隔的事件名（L1 数据缓存读总数与未命中数） |
+### `std::atomic<uint64_t>::fetch_add`（`<atomic>`）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+原子自增并返回**自增前**的旧值（C++11，跨平台）。本章传 `std::memory_order_relaxed`，只保证原子性而不加额外内存栅栏，以便纯测 MESI 缓存行 RFO 争抢。
+
+### `std::thread` 与 `alignas(64)`
+
+- `std::thread`（`<thread>`，C++11）：析构前必须 `join()` 或 `detach()`，否则直接 `std::terminate()`。C++20 可改用 `std::jthread`。Linux GCC 编译必加 `-pthread`。
+- `alignas(64)` 与 `std::hardware_destructive_interference_size`（`<new>`，**C++17**）：强制按 64 字节缓存行对齐隔离伪共享，必须标在**每个**被不同核心高频写的成员上。GCC 常给出 `-Winterference-size` ABI 告警。
+
+### 统计、校验与基准辅助
+
+- `std::chrono::steady_clock`（`<chrono>`，C++11）：分配、暖身、校验与排序隔离在计时区间之外。
+- `std::ceil(x)`（`<cmath>`）：向上取整算最近秩分位 `rank = ceil(p * N)`，下标取 `rank - 1`。
+- `std::accumulate(first, last, init)`（`<numeric>`）：第 3 个参数决定累加类型，浮点求和务必写 `0.0` 而非 `0`。
+- `std::sort`（`<algorithm>`）：`report` 按值传 `std::vector<double>` 排序，避免修改调用方原始序列。
+- `std::vector<T>`（`at()` `push_back()` `reserve()`）与 `std::runtime_error`（`<stdexcept>`）：`checksum` 校验失败时抛异常并在 `main` 顶层捕获返回非 0。
+- `_mm256_stream_si256`（`<immintrin.h>`，拓展）：非临时存储绕过 Cache 直写主存，需 32 字节对齐并启用 `-mavx2`。
+
+### 本章编译与性能观测命令
+
+- `mkdir -p ~/cs-lab/csapp-06 && cd ~/cs-lab/csapp-06`：创建并进入实验目录。
+- `g++ -std=c++20 -O2 -pthread -Wall -Wextra src.cpp -o out`：`-pthread` 链接 POSIX 线程库并定义 `_REENTRANT`（`std::thread` 在 Linux GCC 必需）。
+- `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`：实验 3 的 Windows 本机验证命令，`-Wpedantic` 严格检查 ISO C++ 兼容性。
+- `./exp1 2048` `./exp1 2049`：通过 `argv[1]` 切换矩阵边长，对比 2 的幂冲突抖动与奇数边长差距。
+- `perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048`：**Linux 专属**硬件 PMU 计数器汇总（WSL Windows 原生通常不可用或需特定内核权限），`-e` 指定逗号分隔事件名。
 
 ---
 
@@ -379,7 +382,7 @@ perf stat -e L1-dcache-loads,L1-dcache-load-misses ./exp1 2048
 
 ### 实验 3（C++17 对照短例）：带暖身、校验与分位数统计的 512×512 微基准
 
-与前面 C++20 单次计时实验互补，本例采用 **C++17 标准**，固定 `512 × 512` 无符号整数矩阵，演示“计时外暖身与核对 `checksum` + 交替采样顺序 + 最近秩 `p50`/`p99` 与吞吐分离计算”的完整流程：
+与前面 C++20 单次计时实验互补，本例采用 **C++17 标准**，固定 `512 × 512` 无符号整数矩阵，演示“计时外暖身与核对 `checksum` + 交替采样顺序 + 最近秩 `p50` `p99` 与吞吐分离计算”的完整流程：
 
 ```cpp
 #include <algorithm>
@@ -472,7 +475,7 @@ int main() {
 | 分位与吞吐 | `report("row", rows, a.size())` | 否 | 按值传 `samples` 排序；`require(total > 0)` 防止时钟分辨率不足除以零 |
 
 > [!note] 编译版本与实测边界说明
-> - **本机 Windows 已验证（C++17 / `-O0`）**：`win32/x64`、`g++ (GCC) 13.1.0` 使用 `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译并运行通过（退出码 `0`），固定输出 `checksum=12581737 samples_per_method=20`。注意 `-O0` 下未优化循环本身开销占比很高，按行（`batch_p50_ns=626400`）与按列（`batch_p50_ns=579200`）耗时几乎无差别；**对比局部性时应固定 `-O2` 等优化级别**。
+> - **本机 Windows 已验证（C++17 `-O0`）**：`win32/x64`、`g++ (GCC) 13.1.0` 使用 `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译并运行通过（退出码 `0`），固定输出 `checksum=12581737 samples_per_method=20`。注意 `-O0` 下未优化循环本身开销占比很高，按行（`batch_p50_ns=626400`）与按列（`batch_p50_ns=579200`）耗时几乎无差别；**对比局部性时应固定 `-O2` 等优化级别**。
 > - **参考 `-O2` 输出形态**（随硬件与负载波动）：例如 `row batch_p50_ns=55900` vs `column batch_p50_ns=255600`，但本例**不断言固定加速倍数**。
 > - **统计边界**：本程序是单线程串行微基准，不记录请求到达率与排队等待，**不能用于推导线上并发服务的 QPS 或 p99 SLA**；Linux 下 `perf stat` 命令需在真机自行执行。
 
@@ -496,7 +499,7 @@ int main() {
 
 - **原因**：连续内存容器吃满硬件流式预取器，SoA 热冷分离避免无用冷字节挤占珍贵的 L1/L2 容量。
 
-### 4.2 踩坑 2：并发队列只隔离 `head`/`tail`，却忘了把只读字段 `mask_` 隔开
+### 4.2 踩坑 2：并发队列只隔离 `head` `tail`，却忘了把只读字段 `mask_` 隔开
 
 ```diff
 - // ❌ mask_ 与 head_ 同处一条缓存行，生产者写 head_ 时会连带作废消费者读取的 mask_
@@ -570,7 +573,7 @@ int main() {
 > 吞吐和延迟为什么不能互相替代？
 
 > [!tip]- 回答后核对
-> 吞吐是观察窗口内完成量/时间，延迟是一项操作从约定起点到终点的时长。并发和批量可提高吞吐却增加排队或单项等待；本课微基准只测批次求和，不能推出网络请求 QPS。
+> 吞吐是观察窗口内完成量 时间，延迟是一项操作从约定起点到终点的时长。并发和批量可提高吞吐却增加排队或单项等待；本课微基准只测批次求和，不能推出网络请求 QPS。
 
 - [ ] 能独立回答，并说明适用边界。
 
@@ -650,6 +653,50 @@ int main() {
 | CSAPP-06-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是时间局部性和空间局部性？CPU 从主存读数据时为什么按 Cache Line（通常 64 字节）而不是 1 字节加载？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：时间局部性指刚访问过的数据很快会再访问，空间局部性指相邻地址的数据很快会一起被访问；按 64 字节 Cache Line 搬运正是为了利用空间局部性并摊平访存开销。
+> - **原理解释**：一次 DRAM 访存延迟远高于 L1 命中，每次只取 1 字节会让顺序扫描数组反复触发 Cache Miss；整行搬运把相邻数据顺便拉进缓存，后续访问直接命中。同时硬件只需以 64 字节为粒度维护 Tag 与一致性状态，元数据开销大幅降低。
+> - **常见误区**：以为 Cache Line 越大越好——过大反而会让无关数据挤占有限容量，并加剧多核伪共享。
+
+### 2. [易混辨析] Cache 的直接映射、全相联映射与组相联映射各有什么优缺点？现代 CPU 为什么选组相联？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：直接映射查表快但冲突率高，全相联冲突率低但硬件比较电路太昂贵；组相联折中了两者。
+> - **原理解释**：直接映射里每个主存块只能放到固定的一行，两个地址只要组号相同就互相踢出（冲突缺失）；全相联可放任意行但每次访问都要并行比对所有 Tag；组相联把 Cache 分成若干组、每组有 $E$ 路（常见 4 路 8 路），只在组内并行比较，兼顾命中率、延迟与功耗。
+> - **常见误区**：误以为“组相联的路数越多越快”，实际上路数过多会拉长查找延迟和标签对比功耗。
+
+### 3. [易混辨析] Cache 的写策略里，写通（Write-Through）和写回（Write-Back）有什么区别？各自需要配合什么额外标记位？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：写通每次写都同时更新 Cache 和主存，写回只写 Cache 并标脏，直到该行被替换出去时才写回主存。
+> - **原理解释**：写通实现简单、主存始终最新，但每次写都打满内存总线带宽；写回显著合并了重复写入、减少内存流量，但需要每行额外维护一个“脏位（Dirty Bit）”，在驱逐时决定是否必须落回下级缓存或主存。现代 CPU 多采用写回法。
+> - **常见误区**：以为写回策略下其他核心会读到主存里的旧值——多核间依赖 MESI 等一致性协议直接从持有脏行的核心处获取最新数据。
+
+### 4. [机制追问] 多核 CPU 中的伪共享（False Sharing）是如何产生的？在 C++ 中怎么用标准语法消除它？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：两个线程各自修改完全独立的变量，但这两个变量恰好落在同一条 64 字节 Cache Line 里，导致缓存行在多核间反复失效颠簸。
+> - **原理解释**：缓存一致性以 Cache Line 为最小同步单位，核心 1 写 `a` 会让核心 2 的整行失效，核心 2 写 `b` 又让核心 1 的整行失效。消除办法是对热点变量做字节对齐隔离：C++11 可用 `alignas(64)`，C++17 可使用 `<new>` 中的 `std::hardware_destructive_interference_size` 作为对齐字节数。
+> - **常见误区**：看到程序里没有任何锁和共享变量就断定不会发生多核缓存竞争，忽略了内存物理布局上的相邻性。
+
+### 5. [机制追问] MESI 缓存一致性协议的四种状态分别是什么？它如何防止多核读到过期数据？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Modified（已修改，独占且脏）、Exclusive（独占且干净）、Shared（多核共享且干净）、Invalid（无效）；通过总线嗅探或目录机制在写入前使其他核副本失效。
+> - **原理解释**：当某核心要修改处于 `Shared` 状态的 Cache Line 时，会先广播失效消息（Invalidate），让其他核心把该行标为 `Invalid`，自己切到 `Modified` 后再写。其他核心之后再读时因命中 `Invalid` 被迫重新获取最新数据。
+> - **常见误区**：以为 MESI 就等于线程安全——它只保证单次缓存行读写的可见一致性，不保证 `i++` 这类“读改写”复合操作的原子性。
 
 <!-- cs-navigation-start -->
 ---

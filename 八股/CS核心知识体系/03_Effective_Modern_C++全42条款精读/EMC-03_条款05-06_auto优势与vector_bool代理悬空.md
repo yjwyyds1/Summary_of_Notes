@@ -46,7 +46,7 @@ tags:
 但它也有一个致命副作用（Item 6）：**如果表达式返回的是一个“隐形代理对象”（比如 `std::vector<bool>::operator[]`），`auto` 会忠实地把代理对象本身留下来**；一旦背后的临时容器在分号处销毁，这个代理对象就变成了指向已释放内存的定时炸弹！
 
 > [!summary] ⚡ 核心结论
-> 1. **优先用 `auto` 的四大收益**：强制初始化（消灭未初始化 UB）、闭包零开销存储、杜绝 `map` 遍历隐式拷贝、避免 64 位下 `unsigned` 截断 `size_t`/`npos`。
+> 1. **优先用 `auto` 的四大收益**：强制初始化（消灭未初始化 UB）、闭包零开销存储、杜绝 `map` 遍历隐式拷贝、避免 64 位下 `unsigned` 截断 `size_t` `npos`。
 > 2. **隐形代理类陷阱**：`std::vector<bool>::operator[]` 和矩阵表达式模板返回的是中间代理对象而非真实元素，`auto` 会把代理本身保留下来。
 > 3. **代理悬空原理**：代理内部持有指向临时容器堆内存的裸指针；分号结束后临时容器析构，后续读取代理触发 Use-After-Free（UB）。
 > 4. **终极解法（显式类型初始化惯用法）**：写 `auto ok = static_cast<bool>(features()[5]);`，强迫在分号结束前把代理转为独立真值。
@@ -133,8 +133,8 @@ auto highPriority = static_cast<bool>(features(w)[5]);
 | **未初始化风险** | `int x;` 编译通过（UB 隐患） | `auto x;` **编译报错**，强制初始化 | 强制初始化 |
 | **存储 Lambda 闭包** | `std::function`（32B+，阻断内联） | **零开销**（闭包真身，可内联） | 不适用 |
 | **遍历 `unordered_map`** | 漏 `const` 触发**每轮深拷贝** | `const auto&` 零拷贝且精确匹配 | 不适用 |
-| **64 位 `npos` / `size()`** | `unsigned` 会截断 64 位返回值 | 恒为 `size_t`，跨平台安全 | 可显式标明有意降级转换 |
-| **`vector<bool>` / 表达式模板** | `bool b = f()[5];`（风格割裂） | **悬空 UB**（推导出代理对象） | **推荐**：保持 `auto` 风格且绝对安全 |
+| **64 位 `npos` `size()`** | `unsigned` 会截断 64 位返回值 | 恒为 `size_t`，跨平台安全 | 可显式标明有意降级转换 |
+| **`vector<bool>` 表达式模板** | `bool b = f()[5];`（风格割裂） | **悬空 UB**（推导出代理对象） | **推荐**：保持 `auto` 风格且绝对安全 |
 
 > [!note]- 🔎 进阶拓展：`_Bit_reference` 源码布局与表达式模板原理
 > - **libstdc++ `_Bit_reference` 源码真相**：
@@ -355,9 +355,9 @@ auto highPriority_good = static_cast<bool>(makeFeatures()[5]);
 // auto matSum_good = static_cast<Matrix>(m1 + m2 + m3);
 ```
 
-**踩坑原因**：隐形代理类内部通常只存指向源对象或临时对象的裸指针/引用，必须在分号结束前通过 `static_cast` 触发求值转换。
+**踩坑原因**：隐形代理类内部通常只存指向源对象或临时对象的裸指针 引用，必须在分号结束前通过 `static_cast` 触发求值转换。
 
-### 4.2 踩坑 2：手写显式类型遍历 `map` 漏 `const`，或用 `unsigned` 接长度/位置
+### 4.2 踩坑 2：手写显式类型遍历 `map` 漏 `const`，或用 `unsigned` 接长度 位置
 
 ```cpp
 // ❌ 错误写法 1：漏写 const 导致每轮循环深拷贝整个 key

@@ -46,8 +46,8 @@ UNIX 设计者给出的正交解法是：**把“生孩子”和“换工作”�
 > [!summary] ⚡ 核心结论
 > 1. **`fork()` 与 `exec()` 分离的天才设计**：两者之间留出的“黄金窗口期”，让 Shell 不改目标程序一行代码就能实现重定向、管道、降权与切目录。
 > 2. **`fork()` 一次调用两次返回**：内核复制 PCB、写时复制（CoW）页表和 FD 表；父进程收到子进程 `PID > 0`，子进程收到 `0`。
-> 3. **僵尸 vs 孤儿**：子死父不 `wait()` 变**僵尸**（占用内核 `PID` 与退出码槽位）；父先死子变**孤儿**，由 PID 1（`init`/`systemd`）自动领养收尸。
-> 4. **管道防死锁铁律**：`pipe(pfd)` 创建内核缓冲后，所有进程（含父进程）必须 `close()` 掉自己不用的读/写端；只要还有哪怕 1 个写端没关，读端就永远等不到 `EOF`。
+> 3. **僵尸 vs 孤儿**：子死父不 `wait()` 变**僵尸**（占用内核 `PID` 与退出码槽位）；父先死子变**孤儿**，由 PID 1（`init` `systemd`）自动领养收尸。
+> 4. **管道防死锁铁律**：`pipe(pfd)` 创建内核缓冲后，所有进程（含父进程）必须 `close()` 掉自己不用的读 写端；只要还有哪怕 1 个写端没关，读端就永远等不到 `EOF`。
 
 ---
 
@@ -109,7 +109,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **`fork()` + `execve()`** | 克隆页表（CoW），再覆盖映像 | 大内存进程复制页表本身仍有毫秒卡顿 | 经典 Shell、Nginx Master-Worker |
 | **`vfork()`** | 借父地址空间并挂起父进程 | 极快，但子进程改栈变量会破坏父进程 | 极少数老嵌入式代码（不推荐手写） |
-| **`posix_spawn()`** | 优先走 `clone(CLONE_VM\|CLONE_VFORK)` | 避开大页表卡顿与多线程死锁风险 | **JVM / Redis / 多线程 C++ 服务端** |
+| **`posix_spawn()`** | 优先走 <code>clone(CLONE_VM&#124;CLONE_VFORK)</code> | 避开大页表卡顿与多线程死锁风险 | **JVM Redis 多线程 C++ 服务端** |
 
 ### 2.4 文件描述符三层模型、短读写契约与 `EINTR` 边界
 
@@ -146,10 +146,10 @@ flowchart TD
 | 对比维度 | 情况 A | 情况 B | 边界与正确处理 |
 | :--- | :--- | :--- | :--- |
 | 判断 `open` 失败 | `if (fd < 0)` | `if (!fd)`（错误） | `0`（stdin）也是合法描述符，不能用布尔假判断失败 |
-| `read` 返回 `0` | 正长度读普通文件/字节流 | `count == 0` 或特殊字符设备 | 前者表示 EOF；`count == 0` 返回 `0` 不能推断 EOF，特殊设备须看其契约 |
-| `-1` 错误类型 | 阻塞调用 `errno == EINTR` | 非阻塞 `EAGAIN` / `EWOULDBLOCK` | `EINTR` 可重试剩余段；非阻塞不可无限忙等，应保留进度等待就绪 |
-| `close` 遇到 `EINTR` | `read` / `write` 重试剩余段 | `close` 盲目无限重试（危险） | Linux 上 `close` 编号可能已释放，盲目重试会误关被复用的新描述符 |
-| `write`/`close` 成功 | 接口已接收字节 | 持久化到存储介质 | 成功不自动等于已刷盘；`errno` 也仅在返回 `-1` 后才有意义 |
+| `read` 返回 `0` | 正长度读普通文件 字节流 | `count == 0` 或特殊字符设备 | 前者表示 EOF；`count == 0` 返回 `0` 不能推断 EOF，特殊设备须看其契约 |
+| `-1` 错误类型 | 阻塞调用 `errno == EINTR` | 非阻塞 `EAGAIN` `EWOULDBLOCK` | `EINTR` 可重试剩余段；非阻塞不可无限忙等，应保留进度等待就绪 |
+| `close` 遇到 `EINTR` | `read` `write` 重试剩余段 | `close` 盲目无限重试（危险） | Linux 上 `close` 编号可能已释放，盲目重试会误关被复用的新描述符 |
+| `write` `close` 成功 | 接口已接收字节 | 持久化到存储介质 | 成功不自动等于已刷盘；`errno` 也仅在返回 `-1` 后才有意义 |
 
 **最低通关**：能在纸上分别追踪共享打开描述的下一次读取位置，以及调用者尚未写出的剩余前缀。
 
@@ -160,35 +160,38 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `fork()` | `<unistd.h>`（**Linux/POSIX**，Windows 无） | 克隆当前进程（CoW 页表 + 复制 FD 表）；**父返子 PID（`>0`），子返 `0`，失败返 `-1` 并置 `errno`** | 多线程程序慎用裸 `fork()`（易因消失线程持锁而死锁），生产推荐 `posix_spawn()`；Windows 用 `CreateProcess` |
-| `getpid()` / `getppid()` | `<unistd.h>`（Linux/POSIX） | 返回当前进程 PID / 父进程 PID（`pid_t`），总是成功 | 若父进程先退出成为孤儿，子进程 `getppid()` 会变成 `1`（或 subreaper） |
-| `waitpid(pid, &status, options)` | `<sys/wait.h>`（Linux/POSIX） | 回收子进程防僵尸；`options=0` 阻塞、`WNOHANG` 非阻塞；**成功返子 PID，失败返 `-1` 并置 `errno`**（`ECHILD`/`EINTR`） | `status` 不是裸退出码，须用 `WIFEXITED(status)` 判断并由 `WEXITSTATUS(status)` 取低 8 位退出码 |
-| `pipe(pfd)` | `<unistd.h>`（Linux/POSIX） | 创建匿名内核管道缓冲（`pfd[0]` 读端、`pfd[1]` 写端）；成功 `0`，失败 `-1` 并置 `errno` | **死锁铁律**：父与子都必须 `close()` 自己不用的读/写端，所有写端关光读端才收到 `EOF` |
-| `dup2(oldfd, newfd)` | `<unistd.h>`（Linux/POSIX） | 原子关闭 `newfd`（若打开）并使其指向 `oldfd` 同一打开文件描述（共享 `offset`）；成功返 `newfd`，失败 `-1` 并置 `errno` | 常用 `STDIN_FILENO`(0) / `STDOUT_FILENO`(1) / `STDERR_FILENO`(2)；Windows CRT 近似为 `_dup2` |
-| `execlp(file, arg0, ..., NULL)` | `<unistd.h>`（Linux/POSIX） | 在 `PATH` 中搜索并覆盖当前进程映像（保留 PID 与 FD 表）；**成功永不返回，失败返 `-1` 并置 `errno`** | 末尾必须用 `(char *)NULL` 终止可变参数；失败后必须调 **`_exit(127)`** 而非 `exit()`；同族有 `execve`/`execvp` |
-| `close(fd)` | `<unistd.h>`（Linux/POSIX） | 关闭进程 FD 表项并递减内核打开文件描述引用计数；成功 `0`，失败 `-1` 并置 `errno` | **避坑**：Linux 上 `close()` 报 `EINTR` 时编号可能已释放，**绝不能像 `read`/`write` 那样盲目循环重试** |
-| `_exit(status)` / `fflush(NULL)` | `<unistd.h>` / `<stdio.h>` | `_exit` 直接退出不冲刷用户态缓冲；`fflush(NULL)` 在 `fork()` 前清空全部 `FILE*` 缓冲防双重输出 | 写管道/重定向文件时 `stdout` 默认全缓冲，忘记 `fflush` 极易打印两遍 |
-| `sleep(sec)` / `perror(msg)` | `<unistd.h>` / `<stdio.h>` | `sleep` 休眠秒数（被信号打断返剩余秒数）；`perror` 根据当前 `errno` 打印可读错误描述 | 仅在系统调用刚返回 `-1` 后读 `errno` 或调 `perror` |
-| `std::map` / `std::shared_ptr` / `std::min` / `std::vector` / `std::string` | `<map>` / `<memory>` / `<algorithm>` / `<vector>` / `<string>`（C++17 模拟实验 4） | 实验 4 纯内存模拟模型：用 `shared_ptr<OpenFile>` 模拟 `dup` 共享打开文件描述、`table.at(fd)` 查槽位（**抛异常并非真实 `EBADF`**） | `std::min({a, b, c})` 需 `<algorithm>` 与花括号列表；模拟程序不代表真实 POSIX 调用 |
-| `std::size_t` / `std::cout` | `<cstddef>` / `<iostream>`（C++17 模拟实验 4） | 无符号字节偏移量与长度 / 打印模拟读结果与尝试次数 | 无符号长度减法前需确保 `offset <= size` |
+### `fork` `getpid` `getppid` `waitpid`（Linux POSIX）
 
-### 命令与参数拆解表
+- `fork()`（`<unistd.h>`，Windows 对应 `CreateProcess`）：克隆当前进程（CoW 页表 + 复制 FD 表）。**父返子 PID（`>0`），子返 `0`，失败返 `-1` 并置 `errno`**。多线程程序慎用裸 `fork()`，生产推荐 `posix_spawn()`。
+- `getpid()` `getppid()`：总是成功。父进程先退出成为孤儿后，子进程 `getppid()` 会变成 `1`（或 subreaper）。
+- `waitpid(pid, &status, options)`（`<sys/wait.h>`）：回收子进程防僵尸；`options=0` 阻塞、`WNOHANG` 非阻塞；失败返 `-1` 并置 `errno`。`status` 须用 `WIFEXITED(status)` 判断并由 `WEXITSTATUS(status)` 取低 8 位退出码。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/os-02 && cd ~/cs-lab/os-02` | 递归建目录并切换进入 |
-| `gcc -O2 -Wall src.c -o out` | 开启二级优化与常用告警，输出指定文件名 |
-| `./exp2_zombie &` | 末尾 `&` 将任务放到后台异步运行，立刻交还 Shell 提示符以便抓拍 `Z+` 僵尸进程 |
-| `ps -o pid,ppid,stat,comm` | 查看进程快照；`-o` 自定义输出列：`pid`（进程号）、`ppid`（父进程号）、`stat`（状态，`Z+` 为僵尸）、`comm`（命令名） |
-| `strace -e trace=openat,read,write,close`（真机验收提醒） | Linux 专属系统调用追踪，`-e trace=...` 只打印指定的文件 I/O 系统调用 |
+### `pipe` `dup2` `execlp` `close`（`<unistd.h>`，Linux POSIX）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- `pipe(pfd)`：创建匿名内核管道（`pfd[0]` 读、`pfd[1]` 写）；成功 `0`，失败 `-1`。**父与子都必须 `close()` 不用的读或写端**，所有写端关光读端才收到 `EOF`。
+- `dup2(oldfd, newfd)`：原子关闭 `newfd` 并使其指向 `oldfd` 同一打开文件描述（共享 `offset`）；成功返 `newfd`，失败 `-1`。常用 `STDIN_FILENO` `STDOUT_FILENO` `STDERR_FILENO`；Windows CRT 近似 `_dup2`。
+- `execlp(file, arg0, ..., NULL)`：在 `PATH` 搜索并覆盖当前进程映像（保留 PID 与 FD 表）；**成功永不返回，失败返 `-1` 并置 `errno`**。末尾必传 `(char *)NULL`，失败后须调 `_exit(127)`。
+- `close(fd)`：释放 FD 表项并递减引用计数；**Linux 上报 `EINTR` 时编号可能已释放，绝不能盲目重试**。
+
+### `_exit` `fflush(NULL)` `sleep` `perror`
+
+`_exit` 直接退出不冲刷缓冲；`fork()` 前 `fflush(NULL)` 清空全部 `FILE*` 缓冲防双重输出。仅在系统调用刚返回 `-1` 后读 `errno` 或调用 `perror`。
+
+### C++17 模拟实验 4 说明
+
+实验 4 使用 `<map>` `<memory>` `<algorithm>` `<vector>` `<string>` 在纯内存中用 `shared_ptr<OpenFile>` 模拟 `dup` 共享打开文件描述，`table.at(fd)` 抛异常并非真实 `EBADF`。
+
+### 本章编译与观测命令
+
+- `mkdir -p ~/cs-lab/os-02 && cd ~/cs-lab/os-02`：创建并进入实验目录。
+- `gcc -O2 -Wall src.c -o out`：编译 C 实验程序。
+- `./exp2_zombie &`：`&` 放到后台异步运行，方便立刻抓拍 `Z+` 僵尸进程。
+- `ps -o pid,ppid,stat,comm`：`-o` 自定义列查看进程状态（`Z+` 为僵尸）。
+- `strace -e trace=openat,read,write,close`：Linux 专属，只打印指定的文件 I/O 系统调用。
 
 ---
 
@@ -306,7 +309,7 @@ ps -o pid,ppid,stat,comm
 - **参数逐个解释**：
   - `ps`：查看当前终端进程快照。
   - `-o`：自定义输出列（Output format）。
-  - `pid,ppid,stat,comm`：分别显示进程号、父进程号、运行状态（`S` 睡眠 / `R` 运行 / `Z` 僵尸）、命令名。
+  - `pid,ppid,stat,comm`：分别显示进程号、父进程号、运行状态（`S` 睡眠 `R` 运行 `Z` 僵尸）、命令名。
 - **预期输出（第 5 秒前 vs 第 5 秒后）**：
 
 ```text
@@ -385,7 +388,7 @@ gcc -O2 -Wall exp3_pipe.c -o exp3_pipe
 ### 实验 4（C++17 跨平台内存模拟模型）：`fd` 三层共享与 `send_all` 短写重试
 
 > [!warning] 模拟模型与真机实测边界
-> 以下代码是**纯 C++17 内存状态模型**，**不调用任何 POSIX API**（未调用真实 `open`/`dup`/`read`/`write`/`close`）。其中 `std::shared_ptr<OpenFile>` 只用来表达 `dup` 共享打开文件描述的引用关系——Linux 内核并非用 `shared_ptr` 实现，直接赋值 `int other = fd;` 也不会增加内核引用。本例已在 Windows `g++ 13.1.0`（`-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`）编译运行通过（退出码 `0`），**不等同于 Linux/POSIX 真机实测**。
+> 以下代码是**纯 C++17 内存状态模型**，**不调用任何 POSIX API**（未调用真实 `open` `dup` `read` `write` `close`）。其中 `std::shared_ptr<OpenFile>` 只用来表达 `dup` 共享打开文件描述的引用关系——Linux 内核并非用 `shared_ptr` 实现，直接赋值 `int other = fd;` 也不会增加内核引用。本例已在 Windows `g++ 13.1.0`（`-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`）编译运行通过（退出码 `0`），**不等同于 Linux/POSIX 真机实测**。
 
 ```cpp
 #include <algorithm>
@@ -471,7 +474,7 @@ written=ABCDE attempts=4
 | 4. `fd=5` 独立读 | `read_some(table, 5, 4)` | `OpenFile2.offset: 0 -> 2`，得 `"AB"` | 独立 `open` 互不干扰 |
 | 5. 脚本短写 | `send_all(sink, "ABCDE")` | `steps` 依次为 `-1, 2, 1, 2`；`done: 0 -> 0 -> 2 -> 3 -> 5` | 第 1 次中断不加 `done`，后续分别写 `"AB"`、`"C"`、`"DE"`，共 `4` 次尝试 |
 
-**Linux 真机对照验收提醒**（本机 Windows 未执行）：真实阻塞文件复制需在 Linux 下用 `open(2)`/`read(2)`/`write(2)`/`close(2)` 编写，并按 `errno == EINTR`（`close` 除外）区分错误，再用 `cmp` 与 `strace -e trace=openat,read,write,close` 验收（`open` 的 libc 封装常表现为 `openat`，且会混入动态加载器自身的 `read`）。
+**Linux 真机对照验收提醒**（本机 Windows 未执行）：真实阻塞文件复制需在 Linux 下用 `open(2)` `read(2)` `write(2)` `close(2)` 编写，并按 `errno == EINTR`（`close` 除外）区分错误，再用 `cmp` 与 `strace -e trace=openat,read,write,close` 验收（`open` 的 libc 封装常表现为 `openat`，且会混入动态加载器自身的 `read`）。
 
 ---
 
@@ -491,7 +494,7 @@ written=ABCDE attempts=4
   }
 ```
 
-- **原因**：输出重定向到文件/管道时 `stdout` 会变为全缓冲，`fork()` 会把用户态未刷新的缓冲内存完整克隆一份给子进程。
+- **原因**：输出重定向到文件 管道时 `stdout` 会变为全缓冲，`fork()` 会把用户态未刷新的缓冲内存完整克隆一份给子进程。
 
 ### 4.2 踩坑 2：`SIGCHLD` 里只调一次 `wait(NULL)`，漏掉并发退出的僵尸进程
 
@@ -518,8 +521,8 @@ written=ABCDE attempts=4
 > [!tip]- 💡 点击查看解析
 > 1. POSIX 规定 `fork()` **只克隆调用 `fork` 的那一条线程**，其他线程在子进程中瞬间消失。
 >    - 如果另一条线程当时恰好持有 `malloc` 内部锁或日志锁，这把锁会以“已锁定”状态被克隆进子进程，但原先负责解锁的线程已不存在；子进程只要在 `exec` 前调一次 `malloc` 或 `printf`，立刻永久死锁。
-> 2. **孤儿进程**：父进程先死，内核自动过继给 PID 1（`init`/`systemd`）回收，无害。
->    - **僵尸进程**：子进程已死但父进程没调 `wait`/`waitpid` 收尸；虽然释放了内存和 FD，但必须保留 `task_struct` 和 **PID 号**以存放退出码，最终会耗尽系统 `pid_max` 导致无法 `fork()`（连 SSH 都登不上去）。排查需找其 PPID 并修复父进程或重启父进程。
+> 2. **孤儿进程**：父进程先死，内核自动过继给 PID 1（`init` `systemd`）回收，无害。
+>    - **僵尸进程**：子进程已死但父进程没调 `wait` `waitpid` 收尸；虽然释放了内存和 FD，但必须保留 `task_struct` 和 **PID 号**以存放退出码，最终会耗尽系统 `pid_max` 导致无法 `fork()`（连 SSH 都登不上去）。排查需找其 PPID 并修复父进程或重启父进程。
 > 3. 不会立刻复制物理数据页（得益于**写时复制 CoW**）。
 >    - 但 64GB 内存对应的 **4KB 页表本身就有约 128MB**，`fork()` 同步拷贝页表会导致主线程阻塞数十毫秒；且快照期间写入热点 Key 触发大量 CoW 仍可能把内存推高至翻倍，因此线上常把内存水位控在 50% 左右并关闭 THP。
 
@@ -561,7 +564,7 @@ written=ABCDE attempts=4
 > `read` 返回 `2` 而请求 `16` 是否失败？返回 `0` 总是 EOF 吗？
 
 > [!tip]- 回答后核对
-> 正数 `2` 是成功短读，应处理这 `2` 字节，不能直接当错误。正长度读取普通文件/字节流时 `0` 可表示 EOF，但 `count = 0` 也可返回 `0`，特殊设备还要遵守各自契约。
+> 正数 `2` 是成功短读，应处理这 `2` 字节，不能直接当错误。正长度读取普通文件 字节流时 `0` 可表示 EOF，但 `count = 0` 也可返回 `0`，特殊设备还要遵守各自契约。
 
 - [ ] 能独立回答，并说明适用边界。
 
@@ -591,7 +594,7 @@ written=ABCDE attempts=4
 > 为什么不能把 `close` 与 `read` 的 `EINTR` 处理统一成无限重试？
 
 > [!tip]- 回答后核对
-> Linux 上 `close` 可能已经释放描述符编号，重试可能误关后来复用该编号的资源；应按 `close` 的专门契约处理并报告错误。`write`/`close` 成功也不自动等于数据持久化。
+> Linux 上 `close` 可能已经释放描述符编号，重试可能误关后来复用该编号的资源；应按 `close` 的专门契约处理并报告错误。`write` `close` 成功也不自动等于数据持久化。
 
 - [ ] 能独立回答，并说明适用边界。
 
@@ -621,6 +624,50 @@ written=ABCDE attempts=4
 | OS-02-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] `fork()` 调用一次为什么会返回两次？父子进程拿到的返回值分别是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`fork()`（`<unistd.h>`）在内核里克隆出一份几乎相同的子进程并让两者都从系统调用返回点继续执行；父进程拿到子进程 PID（大于 0），子进程拿到 `0`，失败返回 `-1`。
+> - **原理解释**：父进程可能同时创建多个子进程，因此需要返回值记住每个子进程的 PID 以便后续 `waitpid` 管理；子进程随时可以用 `getppid()` 查到唯一父进程，因此返回 `0` 作为区分标记最简洁。
+> - **常见误区**：以为“返回两次”是同一个进程执行了两次 `fork()`，实际上是内核分别在父进程和子进程的寄存器 `%rax` 里写入了不同的返回值。
+
+### 2. [易混辨析] `exec` 系列系统调用（如 `execve`）和 `fork()` 有什么区别？调用 `exec` 后进程 PID 会变吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`fork()` 创建一个新进程（新 PID）；`execve()`（`<unistd.h>`）不创建新进程，而是用新程序的代码段、数据段、堆和栈覆盖当前进程映像，PID 保持不变。
+> - **原理解释**：`exec` 成功后原程序后续代码再也不会执行，因为它已经被替换掉了；只有当文件不存在或权限不足等加载失败情况时，`exec` 才会返回 `-1` 并设置 `errno`。进程打开的文件描述符（除非设了 `FD_CLOEXEC` 标志）默认仍被保留。
+> - **常见误区**：以为 `exec()` 像调用一个普通子程序那样“执行完新程序还会回到 `exec()` 的下一行”。
+
+### 3. [机制追问] Shell 运行一条外部命令时，为什么采用 `fork()` 加 `exec()` 分离设计，而不是一个 `spawn` 函数直接搞定？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`fork()` 之后、`exec()` 之前的空档给了子进程自由调整运行环境的窗口（如重定向 I/O、建立管道、切换目录或改环境变量），而不会污染父 Shell。
+> - **原理解释**：正是因为两步分离，Shell 才能用极少的正交原语拼出 `cmd1 | cmd2 > out.txt` 这类组合功能：子进程在 `exec` 前调用 `dup2` 把标准输出改到管道或文件，父 Shell 的标准输入输出毫发无损。
+> - **常见误区**：觉得把 `fork` 和 `exec` 拆成两步纯属历史遗留冗余，忽略了这种正交组合带来的巨大灵活性。
+
+### 4. [基础必答] 父进程如果不调用 `wait()` 或 `waitpid()`，子进程退出后会发生什么？如何用信号方式异步回收？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：子进程会变成僵尸进程（状态 `Z`），一直占用内核进程表里的 PID 与 PCB 退出码槽位；父进程可捕获 `SIGCHLD` 并在循环中调用非阻塞 `waitpid(-1, &status, WNOHANG)` 回收。
+> - **原理解释**：`<sys/wait.h>` 中的 `waitpid` 传入 `WNOHANG`（不阻塞等待）和 `-1`（任意子进程）可在有退出子进程时立即回收、没有时立刻返回 `0`。因为多个子进程同时退出可能合并成一次 `SIGCHLD` 信号，所以必须用 `while` 循环收干净，而不是 `if` 只收一次。
+> - **常见误区**：以为“僵尸进程占着大量内存没释放”——其实它的大部分用户态内存和页表在退出时已经释放了，真正危险的是长期积累耗尽有限的 PID 资源。
+
+### 5. [易混辨析] 匿名管道 `pipe()` 的通信方向和数据边界有什么特点？为什么读端阻塞有时是因为忘记关闭写端？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：匿名管道（`<unistd.h>` 中 `pipe(int fd[2])`）是半双工无边界字节流，只能用于有亲缘关系的进程；内核只有在“所有指向写端的 `fd` 全部关闭”后才会给读端返回 `0`（EOF）。
+> - **原理解释**：`fork()` 后父子进程各自同时持有读端 `fd[0]` 和写端 `fd[1]`。如果父进程只想读数据，却忘了先 `close(fd[1])`，即使子进程退出关闭了写端，内核引用计数依然为 `1`，父进程的 `read()` 会以为“还有人可能写数据”而永久阻塞等待。
+> - **常见误区**：以为管道像消息队列一样保留每次 `write` 的边界——实际上它只是内核里的字节流缓冲区，两次小写入可能被一次 `read` 一起读出来。
 
 <!-- cs-navigation-start -->
 ---

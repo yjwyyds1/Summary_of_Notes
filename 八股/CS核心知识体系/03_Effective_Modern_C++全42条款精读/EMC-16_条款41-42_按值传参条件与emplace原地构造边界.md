@@ -97,7 +97,7 @@ flowchart TD
 2. **`emplace_back` 的工作原理**：它是一个可变参数模板（`template<class... Args> void emplace_back(Args&&... args)`），通过 `std::forward<Args>(args)...` 把原始参数原封不动地送进容器预留好的未初始化内存中，直接调用 `placement new` 就地构造。
 3. **什么时候 `emplace` 并不更快？**
    - 如果你传入的本来就是一个同类型对象（例如 `vec.emplace_back(str)` 或 `vec.emplace_back(std::string("hi"))`），`emplace_back` 照样要走一遍拷贝或移动构造，跟 `push_back` **一模一样**。
-   - 如果容器内部不是“构造新槽位”而是“覆盖赋值已有元素”（例如某些固定槽位替换场景），或者向 `std::set`/`std::map` 插入**已存在**的键，节点往往已经被分配出来再销毁。
+   - 如果容器内部不是“构造新槽位”而是“覆盖赋值已有元素”（例如某些固定槽位替换场景），或者向 `std::set` `std::map` 插入**已存在**的键，节点往往已经被分配出来再销毁。
 
 ### 2.3 Item 42 的两条生死安全红线
 
@@ -433,7 +433,7 @@ public:
 
 > [!tip]- 💡 点击查看解析
 > 1. **按值传参的精准边界**：
->    - 适合场景：参数可拷贝、移动成本极低（如 `std::string`/`std::vector` 等指针交换级类型）、函数内部**无条件通过构造**存入新位置，且参数不是多态基类。
+>    - 适合场景：参数可拷贝、移动成本极低（如 `std::string` `std::vector` 等指针交换级类型）、函数内部**无条件通过构造**存入新位置，且参数不是多态基类。
 >    - 更慢场景：内部通过**覆盖赋值**更新长字符串（无法复用旧 `capacity`）；或者存在条件分支跳过存储（白拷贝一次）；或者移动本身很贵（如大 `std::array<double, 1000>` 移动也是 $O(N)$ 拷贝）。
 > 2. **`emplace_back` 的 2 个反例**：
 >    - **反例 1（异常泄漏）**：`vector<shared_ptr<T>>::emplace_back(new T, del)` 在容器扩容抛 `bad_alloc` 时，未托管的 `new T` 直接内存泄漏。

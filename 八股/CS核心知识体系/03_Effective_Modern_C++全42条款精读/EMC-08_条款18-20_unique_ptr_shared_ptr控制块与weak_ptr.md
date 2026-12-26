@@ -138,7 +138,7 @@ flowchart TD
 | **判空与访问** | `if (p)` 直接解引用 | `if (p)` 直接解引用 | **必须用 `auto sp = wp.lock()`** |
 
 > [!note]- 🔎 进阶拓展：控制块隐含 `weak_ref = 1` 技巧与线程安全边界
-> - **隐含弱引用计数**：主流标准库（libstdc++ / libc++）常将控制块的 `weak_ref` 初始化为 `1`，代表“所有强引用整体对控制块的占用”。当 `strong_ref` 归 0 析构完对象后，才会顺手把这 `1` 个隐含弱引用减掉；若此时 `weak_ref` 也归 0，说明没有任何 `weak_ptr` 存活，立即释放控制块内存。
+> - **隐含弱引用计数**：主流标准库（libstdc++ libc++）常将控制块的 `weak_ref` 初始化为 `1`，代表“所有强引用整体对控制块的占用”。当 `strong_ref` 归 0 析构完对象后，才会顺手把这 `1` 个隐含弱引用减掉；若此时 `weak_ref` 也归 0，说明没有任何 `weak_ptr` 存活，立即释放控制块内存。
 > - **`shared_ptr` 线程安全边界**：控制块的引用计数增减是原子的，多线程拷贝或析构指向同一对象的不同 `shared_ptr` 副本是安全的；但**托管对象本身的读写**以及**多线程同时修改同一个 `shared_ptr` 变量（如 `reset()`）**都不安全，需要额外加锁或使用 C++20 `std::atomic<std::shared_ptr<T>>`。
 
 ---
@@ -413,7 +413,7 @@ static std::shared_ptr<Session> create() {
 
 ## 六、本课通关打卡
 
-- [ ] 能画出 `shared_ptr`、`weak_ptr`、控制块（强/弱计数 + 删除器）和托管对象的完整内存拓扑图。
+- [ ] 能画出 `shared_ptr`、`weak_ptr`、控制块（强 弱计数 + 删除器）和托管对象的完整内存拓扑图。
 - [ ] 能说出 `enable_shared_from_this` 避免双重释放的底层机制及其构造期禁区。
 - [ ] 已本地依次编译运行 `exp1_unique.cpp`、`exp2_shared_this.cpp`、`exp3_weak_cycle.cpp`，亲眼验证删除器体积、控制块复用与 `weak_ptr` 打破循环引用。
 

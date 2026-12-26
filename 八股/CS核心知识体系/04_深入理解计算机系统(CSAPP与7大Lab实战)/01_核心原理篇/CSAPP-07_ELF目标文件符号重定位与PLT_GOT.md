@@ -42,7 +42,7 @@ tags:
 
 - **链接器（Linker）**：在生成可执行文件前完成**符号解析**（找齐所有外部引用的唯一定义）与**重定位**（合并同类节区并填平占位地址）。
 - **PIC + PLT/GOT**：让代码段通过固定的 `%rip` 相对偏移去查进程私有的可写指针表（GOT），实现“代码段全系统只读共享、地址表各自私有并按需延迟填表”。
-- **明确边界**：需要单文件零依赖分发（如 Alpine 容器极简镜像）或禁止运行期解析抖动的内核/固件场景，应选用静态链接或 `-static-pie`。
+- **明确边界**：需要单文件零依赖分发（如 Alpine 容器极简镜像）或禁止运行期解析抖动的内核 固件场景，应选用静态链接或 `-static-pie`。
 
 > [!summary] ⚡ 核心结论
 > 1. **链接器只干两件事**：**符号解析**（把未定义引用绑定到唯一定义）和**重定位**（合并同类节区并修正 `0x0` 占位符为真实地址）。
@@ -100,8 +100,8 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- |
 | `.text` | 编译后的机器指令 | 是 (`PROGBITS`) | `R-X` | 共享库中所有进程共用同一物理页 |
 | `.rodata` | 字符串字面量、`const` 常量 | 是 (`PROGBITS`) | `R--` | 试图修改字符串字面量直接触发 `SIGSEGV` |
-| `.data` | **已初始化非零**全局/静态变量 | 是 (`PROGBITS`) | `RW-` | 进程私有（写时复制 COW） |
-| `.bss` | **未初始化或初值为 0** 全局/静态变量 | **否 (`NOBITS`，只记大小)** | `RW-` | Better Save Space！加载时按需映射零页 |
+| `.data` | **已初始化非零**全局 静态变量 | 是 (`PROGBITS`) | `RW-` | 进程私有（写时复制 COW） |
+| `.bss` | **未初始化或初值为 0** 全局 静态变量 | **否 (`NOBITS`，只记大小)** | `RW-` | Better Save Space！加载时按需映射零页 |
 | `.got.plt` | 动态函数真实地址缓存表 | 是 (`PROGBITS`) | `RW-` | 开 Full RELRO (`-Wl,-z,now`) 后锁死为只读 |
 
 ### 2.3 PIC 位置无关代码与 PLT/GOT 延迟绑定（Lazy Binding）
@@ -130,39 +130,42 @@ flowchart TD
 
 > [!note]- 🔎 进阶拓展：强弱符号 3 条铁律与 Full RELRO 防 GOT 劫持
 > - **强弱符号 3 条铁律**：函数与已初始化全局变量为强符号；未初始化全局变量（旧 GCC `-fcommon` 模式下）为弱符号。规则为：① 不允许多个同名强符号；② 一强多弱时强覆盖弱；③ 多个弱符号并存时链接器任选其一（极易引发结构体大小踩踏，GCC 10+ 已默认 `-fno-common` 直接报错）。
-> - **Full RELRO 防 GOT 劫持**：若黑客利用堆/栈越界写篡改可写的 `.got.plt`（把 `GOT[printf]` 改成 `system`），下次调用就会执行任意命令。编译加 `-Wl,-z,relro,-z,now` 可让加载器在启动时一次性填完所有 GOT 并将 `.got.plt` 内存页锁定为只读 `R--`。
+> - **Full RELRO 防 GOT 劫持**：若黑客利用堆 栈越界写篡改可写的 `.got.plt`（把 `GOT[printf]` 改成 `system`），下次调用就会执行任意命令。编译加 `-Wl,-z,relro,-z,now` 可让加载器在启动时一次性填完所有 GOT 并将 `.got.plt` 内存页锁定为只读 `R--`。
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `puts(s)` | `<stdio.h>`（C89，跨平台） | 向 `stdout` 输出以 `'\0'` 结尾的字符串并自动追加 `'\n'`；成功返回非负值，失败返回 `EOF` | 编译器常把末尾带 `'\n'` 且无格式占位符的 `printf("...\n")` 自动优化为 `puts` |
-| `dlopen(filename, flags)` | `<dlfcn.h>`（**Linux/POSIX**，非 Windows；需 `-ldl`） | 运行时动态加载共享库 `.so` 到进程地址空间；`RTLD_LAZY` 延迟绑定符号、`RTLD_NOW` 加载时立即全量解析；**失败返回 `nullptr`**（原因用 `dlerror()` 读取） | Windows 对应 `LoadLibrary`；若未传路径分隔符则按 `LD_LIBRARY_PATH` / RPATH / 系统默认目录搜索 |
-| `dlsym(handle, symbol)` | `<dlfcn.h>`（Linux/POSIX） | 从已加载共享库句柄查找符号地址；**注意**：符号合法值可能为 `nullptr`，判错必须先调一次 `dlerror()` 清旧错，调用后再查 `dlerror() != nullptr` | `handle` 传 `RTLD_NEXT` 可查加载链中下一个同名符号（`LD_PRELOAD` 拦截后转发原函数常用）；C++ 函数需加 `extern "C"` 防止 Name Mangling |
-| `dlerror()` | `<dlfcn.h>`（Linux/POSIX） | 返回自上次调用以来最近一次动态加载错误的字符串指针（无错返回 `nullptr`），**调用即清空错误状态** | 多线程环境下旧版实现需注意线程安全性，现代 glibc 已为每线程独立存储错误缓冲 |
-| `dladdr(addr, &info)` | `<dlfcn.h>`（GNU/POSIX 扩展） | 根据函数指针/地址反查所属 `.so` 文件路径（`info.dli_fname`）、映射基址（`info.dli_fbase`）及符号地址（`info.dli_saddr`）；成功返回非 0，失败返回 `0` | 需链接 `-ldl`；常用于崩溃堆栈打印与插件诊断 |
-| `dlclose(handle)` | `<dlfcn.h>`（Linux/POSIX） | 将共享库引用计数减 1，归零时卸载（`munmap`）；成功返回 `0`，失败返回非 0 | 仍有活跃指针/对象引用该 `.so` 内的虚表或代码时严禁 `dlclose`，否则调用即段错误 |
-| `extern "C" __attribute__((visibility("default")))` | C++ 语言 + GCC/Clang 扩展 | `extern "C"` 禁用 C++ 名字修饰；`visibility("default")` 确保编译加 `-fvisibility=hidden` 时该入口符号仍对外导出 | Windows DLL 对应 `__declspec(dllexport)` |
-| `std::cout` / `std::cerr` | `<iostream>`（C++98，跨平台） | 标准输出/错误流，打印各节区虚拟地址与 `dlopen`/`dlsym` 报错信息 | 打印函数指针前先 `reinterpret_cast<void*>` |
+### `puts(s)`（`<stdio.h>`）
 
-### 命令与参数拆解表
+向 `stdout` 输出以 `'\0'` 结尾的字符串并自动追加 `'\n'`，成功返非负值，失败返 `EOF`（C89，跨平台）。编译器常把末尾带 `'\n'` 且无占位符的 `printf` 优化为 `puts`。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `ls -lh exp1` | 列出文件属性；`-l` 长格式（权限/大小/时间），`-h` 按 KB/MB 人类可读单位显示（对比 `.bss` 4MB 数组实际磁盘仅 ~20KB） |
-| `readelf -S exp1 \| grep -E "Name\|data\|bss\|got\|plt"` | `readelf -S` 查看 ELF 节区头表（Sections）；`grep -E` 启用扩展正则，`\|` 表示“或”匹配多个节区关键字 |
-| `gcc -c -O2 exp2_reloc.c -o exp2_reloc.o` | `-c`：只编译汇编生成可重定位目标文件 `.o`，**不执行链接**，保留未填坑的 `0x00000000` 与重定位条目 |
-| `objdump -dr exp2_reloc.o` | `-d` 反汇编代码段，`-r` 同步打印**重定位记录**（如 `R_X86_64_PLT32 puts-0x4`） |
-| `objdump -d -j .plt exp2` | `-j .plt` 只反汇编指定的 `.plt` 节区，聚焦查看延迟绑定跳板桩 |
-| `g++ -std=c++20 -O2 -Wall -Wextra exp3_dlopen.cpp -ldl -o exp3` | `-ldl`：链接 POSIX 动态加载库 `libdl`（glibc 2.34+ 已并入 libc，保留可兼容旧发行版） |
-| `-Wl,--start-group ... -Wl,--end-group` / `-Wl,-z,relro,-z,now` | `-Wl,` 将逗号后选项透传给链接器 `ld`；`--start-group/--end-group` 反复扫描解决静态库循环依赖；`-z,relro,-z,now` 开启 **Full RELRO** 启动时填完 GOT 并置只读 |
-| `-fno-common` / `-fcommon` / `-static-pie`（拓展提及） | GCC 10+ 默认 `-fno-common` 禁止跨文件同名未初始化全局变量合并；`-static-pie` 生成静态链接且支持 ASLR 的独立可执行文件 |
+### `dlopen` `dlsym` `dlerror` `dladdr` `dlclose`（`<dlfcn.h>`，Linux POSIX）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+运行时动态加载共享库 `.so` 的 POSIX 接口（需链接 `-ldl`，Windows 对应 `LoadLibrary` 等）：
+
+- `dlopen(filename, flags)`：`RTLD_LAZY` 延迟绑定符号、`RTLD_NOW` 立即全量解析；**失败返回 `nullptr`**，原因用 `dlerror()` 读取。
+- `dlsym(handle, symbol)`：查找符号地址；**符号合法值可能为 `nullptr`**，判错须先调用一次 `dlerror()` 清旧错，再查 `dlerror() != nullptr`。`handle` 传 `RTLD_NEXT` 可查加载链中下一个同名符号（常用于 `LD_PRELOAD` 拦截）。
+- `dlerror()`：返回最近一次错误字符串（无错返 `nullptr`），**调用即清空错误状态**。
+- `dladdr(addr, &info)`：GNU POSIX 扩展，按函数指针反查所属 `.so` 路径（`dli_fname`）、映射基址（`dli_fbase`）及符号地址（`dli_saddr`）；成功返非 0，失败返 `0`。
+- `dlclose(handle)`：引用计数减 1，归零卸载；仍有活跃指针引用该 `.so` 虚表或代码时严禁调用。
+
+### `extern "C" __attribute__((visibility("default")))`
+
+`extern "C"` 禁用 C++ Name Mangling，`visibility("default")` 确保开启 `-fvisibility=hidden` 时该入口仍对外导出（Windows DLL 对应 `__declspec(dllexport)`）。
+
+### 本章 ELF 与链接观测命令
+
+- `ls -lh exp1`：`-l` 长格式，`-h` 按 KB MB 可读单位显示（对比 `.bss` 4MB 数组实际磁盘仅 ~20KB）。
+- `readelf -S exp1` 配合管道 `grep -E "Name|data|bss|got|plt"`：查看 ELF 节区头表，`grep -E` 启用扩展正则。
+- `gcc -c -O2 exp2_reloc.c -o exp2_reloc.o`：`-c` 只编译汇编生成 `.o`，不链接，保留未填坑的重定位条目。
+- `objdump -dr exp2_reloc.o`：`-d` 反汇编，`-r` 同步打印重定位记录（如 `R_X86_64_PLT32 puts-0x4`）。
+- `objdump -d -j .plt exp2`：`-j .plt` 只反汇编 `.plt` 节区。
+- `g++ -std=c++20 -O2 -Wall -Wextra exp3_dlopen.cpp -ldl -o exp3`：`-ldl` 链接 `libdl`（glibc 2.34+ 已并入 libc，保留以兼容旧发行版）。
+- `-Wl,--start-group ... -Wl,--end-group` 与 `-Wl,-z,relro,-z,now`：透传选项给链接器 `ld`，前者解决静态库循环依赖，后者开启 **Full RELRO** 只读 GOT。
+- `-fno-common` `-static-pie`：GCC 10+ 默认 `-fno-common` 禁止跨文件未初始化全局变量合并；`-static-pie` 生成支持 ASLR 的静态独立可执行文件。
 
 ---
 
@@ -302,7 +305,7 @@ objdump -d -j .plt exp2
 
 ---
 
-### 实验 3：运行时动态加载共享库（`dlopen` / `dlsym` / `dladdr`）
+### 实验 3：运行时动态加载共享库（`dlopen` `dlsym` `dladdr`）
 
 本实验演示插件系统如何在运行期间手动加载 `libm.so.6` 并反查动态库的真实加载基址。
 
@@ -413,7 +416,7 @@ Loaded from : /lib/x86_64-linux-gnu/libm.so.6 | base=0x7f9c2a400000 | sym=0x7f9c
 
 > [!tip]- 💡 点击查看解析
 > 1. **静态 vs 动态与 PIC 原理**：
->    - 静态链接在编译期将 `.a` 抽出的 `.o` 直接缝进可执行文件；动态链接推迟到加载/运行期由 `ld-linux.so` 映射共享库。
+>    - 静态链接在编译期将 `.a` 抽出的 `.o` 直接缝进可执行文件；动态链接推迟到加载 运行期由 `ld-linux.so` 映射共享库。
 >    - PIC 利用“同一模块内 `.text` 与 `.got` 的相对距离恒定”这一几何不变量，代码段用 `%rip` 相对寻址查阅进程私有的 GOT 表，从而保持 `.text` 纯只读全系统共享。
 > 2. **PLT + GOT 双表设计**：
 >    - 若只有 GOT，程序启动 `main` 前就得解析成千上万个外部符号，启动极慢。
@@ -429,6 +432,50 @@ Loaded from : /lib/x86_64-linux-gnu/libm.so.6 | base=0x7f9c2a400000 | sym=0x7f9c
 - [ ] 能徒手画出 PLT + GOT 首次调用与二次调用的跳转路径，并讲清为何需要两张表。
 - [ ] 已本地运行 `exp1_sections.cpp`、`exp2_reloc.c` 和 `exp3_dlopen.cpp`，并用 `ls -lh`、`readelf -S` 与 `objdump -dr` 亲眼验证 `.bss` 零占位、重定位坑位与 `.plt` 桩指令。
 - [ ] 彻底掌握静态库从左到右扫描顺序、C++ `extern "C"` 导出与 Full RELRO 防 GOT 劫持的原理。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] Linux ELF 文件里的 `.text` `.rodata` `.data` `.bss` `.symtab` 各自存什么？为什么 `.bss` 不占磁盘空间？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`.text` 存机器指令，`.rodata` 存只读常量，`.data` 存已初始化非零全局或静态变量，`.bss` 存未初始化或零初始化的全局或静态变量，`.symtab` 存符号表。
+> - **原理解释**：`.bss` 里的变量初值全都是 `0`，如果在可执行文件里存一大串零纯属浪费磁盘空间。ELF 只需在节头表里记录 `.bss` 的起始地址和总字节大小，加载运行的时候由操作系统按页统一清零即可。
+> - **常见误区**：以为定义 `static char buf[1024 * 1024] = {0};` 会让可执行文件体积立刻暴涨 1MB。
+
+### 2. [基础必答] 链接过程分为哪两个核心阶段（符号解析与重定位）？各自解决什么问题？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：符号解析把每个符号引用绑定到唯一的符号定义；重定位合并相同类型的节并把临时占位地址填成真实运行时地址。
+> - **原理解释**：编译阶段生成 `.o` 目标文件时，编译器不知道外部函数和全局变量的最终地址，只能留空并记下重定位条目。链接器先把所有 `.o` 中同名的符号关联起来（找不到就报未定义引用），然后确定每个节的最终布局并回填所有跳转与取址偏移。
+> - **常见误区**：把编译报错和链接报错混淆——头文件漏声明通常是编译错误，实现了但没把 `.o` 或库传给链接器才是链接阶段的 `undefined reference`。
+
+### 3. [机制追问] 延迟绑定（Lazy Binding）下，动态库函数第一次调用和第二次调用经过 PLT 与 GOT 的路径有什么不同？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：第一次调用经 PLT 跳到 GOT 后会落入动态链接器解析真实地址并回填 GOT；后续调用经 PLT 读 GOT 就能直接跳到目标函数，无需再解析。
+> - **原理解释**：程序启动时如果一次性解析所有动态库函数会拖慢启动速度。延迟绑定初始时让 `foo@got` 指向 `foo@plt` 的下一条指令，从而触发 `_dl_runtime_resolve` 完成查表并覆盖 `foo@got`；第二次再调用 `foo@plt` 时直接跳转到真实函数地址。
+> - **常见误区**：以为每次调用动态库函数都要进动态链接器查符号表，忽略了回填 GOT 后只有一次间接跳转。
+
+### 4. [易混辨析] 强符号和弱符号在链接冲突时遵循哪三条决议规则？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不允许存在多个同名的强符号；一个强符号与多个弱符号同名时选强符号；多个弱符号同名时链接器任选其一。
+> - **原理解释**：在 C 链接模型中，函数和已初始化的全局变量属于强符号，未初始化的全局变量属于弱符号。C++ 通过名字修饰和 `inline` 等规则约束得更严格，但底层理解强弱符号有助于读懂 `gcc` 里的 `__attribute__((weak))` 覆盖机制。
+> - **常见误区**：在多个 `.c` 文件里定义了同名未初始化全局变量（例如 `int count;`），误以为它们是各自私有的局部变量，结果被链接器合并到同一块内存。
+
+### 5. [机制追问] 为什么静态库在 `gcc` 命令行里的摆放顺序会影响链接是否报 `undefined reference`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：传统 GNU 链接器按命令行从左到右单遍扫描静态库，只从当前库中提取“此刻尚未解析的引用”对应的目标文件。
+> - **原理解释**：如果库 `A` 依赖库 `B`（使用 `-lA -lB` 参数指定链接库名），必须把被依赖的 `-lB` 放在 `-lA` 右边。若反过来写 `-lB -lA`，扫完 `B` 时还没有任何未解析符号引用 `B`，链接器就会直接丢弃它，后面扫到 `A` 时反而报错。
+> - **常见误区**：以为链接器会自动来回扫多遍静态库，遇到未定义引用时盲目怀疑库文件本身编译坏了。
 
 <!-- cs-navigation-start -->
 ---

@@ -44,33 +44,46 @@ CTest -> 6组core + 3组queue + CLI集成 + 源码镜像
 
 这项证据只支持“当前Windows + GCC13.1 + CMake4.2.2 + MinGW Makefiles组合存在该路径问题，英文暂存方案可通过”。不能扩张成“所有MinGW都不支持中文”，更不该通过改名整个仓库解决局部实验问题。
 
-## 本章用到的头文件、库接口与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 1. 头文件与 C++ 接口速查表（对应文末 `config_gate.cpp`）
+> [!note] 通用容器与基础标准库接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，常用构建与 Shell 参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::from_chars(first, last, value)` | `<charconv>`（C++17） | 无分配、无区域依赖解析十进制整数；返回 `{ptr, ec}` 结构体 | **必须同时校验** `ec == std::errc{}`、`ptr == text.data() + text.size()`（拒 `"16x"`）及业务范围 `1..4096` |
-| `std::errc{}` | `<system_error>`（C++11） | 值初始化代表“无错误”；溢出返回 `std::errc::result_out_of_range`，无数字返回 `invalid_argument` | 不修改 `errno`，多错误分支可分别判别 |
-| `std::string_view` | `<string_view>`（C++17） | 零拷贝包装 `argv[1]` / `argv[2]` C 字符串进行比对与解析 | `data()` 不保证以 `'\0'` 结尾，因此传给 `from_chars` 必须同时给 `data()` 与 `data() + size()` |
-| `std::invalid_argument` / `std::exception` | `<stdexcept>`（C++98） | 配置非法时抛出，由 `main` 捕获打印 `config_error` 并返回退出码 `2` | 区分配置错（`2`）与运行/业务错（`1`） |
-| `std::cout` / `std::cerr` | `<iostream>`（C++98） | 正常配置输出至 stdout，错误提示输出至 stderr | 符合命令行工具流分离约定 |
+### `std::from_chars` 与 `std::errc{}`（对应文末 `config_gate.cpp`）
 
-### 2. CMake / CTest / CI 命令与参数拆解表
+无堆分配、无区域依赖地解析十进制整数，同时检查完整消费与范围：
 
-| 命令 / 参数 / 指令 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `cmake -S <src> -B <build> -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug` | `-S` 源码目录，`-B` 构建目录（目录外构建）；`-D` 设置缓存变量（编译器与构建类型 `Debug`/`Release`） | 不要在同一个 `<build>` 里切换生成器或编译器；Windows 中文路径问题用英文 TEMP 副本规避 |
-| `cmake --build $build --parallel 2` | 调用底层构建后端（Make/Ninja）并行编译，`--parallel 2`（同 `-j 2`）限制 2 路并发 | 多配置生成器（如 MSVC）还需加 `--config Debug/Release` |
-| `ctest --test-dir $build --output-on-failure --no-tests=error` | 运行已注册测试；失败时打印输出；**`--no-tests=error` 杜绝 0 测试伪绿灯** | CI 与本地验收脚本强烈建议常驻 `--no-tests=error` |
-| `cmake --install <build> --prefix stage` | 执行 `install(...)` 规则把可执行文件复制到 `stage/bin` | 安装成功不自动证明目标机缺少的 MinGW 运行时 DLL 已打包 |
-| `target_include_directories(... PUBLIC ...)` / `Threads::Threads` | `PUBLIC` 把头文件路径同时传给自身及依赖目标；`Threads::Threads`（`FindThreads`）跨平台适配 `-pthread` | 优于全局 `include_directories` 和硬编码线程参数 |
-| `set_target_properties(... CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)` | 锁定纯 ISO C++17 标准并禁用 GNU 私有扩展（对应 `-std=c++17`） | 防止代码悄悄依赖 GCC 扩展导致换编译器失败 |
-| `include(CTest)` / `add_test` / `set_tests_properties(... PROPERTIES WILL_FAIL TRUE)` | 引入 `BUILD_TESTING` 开关并注册测试；`WILL_FAIL TRUE` 将非零退出视为通过 | 只能验证“非零”，精确核对退出码 `2` 需外层包装脚本 |
-| `./verify.ps1 -Configuration Debug` / `-TempRoot D:/Temp` | 仓库自包含验证脚本：核对镜像、复制到英文 TEMP、构建并运行 CTest | 完成后检查 `$LASTEXITCODE`；默认不自动删除旧 TEMP 目录 |
-| `mkdir -p` / `cp -R` / `-Wall -Wextra -Wpedantic` | CI 示例中的 Bash 递归建目录与递归复制；GCC 三件套严格告警选项 | `-Wpedantic` 额外检查标准合规性 |
+```cpp
+#include <charconv>
+#include <string_view>
+#include <system_error>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+int value = 0;
+auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+if (ec != std::errc{} || ptr != text.data() + text.size()) {
+    throw std::invalid_argument("invalid integer");
+}
+```
+
+- 头文件与版本：`<charconv>` `<string_view>`（**C++17**）、`<system_error>`（C++11）。
+- 易错点：`string_view::data()` 不保证以 `'\0'` 结尾，因此必须显式传入 `data() + size()`；必须同时校验 `ptr == text.data() + text.size()` 以拒绝 `"16x"` 这类尾部带杂质的输入。
+- 其余 `std::invalid_argument`（配置错返回退出码 `2`）`std::cout` `std::cerr`（流分离）见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
+
+### CMake CTest 与 CI 关键指令
+
+```bash
+cmake -S <src> -B <build> -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build <build> --parallel 2
+ctest --test-dir <build> --output-on-failure --no-tests=error
+cmake --install <build> --prefix stage
+```
+
+- `-S` `-B`：指定源码目录与目录外构建目录；不要在同一个 `<build>` 里切换生成器或编译器。Windows 中文路径问题用英文 TEMP 副本规避。
+- `--parallel 2`（同 `-j 2`）：限制 2 路并发；多配置生成器（如 MSVC）还需加 `--config Debug` `Release`。
+- `--no-tests=error`：**杜绝 0 测试伪绿灯**，CI 与本地验收强烈建议常驻。
+- `target_include_directories(... PUBLIC ...)` 与 `Threads::Threads`：传播头文件路径并跨平台适配 `-pthread`。
+- `set_target_properties(... CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)`：锁定纯 ISO C++17，禁用 GNU 私有扩展。
+- `include(CTest)` `add_test` `PROPERTIES WILL_FAIL TRUE`：将非零退出视为通过，精确核对退出码 `2` 需外层包装脚本。
+- `./verify.ps1 -Configuration Debug -TempRoot D:/Temp`：仓库自包含验证脚本，完成后检查 `$LASTEXITCODE`。
 
 ---
 
@@ -172,7 +185,7 @@ CI第一轮先保证“确定源码版本—构建—测试—保存失败诊断
 ## 巩固自测与动手改写
 
 > [!note] 本节说明
-> 以下 6 道检查题与 1 道配置门禁/安装练习围绕纯 C++17 `config_gate` 示例（`std::from_chars` 严格解析 + CMake/CTest/Install）展开；本机未触发远程云端 CI。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+> 以下 6 道检查题与 1 道配置门禁 安装练习围绕纯 C++17 `config_gate` 示例（`std::from_chars` 严格解析 + CMake/CTest/Install）展开；本机未触发远程云端 CI。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
 
 ### Q01 · 新学
 
@@ -307,6 +320,50 @@ install(TARGETS config_gate RUNTIME DESTINATION bin)
 | Q05 |  |  |  |
 | Q06 |  |  |  |
 | EX |  |  |  |
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是“现代 CMake（面向目标 Target-centric）”？为什么不推荐全局 `include_directories`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：现代 CMake 把库和可执行文件都视为**目标（Target）**，通过 `target_include_directories`、`target_link_libraries`、`target_compile_options` 精确绑定属性，避免全局命令污染无关模块。
+> - **原理解释**：使用 `PRIVATE` `PUBLIC` `INTERFACE` 三个可见性关键字，可以清楚声明“这个头文件目录 编译选项依赖库，是仅自己实现用（`PRIVATE`）、自己和调用方都要用（`PUBLIC`），还是仅调用方用（`INTERFACE`）”。例如用 `target_link_libraries(app PRIVATE core)` 时，`core` 的 `PUBLIC` 头文件路径会自动传递给 `app`，无需手工层层复制。
+> - **常见误区**：把全局 `include_directories(...)` 或 `set(CMAKE_CXX_FLAGS ...)` 写在顶层，导致测试、工具和第三方依赖互相串扰编译选项和头文件搜索路径。
+
+### 2. [基础必答] CMake 的 `Debug` 和 `Release` 构建类型有什么区别？为什么要使用“源外构建（Out-of-source Build）”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`Debug` 保留调试符号、基本不优化，方便断点排查；`Release` 开启高阶优化（如 `-O3`）并定义 `NDEBUG`（会关闭 `assert`！），用于性能测试与发布。**源外构建**（如 `cmake -S . -B build`）把生成文件隔离在独立目录里，不污染源码树。
+> - **原理解释**：`cmake -S . -B build` 中 `-S` 指定源码根目录（含 `CMakeLists.txt`），`-B` 指定构建输出目录；随后的 `cmake --build build` 会调用底层构建器（如 Ninja 或 Make）执行编译链接。想要彻底干净重建只需删掉 `build` 目录即可。
+> - **常见误区**：把带有副作用的业务代码写进 `assert(do_work())` 里——在 `Release` 模式下 `NDEBUG` 生效，`assert` 整行会被预处理器直接删掉，导致线上逻辑消失！
+
+### 3. [易混辨析] C++ 中的静态库（`.a` `.lib`）和动态库（`.so` `.dll`）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**静态库**在**链接期**被拷贝进最终可执行文件，部署独立但体积大；**动态库**在**运行期加载**，多个程序可共享内存且可独立热更新补丁，但需保证目标机器存在兼容版本的库文件。
+> - **原理解释**：在 Linux 下编译静态库只需打包 `.o` 目标文件；编译动态库需加 `-fPIC`（位置无关代码）。静态链接不用担心线上缺 `.so` 报错，但升级底层安全库必须重新编译发布所有依赖它的程序；动态链接则要小心符号版本冲突（DLL Hell）和 `rpath` 搜索路径配置。
+> - **常见误区**：以为把 `.so` 和可执行文件随便放一起就一定能运行——Linux 默认未必在当前目录找动态库，需正确配置 `RPATH` 或 `LD_LIBRARY_PATH`。
+
+### 4. [机制追问] 在 CI 流水线中，为什么建议除了编译和测试，还加上 Sanitizer（如 ASan UBSan）？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：很多 C++ 内存与未定义行为 bug（越界读、释放后使用 Use-After-Free、整数溢出）在普通编译下**未必立刻崩溃**，**ASan（AddressSanitizer）与 UBSan（UndefinedBehaviorSanitizer）** 能在测试期第一时间把它们抓出来。
+> - **原理解释**：在 GCC Clang 编译链接选项中加入 `-fsanitize=address,undefined` 后，编译器会插入轻量检查代码。虽然运行耗时和内存会增加约 2 倍左右（因此通常只在调试和 CI 测试阶段开启，不直接上生产核心热路径），但它能把“线上偶发随机崩溃”提前变成“CI 里带精确行号的确定报错”。
+> - **常见误区**：觉得“代码编过了且 `ctest` 输出 Pass”就代表没有内存越界——实际上未触发崩溃的越界读写同样是严重隐患。
+
+### 5. [易混辨析] `ctest --output-on-failure`（配合 `--no-tests=error`）相比直接手动运行某个 `./test_bin` 有什么工程优势？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：CTest 能**统一批量发现、并行调度（`-j`）、设置单测超时（`TIMEOUT`）并汇总退出码**；`--output-on-failure` 只在失败用例时打印详细日志保持输出清爽，`--no-tests=error` 防止因配置错误“跑了 0 个测试却误报绿灯”。
+> - **原理解释**：在多模块仓库里，开发者经常改了 `CMakeLists.txt` 忘了调 `enable_testing()` 或拼错了测试过滤器，导致 CI 静默跳过全部测试并退出 `0`。加上 `--no-tests=error` 后，只要匹配到的测试数量为 0 就会立刻失败报警。
+> - **常见误区**：在 CI 脚本里只写 `ctest` 不带 `--output-on-failure`，测试挂掉时日志只说 `Failed` 却看不到具体哪一行断言报错。
 
 <!-- cs-navigation-start -->
 ---

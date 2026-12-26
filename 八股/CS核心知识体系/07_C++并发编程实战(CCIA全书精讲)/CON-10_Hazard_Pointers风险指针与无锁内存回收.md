@@ -104,10 +104,10 @@ flowchart TD
 
 ### 2.4 三大无锁内存回收（SMR）技术横向对比
 
-| 回收技术 | 读路径开销 | 最坏内存积压 | 容忍慢/阻塞线程 | 工业界与 C++ 标准演进 |
+| 回收技术 | 读路径开销 | 最坏内存积压 | 容忍慢 阻塞线程 | 工业界与 C++ 标准演进 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Hazard Pointers（本课）** | 每次保护需 1 次 `seq_cst` 写 | **严格有界** $O(N_{\text{threads}})$ | **极强**（慢线程仅卡住 1 个节点） | **C++26 `<hazard_pointer>`**、Meta Folly |
-| **Epoch-Based (EBR / RCU)** | 极低（仅读写本地纪元号） | **无界积压**（慢线程拖死回收） | 弱（单线程挂起阻塞整批释放） | Linux RCU、Rust `crossbeam`、**C++26 `<rcu>`** |
+| **Epoch-Based (EBR RCU)** | 极低（仅读写本地纪元号） | **无界积压**（慢线程拖死回收） | 弱（单线程挂起阻塞整批释放） | Linux RCU、Rust `crossbeam`、**C++26 `<rcu>`** |
 | **分离引用计数（CCIA 7.2.4）** | 每次读需 128 位双字 CAS | 零积压（引用归零即删） | 极强 | 依赖硬件 `cmpxchg16b`，高竞争写热点重 |
 
 > [!note]- 🔎 进阶拓展：Folly 与 C++26 的线程本地批量回收与 `sys_membarrier`
@@ -117,30 +117,56 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 通用容器、`std::jthread` 与 `std::shared_ptr` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译与 ASan 参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::atomic<void*>` / `std::atomic<std::thread::id>` | `<atomic>` + `<thread>`（C++11） | 存储全局风险指针地址与槽位归属线程 ID；挂牌、二次校验与查表扫描均须使用 **`memory_order_seq_cst`** | **`release/acquire` 挡不住 Store-Load 重排**，会导致 UAF；`empty_id` 必须在 `for` 循环内重新构造（CAS 失败会覆盖它） |
-| `exchange(nullptr, memory_order_acq_rel)` | `<atomic>`（C++11） | 原子将整条全局待回收链表替换为 `nullptr` 并返回旧链表头，实现线程私有无竞争遍历 | 遍历待回收链表时第一件事必须先备份 `next = current->next`，绝不能先 `delete current` 再读 `next` |
-| `compare_exchange_strong` / `compare_exchange_weak` | `<atomic>`（C++11） | `HPOwner` 抢槽位用 `strong`；头插待回收链表与栈顶重试循环用 `weak` | CAS 夺取栈顶节点后，**务必先 `hp.store(nullptr, release)` 摘牌**，再查全局 HP 表决定当场 `delete` 还是延迟回收 |
-| `std::function<void(void*)>` | `<functional>`（C++11） | 类型擦除保存真实 `delete static_cast<T*>(d)` 删除器，规避直接 `delete void*` 的 UB | 有轻微堆/拷贝开销，工业级（Folly/C++26）常用基类虚函数或模板侵入节点 |
-| `std::shared_ptr<T>::swap` / `std::make_shared<T>` | `<memory>`（C++11） | `res.swap(old_head->data)` 零异常移出数据并置空节点内指针 | `delete old_head` 时不再二次释放用户数据 |
-| `thread_local` / `alignas(64)` | C++11 关键字（无需头文件） | `thread_local HPOwner` 让每个线程自动借还一个独立槽位；`alignas(64)` 隔离相邻槽位防伪共享 | 线程析构归还时**先清 `pointer`，再清 `id`** |
-| `std::jthread` / `<hazard_pointer>` | `<thread>`（**C++20**）/ `<hazard_pointer>`（**C++26**） | 本课为 C++20 手写教学版（使用 `jthread`）；C++26 计划正式纳入标准库 `<hazard_pointer>` 与 `<rcu>` | C++17 环境下改用 `std::thread` 并显式 `join()` |
-| `std::cout` / `std::vector<std::jthread>` | `<iostream>` / `<vector>`（C++98） | 打印校验和与回收计数 / 托管 4 个并发工作线程 | 线程退出后统一排空并回收剩余待删节点 |
+### `std::atomic<void*>` 与 `memory_order_seq_cst`
 
-### 命令与参数拆解表
+存储全局风险指针地址与槽位归属 `std::thread::id`：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-10 && cd ~/cs-lab/con-10` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread con10_hazard_pointers.cpp -o con10 && ./con10` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化暴露并发重排窗口；`-pthread` 链接线程库 |
-| `g++ -std=c++20 -O1 -g -fsanitize=address -pthread con10_hazard_pointers.cpp -o con10_asan && ./con10_asan` | `-fsanitize=address` 启用 **ASan + LSan**（捕获哪怕 1 字节 `heap-use-after-free` 与退出内存泄漏）；删掉内层二次校验可当场复现 UAF |
+```cpp
+#include <atomic>
+#include <thread>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+// 挂牌、二次校验与查表扫描均须使用 memory_order_seq_cst
+hp.store(old_head, std::memory_order_seq_cst);
+```
+
+- 头文件：`<atomic>` `<thread>`（C++11）。
+- 关键注意点：`release` `acquire` **挡不住 Store-Load 重排**，会导致 UAF；抢占空槽位时 `empty_id` 必须在 `for` 循环内重新构造（CAS 失败会覆盖它）。
+
+### `exchange` 与待回收链表遍历
+
+原子将整条全局待回收链表替换为 `nullptr` 并返回旧表头，供当前线程无竞争遍历：
+
+```cpp
+DataToReclaim* current = nodes_to_reclaim.exchange(nullptr, std::memory_order_acq_rel);
+while (current) {
+    DataToReclaim* next = current->next; // 必须先备份 next 再 delete current
+    delete current;
+    current = next;
+}
+```
+
+- 头文件：`<atomic>`（C++11）。`pop()` 夺取栈顶节点后务必先 `hp.store(nullptr, std::memory_order_release)` 摘牌，再查全局 HP 表决定当场 `delete` 还是延迟回收。
+
+### `std::function<void(void*)>` 与 `thread_local`
+
+- `std::function<void(void*)>`（`<functional>` C++11）：类型擦除保存真实 `delete static_cast<T*>(d)` 删除器，避免直接 `delete void*` 的 UB。有轻微堆或拷贝开销，工业级（Folly C++26）常用基类虚函数或模板侵入节点。
+- `thread_local HPOwner` + `alignas(64)`（C++11 关键字）：每个线程自动借还一个独立槽位并隔离伪共享；线程析构归还时**先清 `pointer`，再清 `id`**。
+- 版本说明：本课为 C++20 手写教学版；C++26 计划正式纳入标准库 `<hazard_pointer>` 与 `<rcu>`。
+
+### 本章编译与 ASan 检测命令
+
+```bash
+mkdir -p ~/cs-lab/con-10 && cd ~/cs-lab/con-10
+g++ -std=c++20 -O2 -pthread con10_hazard_pointers.cpp -o con10 && ./con10
+g++ -std=c++20 -O1 -g -fsanitize=address -pthread con10_hazard_pointers.cpp -o con10_asan && ./con10_asan
+```
+
+- `-fsanitize=address`：开启 ASan + LSan，捕获哪怕 1 字节的 `heap-use-after-free` 与退出内存泄漏；删掉内层二次校验可当场复现 UAF。
+- 其余 `std::shared_ptr::swap` `std::make_shared` `std::jthread` `std::vector` `std::cout` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
 ---
 
@@ -432,17 +458,61 @@ else delete old_head;
 
 1. **槽位数量边界**：无锁栈每线程只需 1 个风险指针槽位；若实现**支持并发遍历与中间删除的无锁单链表**，1 个槽位还够吗？
 2. **内存序追问**：为什么 `hp.store` 和查表 `load` 必须用 `memory_order_seq_cst`，改成 `release/acquire` 哪一步会出错？
-3. **工程选型**：Hazard Pointers 与 RCU / Epoch-Based Reclamation (EBR) 在生产中各自适合什么场景？
+3. **工程选型**：Hazard Pointers 与 RCU Epoch-Based Reclamation (EBR) 在生产中各自适合什么场景？
 ---
 
 > [!tip]- 💡 点击查看解析
 > 1. **不够！至少需要 2 个（常见实现用 2~3 个）槽位。**
 >    链表向后遍历必须采用**交替接力保护（Hand-over-hand protection）**：槽位 0 先钉住 `curr`，读出 `next = curr->next` 后用槽位 1 钉住 `next` 并完成二次校验，随后才能释放或滚动覆盖前驱槽位。
 > 2. 读线程是“先 Store `hp`、后 Load `head`”，回收线程是“先 Store `head`、后 Load `hp`”，构成 **Store-Load 对称同步**。`release/acquire` 挡不住同一线程内的 Store-Load 重排（x86-64 下写暂存于私有 Store Buffer，读可提前穿透），会导致双方互相错过写入而触发 UAF；必须用 `seq_cst` 强制全局全序。
-> 3. **选 RCU / EBR**：读多写极少、极致追求读路径零重屏障延迟，且所有读临界区极短绝不阻塞（如路由表、配置中心）。
+> 3. **选 RCU EBR**：读多写极少、极致追求读路径零重屏障延迟，且所有读临界区极短绝不阻塞（如路由表、配置中心）。
 >    - **选 Hazard Pointers**：读线程可能被 OS 长时间抢占挂起，或必须严格封死最坏积压内存上限 $O(N_{\text{threads}})$ 严防 OOM 的通用无锁容器。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 用一句话概括：Hazard Pointers（风险指针）是怎么解决无锁内存回收的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：每个读线程在访问某个节点前，先把该节点地址写进自己公开的“风险指针槽位”声明我正在使用；删除线程摘下节点后先放进延迟回收列表，只有确认没有任何线程的风险指针槽位指向它时，才真正 `delete`。
+> - **原理解释**：它是一种“先登记、后确认、再释放”的协议。因为每个线程只在访问少数几个节点时占用风险指针槽位，任意时刻系统中可能被保护但尚未释放的节点数量是有上界的，不会像无回收或某些卡死的 Epoch 方案那样无限膨胀内存。
+> - **常见误区**：以为只要把节点放进自己的风险指针数组，就不需要再关心原子读写和内存序；实际上发布风险指针与删除线程扫描槽位之间必须严格同步。
+
+### 2. [机制追问] 读线程把节点地址写入风险指针槽位后，为什么必须**再重新读取一次**共享指针核对？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为在“读到旧指针”和“把它写进风险指针槽位”之间存在一个时间窗口，期间另一个线程可能已经摘除、扫描完槽位并把这个节点 `delete` 掉了。
+> - **原理解释**：正确的发布循环是：先 `p = head.load()`；再把 `p` 写进本线程的 `hp` 槽位（强内存序）；然后再 `if (head.load() == p)` 确认 `head` 还是 `p`。如果核对相等，说明“直到我公开声明保护之后，`p` 才确实还在链表里”，所以此时以后没有任何线程能跳过我的 `hp` 槽位把 `p` 删掉。如果核对不等，就用新值重试循环。
+> - **常见误区**：以为只要写一次 `hp.store(head.load())` 就能直接安全解引用 `p->next`；这恰好漏掉了声明前的删除竞态窗口。
+
+### 3. [基础必答] 节点被摘除后，为什么不能立刻扫描所有风险指针槽位决定删不删，而要攒够阈值再批量回收？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：逐个节点立即扫描所有线程的风险指针槽位开销太高（每次 `pop` 都是 $O(T)$）；攒入线程本地退休列表（Retire List）达到阈值后再批量扫描一次，能把回收开销摊销到极低水平。
+> - **原理解释**：假设系统有 $T$ 个线程、每线程 $K$ 个风险指针槽位，那么全局受保护指针总数不超过 $T \times K$。批量回收时先把这些有效风险指针收集进排序数组或哈希集合，再一次性遍历本地退休列表，不在集合里的就安全 `delete`，仍在集合里的留到下一批。只要退休阈值设为大于 $2 \times T \times K$（例如经验上常用几倍），每次批量回收平均就能释放掉至少一半的退休节点。
+> - **常见误区**：把退休阈值设得比总风险指针数还小，导致每次扫描几乎全部节点都还在被保护，频繁做无用扫描。
+
+### 4. [易混辨析] 除了 Hazard Pointers，无锁数据结构还有哪些常见的安全内存回收思路？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：最常见的还有**基于纪元/宽限期的回收（EBR RCU）**和**原子引用计数（如 Split Reference Count）**；三者在读路径开销、内存上界和停滞容忍度上各有取舍。
+> - **原理解释**：EBR/RCU 读路径开销极低（只需推进或读取局部 epoch），但若某个读线程被操作系统长时间卡住或发生阻塞，它所在纪元之后的**全部**退休节点都可能延迟回收导致内存暴涨；Hazard Pointers 的读路径需要逐节点发布并做强内存序核对（较重），但单个线程停滞最多只拖住它正指向的那少数几个节点。
+> - **常见误区**：认为存在一种“在所有场景下读最快、写最快且内存占用最小”的万能无锁回收算法；真实工程中往往按读密集程度与是否允许线程阻塞来选型。
+
+### 5. [基础必答] 使用 Hazard Pointers 的线程退出时，必须做什么清理？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：必须清空并归还自己的风险指针槽位，同时把自己线程本地退休列表里还没来得及删掉的节点移交给全局回收链表（或等无人保护时回收），否则会造成内存泄漏。
+> - **原理解释**：如果线程退出了但槽位里还残存着旧指针，这个地址就会永远被当成“正在保护中”，导致对应节点永远删不掉；同样，该线程退休列表里尚未回收的节点如果直接随 `thread_local` 销毁丢弃指针，也会永久泄漏。工程上通常会用 RAII 对象（如线程退出时的守卫析构函数）统一处理槽位释放与退休节点托孤。
+> - **常见误区**：把退休列表简单写成 `thread_local std::vector<Node*>` 却不写退出移交逻辑，导致短生命周期线程频繁创建销毁时内存持续上涨。
 
 ## 六、本课通关打卡
 

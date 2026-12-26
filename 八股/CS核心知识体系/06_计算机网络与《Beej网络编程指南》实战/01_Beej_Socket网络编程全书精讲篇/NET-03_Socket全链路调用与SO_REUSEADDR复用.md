@@ -80,7 +80,7 @@ sequenceDiagram
 我们按调用顺序，逐一把每个 API 的内核动作、参数含义与失败原因拆清楚：
 
 #### 第 1 步：`socket(domain, type, protocol)` —— 申请空的内核套接字对象
-- **它干了什么**：在内核分配一个 `struct socket` 和 `struct sock` 控制块，并在当前进程的文件描述符表中找一个最小可用整数（通常是 `3`，因为 `0/1/2` 被标准输入/输出/错误占了）返回。
+- **它干了什么**：在内核分配一个 `struct socket` 和 `struct sock` 控制块，并在当前进程的文件描述符表中找一个最小可用整数（通常是 `3`，因为 `0/1/2` 被标准输入 输出 错误占了）返回。
 - **此时的状态**：它只是一个“空壳”，既没有绑定本地 IP 和端口，也没有连接任何远端机器。
 
 #### 第 2 步：`setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes))` —— 解除 `TIME_WAIT` 紧箍咒
@@ -116,10 +116,10 @@ flowchart TD
 
 | 对比维度 | `SO_REUSEADDR` | `SO_REUSEPORT` (Linux 3.9+) |
 | :--- | :--- | :--- |
-| **解决的核心痛点** | 允许新进程复用处于 **`TIME_WAIT`** 状态的旧端口 | 允许**多个活跃进程/线程**同时 `bind` 并 `listen` 同一个 `IP:Port` |
+| **解决的核心痛点** | 允许新进程复用处于 **`TIME_WAIT`** 状态的旧端口 | 允许**多个活跃进程 线程**同时 `bind` 并 `listen` 同一个 `IP:Port` |
 | **能否同时跑两个活跃服务** | **不能**（只要已有 `LISTEN` 套接字，第二个进程 `bind` 仍报错） | **可以**（前提是所有进程的 Effective UID 相同，防恶意进程劫持） |
 | **内核态负载均衡** | 无（单 `lfd` 由多进程共享时易产生锁竞争） | 内核按四元组哈希，把新连接**均匀分发**到不同进程的独立全连接队列 |
-| **工程适用场景** | **所有 TCP 服务端 100% 必加** | Nginx / Envoy 多 Worker 架构消除 `accept` 锁竞争与惊群 |
+| **工程适用场景** | **所有 TCP 服务端 100% 必加** | Nginx Envoy 多 Worker 架构消除 `accept` 锁竞争与惊群 |
 
 > [!note]- 🔎 进阶拓展：全连接队列溢出行为与内核 `bhash` 冲突仲裁
 > - **全连接队列满了会发生什么？**
@@ -131,39 +131,60 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、POSIX Socket API、错误码与 Linux 诊断命令；Windows Winsock2 下关闭套接字用 `closesocket()`，错误码用 `WSAGetLastError()`。
+> [!note] 本节只讲本章实际出现的头文件、POSIX Socket API、错误码与 Linux 诊断命令；Windows Winsock2 下关闭套接字用 `closesocket()`，错误码用 `WSAGetLastError()`。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `socket`（创建内核套接字）
+```cpp
+#include <sys/socket.h> // POSIX
+int fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+```
+返回最小可用非负 fd，失败返回 `-1` 并置 `errno`。遍历 `getaddrinfo` 链表时，若后续 `bind()` 失败必须 `close(fd)` 再 `continue`，否则泄漏 fd。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `socket(domain, type, protocol)` | `<sys/socket.h>`（POSIX） | 创建内核套接字并返回最小可用非负 fd。`domain` 如 `AF_INET`/`AF_INET6`；`type` 如 `SOCK_STREAM`；`protocol` 通常取 `0` 或 `p->ai_protocol`。**失败返回 `-1` 置 `errno`**。 | 遍历 `getaddrinfo` 链表时，若后续 `bind()` 失败必须 `close(lfd)` 再 `continue`，否则泄漏 fd。 |
-| `setsockopt(fd, level, optname, optval, optlen)` | `<sys/socket.h>`（POSIX） | 设置套接字选项。本章 `level=SOL_SOCKET`、`optname=SO_REUSEADDR`、`optval=&yes(int=1)`。**成功返回 `0`；失败返回 `-1` 置 `errno`**。 | **必须在 `bind()` 之前调用**！只允许复用 `TIME_WAIT` 端口，绝不绕过活跃 `LISTEN` 端口（仍报 `EADDRINUSE`）。 |
-| `bind(fd, addr, addrlen)` | `<sys/socket.h>`（POSIX） | 将套接字与本地 IP:Port 绑定。**成功返回 `0`；失败返回 `-1` 置 `errno`**（端口被占常见 `EADDRINUSE`）。 | `addr` 传 `p->ai_addr`、`addrlen` 传 `p->ai_addrlen` 以兼容 IPv4(16B) 与 IPv6(28B)。 |
-| `listen(fd, backlog)` | `<sys/socket.h>`（POSIX） | 将主动套接字转为被动监听套接字。`backlog`（如 `SOMAXCONN=4096`）限制**全连接队列**上限（实际取 `min(backlog, net.core.somaxconn)`）。**成功 `0`，失败 `-1`**。 | Linux 5.4+ 默认 `somaxconn=4096`；全连接队列满时行为受 `net.ipv4.tcp_abort_on_overflow` 控制。 |
-| `accept(fd, addr, addrlen)` | `<sys/socket.h>`（POSIX） | 从全连接队列摘取 1 条已完成三次握手的连接，返回**全新的已连接 `cfd`**；`addrlen` 是**值-结果参数**。**失败返回 `-1` 置 `errno`**（信号打断 `EINTR`）。 | 每次循环调用前必须重置 `peer_len = sizeof(peer)`；遇 `EINTR` 应重试而非退出。 |
-| `send(fd, buf, len, flags)` | `<sys/socket.h>`（POSIX） | 向已连接 TCP 套接字写数据。`MSG_NOSIGNAL`（Linux）：对端关闭时不发 `SIGPIPE`，改为返回 `-1` 并置 `errno=EPIPE`。**返回本次内核接纳字节数（可能 `< len`），失败 `-1`**。 | macOS 不支持 `MSG_NOSIGNAL`（用 `SO_NOSIGPIPE`）；Windows 无 `SIGPIPE`。 |
-| `close(fd)` | `<unistd.h>`（POSIX） | 递减内核文件表项引用计数；归零后对 TCP 发起四次挥手（或关闭监听 socket）。**成功 `0`，失败 `-1`**。 | Windows 必须用 `closesocket()`（`<winsock2.h>`），不可调用 `close()`。 |
-| `getaddrinfo` / `freeaddrinfo` / `gai_strerror` / `std::unique_ptr` | `<netdb.h>`（POSIX）、`<memory>`（C++11） | 域名/端口解析、`addrinfo` 链表释放与 `EAI_*` 错误码转文本；`getaddrinfo` 成功返回 `0`。 | `AI_PASSIVE` + `node=nullptr` 生成通配监听地址；推荐 `std::unique_ptr` 自动调用 `freeaddrinfo`。 |
-| `inet_ntop` / `ntohs` | `<arpa/inet.h>`（POSIX） | 二进制 IP → 文本（成功返回指针，失败 `nullptr`）；16 位端口大端 → 主机序。 | 用 `INET6_ADDRSTRLEN`(46) 兼容 IPv4/IPv6。 |
-| `errno` / `EINTR` / `EADDRINUSE` | `<cerrno>`（C++11） | 线程局部最近一次系统调用错误码；`EINTR`=被信号中断；`EADDRINUSE`=地址/端口已被占用。 | 仅在系统调用返回 `-1` 后读取，且应立即保存避免被后续库调用（如 `std::cout`）覆盖。 |
-| `std::string` / `std::to_string` / `std::string_view` | `<string>` / `<string_view>`（C++11 / C++17） | `std::string` 拼装返回值，`std::to_string` 整数转十进制串，`std::string_view` 零拷贝常量视图（`.data()`/`.size()`）。 | `string_view` 仅借用字面量或外部缓冲，注意寿命且不保证末尾 `'\0'`。 |
-| `perror(msg)` | `<cstdio>`（被 `<iostream>`/`<cstring>` 间接引入，建议显式 `#include <cstdio>`） | 根据当前 `errno` 向 `stderr` 打印 `msg: 错误描述`。 | 仅用于解释 `errno`，不要用来打印 `getaddrinfo` 的 `EAI_*` 返回值。 |
+### `setsockopt`（设置 `SO_REUSEADDR`）
+```cpp
+#include <sys/socket.h> // POSIX
+int yes = 1;
+setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+```
+成功返回 `0`，失败返回 `-1` 置 `errno`。**必须在 `bind()` 之前调用**；只允许复用 `TIME_WAIT` 端口，绝不绕过活跃 `LISTEN` 端口（仍报 `EADDRINUSE`）。
 
-### 命令与参数拆解表
+### `bind` 与 `listen`
+`bind(fd, p->ai_addr, p->ai_addrlen)`（`<sys/socket.h>`）绑定本地 IP 与端口，成功 `0`、失败 `-1`（端口被占常见 `EADDRINUSE`），直接传入 `addrinfo` 字段以兼容 IPv4 与 IPv6。`listen(fd, SOMAXCONN)` 把主动套接字转为被动监听套接字，`backlog` 限制**全连接队列**上限（实际取 `min(backlog, net.core.somaxconn)`，Linux 5.4+ 默认 `4096`）。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-03 && cd ~/cs-lab/net-03` | `-p` 递归建目录已存在不报错；`&&` 成功后切入目录。 | — |
-| `cat <<'EOF' > net03_server.cpp` | Here-Document 重定向写入源码；`'EOF'` 加单引号禁止 Shell 展开 `$`、反引号和反斜杠转义。 | 不加引号会把代码里的 `$var` 误当 Shell 变量替换。 |
-| `g++ -std=c++20 -O2 -Wall -Wextra net03_server.cpp -o srv` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o srv` 输出可执行文件 `srv`。 | — |
-| `./srv &` | 末尾 `&` 让进程在当前终端后台运行并立即返还提示符，输出 `[作业号] PID`。 | 结束前可用 `fg` 拉回前台或 `kill <PID>` 终止。 |
-| `ss -lnt sport = :8080` | `ss` 读取内核套接字表：`-l` 仅 `LISTEN`；`-n` 纯数字端口不反解；`-t` 仅 TCP；`sport = :8080` 过滤本地源端口 `8080`。 | 监听态下 `Send-Q` 是全连接队列容量上限，`Recv-Q` 是当前队列待 `accept` 连接数（与已连接态含义不同！）。 |
-| `nc 127.0.0.1 8080` | Netcat 向本机回环 `8080` 发起 TCP 连接并打印收到的数据。 | 无 `nc` 时可用 `curl --http0.9 127.0.0.1:8080` 替代；亦见正文提及 `netstat -s \| grep -i "listen"`（`-s` 按协议统计，`grep -i` 忽略大小写筛选监听溢出计数）。 |
+### `accept`（摘取已完成三次握手的连接）
+```cpp
+sockaddr_storage peer{};
+socklen_t peer_len = sizeof(peer); // 每次循环前必须重置
+int cfd = accept(lfd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+```
+返回**全新的已连接 `cfd`**，失败返回 `-1` 置 `errno`（被信号打断为 `EINTR`，应重试而非退出）。`addrlen` 是值-结果参数。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `send`（向已连接 TCP 套接字写数据）
+`send(cfd, buf, len, MSG_NOSIGNAL)`（`<sys/socket.h>`）返回本次内核接纳的字节数（可能 `< len`），失败返回 `-1`。Linux 下 `MSG_NOSIGNAL` 防止对端关闭触发 `SIGPIPE`，改为返回 `-1` + `EPIPE`；macOS 用 `SO_NOSIGPIPE`，Windows 无 `SIGPIPE`。
+
+### `close` 与错误码工具
+`close(fd)`（`<unistd.h>`，POSIX）递减内核文件表项引用计数，归零后发起 TCP 四次挥手；Windows 必须用 `closesocket()`（`<winsock2.h>`）。`<cerrno>` 提供线程局部 `errno`、`EINTR`、`EADDRINUSE`，仅在系统调用返回 `-1` 后读取并立即保存。`perror(msg)`（`<cstdio>`）按 `errno` 向 `stderr` 打印描述，不要用来解释 `getaddrinfo` 的 `EAI_*`。本章同时复用 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]] 中的 `getaddrinfo` `freeaddrinfo` `gai_strerror` `std::unique_ptr` `std::string_view` 以及 `inet_ntop` `ntohs`。
+
+### `std::string` `std::to_string` `std::string_view`
+来自 `<string>` `<string_view>`（C++11 C++17），用于拼装字符串、整数转十进制串及零拷贝常量视图（`.data()` `.size()`）。
+
+### 源码写入、后台运行与监听诊断命令
+```bash
+mkdir -p ~/cs-lab/net-03 && cd ~/cs-lab/net-03
+cat <<'EOF' > net03_server.cpp
+# ...
+EOF
+g++ -std=c++20 -O2 -Wall -Wextra net03_server.cpp -o srv
+./srv &
+ss -lnt sport = :8080
+nc 127.0.0.1 8080
+```
+- `cat <<'EOF' > net03_server.cpp`：Here-Document 原样写入，`'EOF'` 单引号禁止 Shell 展开 `$`、反引号和反斜杠。
+- `./srv &`：末尾 `&` 让进程在后台运行并返回 `[作业号] PID`，可用 `fg` 拉回或 `kill <PID>` 结束。
+- `ss -lnt sport = :8080`：`-l` 仅 `LISTEN`，`-n` 不反解，`-t` 仅 TCP；监听态下 `Send-Q` 是全连接队列上限，`Recv-Q` 是当前待 `accept` 连接数。
+- `nc 127.0.0.1 8080`：Netcat 连本机 `8080` 打印收到的数据；无 `nc` 时可用 `curl --http0.9 127.0.0.1:8080`。查看监听溢出计数可用 `netstat -s | grep -i "listen"`（`-s` 按协议统计，`grep -i` 忽略大小写）。
 
 ---
 
@@ -386,7 +407,7 @@ ss -lnt sport = :8080
 ```
 - **参数与符号逐个解释**：
   - `-l`（Listening）：只显示处于 `LISTEN` 监听状态的套接字。
-  - `-n`（Numeric）：直接显示数字端口号 `8080`，不去做缓慢的 `/etc/services` 域名/服务名反查。
+  - `-n`（Numeric）：直接显示数字端口号 `8080`，不去做缓慢的 `/etc/services` 域名 服务名反查。
   - `-t`（TCP）：只过滤 TCP 协议套接字。
   - `sport = :8080`：内核态过滤器，只筛选源端口（Local Port）等于 `8080` 的行。
 - **预期输出**：
@@ -498,7 +519,7 @@ close(cfd);     // 父进程必须立刻关掉自己的 cfd，把内核文件引
 
 1. **基础自测**：客户端在调用 `connect()` 之前，为什么不需要像服务端那样先调用 `bind()`？如果强行在客户端调用 `bind()` 会有什么隐患？
 2. **面试追问 1**：如果服务端调用了 `listen()`，但故意睡了 10 秒不去调用 `accept()`，此时客户端调用 `connect()` 能成功返回吗？客户端紧接着调用 `send()` 发来的数据会丢吗？
-3. **面试追问 2**：高并发线上服务如果遇到进程文件描述符耗尽（`accept()` 返回 `-1` 且 `errno == EMFILE`），在水平触发（Level-Triggered）的多路复用（如 `select/poll/epoll LT`）下会发生什么灾难？工业界（如 muduo / libev）是怎么优雅化解的？
+3. **面试追问 2**：高并发线上服务如果遇到进程文件描述符耗尽（`accept()` 返回 `-1` 且 `errno == EMFILE`），在水平触发（Level-Triggered）的多路复用（如 `select/poll/epoll LT`）下会发生什么灾难？工业界（如 muduo libev）是怎么优雅化解的？
 
 > [!tip]- 💡 点击查看解析
 > 1. **客户端隐式绑定与强行 `bind` 的隐患**：
@@ -512,6 +533,50 @@ close(cfd);     // 父进程必须立刻关掉自己的 cfd，把内核文件引
 >    - **工业界标准解法（Idle FD 占坑法）**：进程启动时先调用 `idle_fd = open("/dev/null", O_RDONLY)` 预留一个空闲坑位。一旦 `accept()` 报错 `EMFILE`，立刻：① `close(idle_fd)` 腾出 1 个名额；② 马上调用 `cfd = accept(lfd)` 把全连接队列里那条连接接出来；③ 立刻 `close(cfd)` 发送优雅断开，消掉队列里的就绪事件；④ 重新 `idle_fd = open("/dev/null", O_RDONLY)` 把备用坑位占回来。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 写出 TCP 服务端和客户端各自从建连到关闭的标准 Socket 调用顺序。
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：服务端是 `socket → setsockopt(SO_REUSEADDR) → bind → listen → accept → recv/send → close`；客户端是 `socket → connect → send/recv → close`。
+> - **原理解释**：这些 POSIX API 在 Linux 下主要声明在 `<sys/socket.h>` 与 `<unistd.h>`（`close`）。服务端 `listen()` 把主动套接字变成被动监听套接字，`accept()` 返回的是**代表这条新连接的已连接套接字 `conn_fd`**；后续读写都用 `conn_fd`，原本的监听套接字 `listen_fd` 继续留在那里接受其他客户端。
+> - **常见误区**：混淆监听套接字和已连接套接字，错误地对 `listen_fd` 调用 `recv()` `send()`，或者处理完一个客户后把 `listen_fd` 给 `close()` 了。
+
+### 2. [基础必答] `SO_REUSEADDR` 选项主要解决什么问题？必须在哪个调用之前设置？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它主要解决服务端重启时，因端口还被上一轮连接的 `TIME_WAIT` 状态占用而导致 `bind()` 报错 `EADDRINUSE`（Address already in use）的问题；必须在 **`bind()` 之前**通过 `setsockopt()` 开启。
+> - **原理解释**：通过 `int yes = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));` 开启（Linux `<sys/socket.h>`）。需要注意：在 Linux 上它允许重用处于 `TIME_WAIT` 的端口，但**不允许**两个正常监听中的进程同时绑定完全相同的 IP+端口。
+> - **常见误区**：在 `bind()` 失败之后或 `listen()` 之后才调用 `setsockopt(SO_REUSEADDR)`，那样已经太晚、完全不会生效。
+
+### 3. [机制追问] `listen(fd, backlog)` 里的 `backlog` 到底控制哪两个队列？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：内核为每个监听套接字维护两个队列：**半连接队列（SYN Queue）**存放刚收到 SYN、处于 `SYN_RCVD` 状态的连接；**全连接队列（Accept Queue）**存放已完成三次握手、等待应用层 `accept()` 取走的连接。现代 Linux 上 `backlog` 主要限制**全连接队列**的最大长度。
+> - **原理解释**：全连接队列实际容量通常取 `min(backlog, net.core.somaxconn)`（可通过 `sysctl net.core.somaxconn` 查看）。当全连接队列被打满时，内核默认会直接丢弃后续客户端的 ACK 或回复 RST，导致客户端建连超时或失败，可用 `ss -lnt` 观察 `Recv-Q`（当前排队数）和 `Send-Q`（队列上限）。
+> - **常见误区**：以为 `backlog = 128` 表示这台服务器总共最多只能同时服务 128 个客户端；它限制的是**尚未被 `accept()` 取走的排队连接数**，而不是已建立的并发连接总数。
+
+### 4. [易混辨析] Linux 上的 `SO_REUSEADDR` 和 `SO_REUSEPORT` 有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`SO_REUSEADDR` 主要用于重启时复用 `TIME_WAIT` 地址以及避免通配与特定 IP 绑定冲突；`SO_REUSEPORT`（Linux 3.9+）允许**多个独立进程或线程的套接字同时绑定同一个 IP+端口**，由内核把新连接分摊（哈希负载均衡）到它们各自的全连接队列上。
+> - **原理解释**：开启 `SO_REUSEPORT` 后，所有绑定该端口的套接字必须属于同一个有效用户 ID（EUid），以防其他用户恶意劫持流量。它在多进程网关（如 Nginx 多 worker）中可以避免多个进程争抢同一个监听套接字导致的惊群效应。
+> - **常见误区**：以为 Windows 也有和 Linux 完全同语义的 `SO_REUSEPORT`；Windows 没有独立 `SO_REUSEPORT`，且其 `SO_REUSEADDR` 语义比 Linux 更宽松（甚至需用 `SO_EXCLUSIVEADDRUSE` 防止端口劫持）。
+
+### 5. [易混辨析] Linux POSIX Socket 与 Windows Winsock 编程最常见的 3 个差异是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：一是 Windows 使用前必须调 `WSAStartup()`、结束调 `WSACleanup()`；二是 Windows 套接字类型是 `SOCKET`（无符号整型，失败为 `INVALID_SOCKET`），不是 Linux 的 `int`（失败为 `-1`）；三是关闭用 `closesocket()` 而非 `close()`，取错误码用 `WSAGetLastError()` 而非 `errno`。
+> - **原理解释**：因此写跨平台 C++ 网络代码时，通常会用条件编译 `#ifdef _WIN32` 封装一层轻量 `SocketHandle` RAII 类，统一处理头文件（`<winsock2.h>` `<ws2tcpip.h>` 与 `<sys/socket.h>` `<unistd.h>`）、初始化、关闭与错误码读取。
+> - **常见误区**：在 Windows 下把 `socket()` 返回值存进 `int` 后用 `if (fd < 0)` 判断失败，或者用 `errno` 打印 Winsock 错误原因。
 
 ## 六、本课通关打卡
 

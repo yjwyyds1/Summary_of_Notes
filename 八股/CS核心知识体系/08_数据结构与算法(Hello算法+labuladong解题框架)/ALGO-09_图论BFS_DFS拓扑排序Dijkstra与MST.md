@@ -147,7 +147,7 @@ flowchart TD
 
 | 算法名称 | 核心解决问题 | 时间复杂度 | 空间复杂度 | 适用前提与工业落地场景 |
 | :--- | :--- | :--- | :--- | :--- |
-| **普通 BFS / 0-1 BFS** | 无权图 / 0-1 权图单源最短路 | $O(V + E)$ | $O(V)$ | 边权全为 `1`（普通队列）或仅含 `0/1`（双端队列 `deque`） |
+| **普通 BFS 0-1 BFS** | 无权图 0-1 权图单源最短路 | $O(V + E)$ | $O(V)$ | 边权全为 `1`（普通队列）或仅含 `0/1`（双端队列 `deque`） |
 | **Kahn 拓扑排序** | DAG 依赖排序、有向图判环 | $O(V + E)$ | $O(V + E)$ | 仅限有向图；Make/Bazel 编译调度、任务流水线 |
 | **堆优化 Dijkstra** | 非负权图单源最短路 | $O((V + E) \log V)$ | $O(V + E)$ | **所有边权必须 $\ge 0$**；OSPF 路由协议、地图导航 |
 | **Bellman-Ford** | 含负权边单源最短路、判负环 | $O(V \cdot E)$ | $O(V)$ | 可含负权；第 $V$ 轮仍能松弛说明存在可无限刷钱的**负权环** |
@@ -161,33 +161,62 @@ flowchart TD
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-### 1. 头文件与 C++ 接口速查表
+`vector`、`assert`、`std::cout` 和命令参数见 [[ALGO-01_复杂度均摊分析与循环不变量]]，`array` 和整数上界见 [[ALGO-02_数组前缀和差分与双指针滑动窗口]]，`deque` 见 [[ALGO-04_栈队列单调栈与单调队列模板]]，`pair` 见 [[ALGO-06_半开区间二分上下界零Bug模板]]，排序与小顶堆见 [[ALGO-07_二叉树BST红黑树直觉与TopK堆]]，`iota` 见 [[ALGO-08_并查集Trie字典树与KMP字符串哈希]]。下列片段使用 C++17，头文件放在文件开头，其他语句放在 `main` 内。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::queue<int>`（`push` / `front` / `pop` / `empty`） | `<queue>`（C++98） | 普通 FIFO 队列，供 Kahn 拓扑排序与无权 BFS 使用 | **与堆区分**：`queue` 取队头用 **`front()`**，`priority_queue` 取极值用 **`top()`**；BFS 入队瞬间就要标 `visited` |
-| `std::priority_queue<P, std::vector<P>, std::greater<P>>` | `<queue>`（C++98） | 小顶堆；`P = std::pair<long long, int>` 默认按 `.first`（累计距离）升序弹出 | 不支持原地 `decrease_key`，故弹出后必写 `if (d > dist[u]) continue;` 做懒删除过滤 |
-| `std::greater<P>` | `<functional>`（C++98） | 函数对象，配合 `priority_queue` 构造小顶堆 | `pair` 自带字典序 `<`/`>` 比较，距离必须放 `.first`、顶点放 `.second` |
-| `std::sort(first, last)` | `<algorithm>`（C++98） | 将边列表 `{w, u, v}` 按权重 `w` 升序排列（Kruskal 核心） | 默认用 `<` 比较 `std::array<int, 3>` 字典序，因此权重 `w` 放第 `0` 维 |
-| `std::array<int, 3>` | `<array>`（C++11） | 定长 3 元组存 `{w, u, v}` 边信息，内存紧凑无堆分配 | 配合 C++17 结构化绑定 `auto [w, u, v]` 可读性极高 |
-| `std::iota(first, last, 0)` | `<numeric>`（C++11） | 一行初始化并查集 `parent[i] = i` | 同族有 `std::accumulate` |
-| `std::pair<T1, T2>` | `<utility>`（C++98） | 存有向边 `(u, v)`、加权邻接表项 `(v, w)` 与堆元素 `(d, u)` | 函数需返回两项结果（如 `{dist, skipped_stale}`）时简洁高效 |
-| `LLONG_MAX` | `<climits>`（C++98） | 64 位有符号最大值；本课设 `INF = LLONG_MAX / 4` 防松弛加法 `dist[u] + w` 溢出 | **切忌**用 `INT_MAX` 直接初始化 `dist` 再做 `dist[u] + w`（有符号溢出变负数 UB） |
-| `std::vector<T>` / `assert` / `std::cout` / `std::boolalpha` | `<vector>` / `<cassert>` / `<iostream>` | 邻接表 `adj(n)` 与 `order.reserve(n)`；`assert(w >= 0)` 校验非负权契约；`boolalpha` 打印 `true/false` | 稀疏图必用邻接表 $O(V + E)$；Kruskal 前置特判 `if (n <= 1) return 0;` |
-| `std::deque<int>`（正文 0-1 BFS 提及） | `<deque>`（C++98） | 双端队列：权 `0` 边 `push_front`，权 `1` 边 `push_back`，免去堆的 $\log V$ | 仅限边权严格属于 `{0, 1}` 的图 |
+### `std::queue` 按先进先出顺序访问顶点
 
-### 2. 命令与参数拆解表
+```cpp
+#include <queue>
+std::queue<int> pending;
+pending.push(2);
+pending.push(5);
+int first = pending.front();  // 2
+pending.pop();                // 删除 2，队首变成 5
+```
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/algo-09 && cd ...` | `-p` 递归创建目录且重复执行不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请用 `;` 替代 `&&` |
-| `g++ -std=c++20 -O2 -Wall -Wextra` | 开启 C++20（支持泛型自递归 lambda `auto&& self` 与结构化绑定）、二级优化与常用+额外告警 | 若在 C++17 下编译同样适用（泛型 lambda `auto&&` 为 C++14 起特性） |
-| `-o exp1_topo_cycle && ./exp1_topo_cycle` | 指定生成二进制文件名并在编译成功后执行 | `exp1_topo_cycle` 与 `exp2_dijkstra_kruskal` 分开编译，便于单独修改测试图 |
+`<queue>` 提供普通队列。`push` 从队尾加入，`front` 查看队首，`pop` 删除队首且不返回值。取出或删除前先用 `empty()` 判断非空。广度优先遍历一般在入队时标记节点已经发现，避免重复入队。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 用距离和顶点编号组成小顶堆元素
+
+```cpp
+#include <functional>
+#include <queue>
+#include <utility>
+#include <vector>
+using Entry = std::pair<long long, int>;
+std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
+pending.push({8, 2});
+pending.push({3, 5});
+Entry next = pending.top();  // {3, 5}
+```
+
+`Entry` 的第一项表示距离，第二项表示顶点编号。`pair` 按字典序比较，因此先比较距离，距离相同时比较顶点编号。堆不会自动更新已有项，Dijkstra 实验将更短距离作为新项入堆，取出时再检查旧距离。
+
+### `std::array` 表示加权边
+
+```cpp
+#include <algorithm>
+#include <array>
+#include <vector>
+std::vector<std::array<int, 3>> edges{{5, 0, 1}, {2, 1, 2}};
+std::sort(edges.begin(), edges.end());
+// edges.front() 是 {2, 1, 2}
+```
+
+每条边依次保存权重、起点和终点。`array` 默认按字典序比较，所以 `sort` 首先按权重排序，权重相同时继续比较顶点编号。Kruskal 算法可以按这个顺序检查边。
+
+### 选择无穷大标记时留出计算空间
+
+```cpp
+#include <climits>
+long long inf = LLONG_MAX / 4;
+```
+
+`LLONG_MAX` 是当前实现中 `long long` 的最大值。用它的一部分作为不可达标记可以留出一定余量，但仍要约束输入权重与路径和的范围，再执行加法。未到达的顶点不应直接参与距离相加。
+
+本节对照 [std::queue](https://en.cppreference.com/w/cpp/container/queue)、[std::priority_queue](https://en.cppreference.com/w/cpp/container/priority_queue) 和 [std::array 比较](https://en.cppreference.com/w/cpp/container/array/operator_cmp)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把图论核心算法拆分为**两个独立可编译运行的实验**：
@@ -471,7 +500,7 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_dijkstra_kruskal.cpp -o exp2_dijkstra_krus
   }
 ```
 
-- **原因说明**：在网格图或稠密图中，假设第 $k$ 层有 100 个节点都连着第 $k+1$ 层的节点 `v`；如果在出队时才标记 `visited`，那么在第 $k$ 层扫描期间 `visited[v]` 一直是 `false`，`v` 会被重复推入队列 100 次，层数一深直接发生指数级队列爆炸（MLE / TLE）。
+- **原因说明**：在网格图或稠密图中，假设第 $k$ 层有 100 个节点都连着第 $k+1$ 层的节点 `v`；如果在出队时才标记 `visited`，那么在第 $k$ 层扫描期间 `visited[v]` 一直是 `false`，`v` 会被重复推入队列 100 次，层数一深直接发生指数级队列爆炸（MLE TLE）。
 
 ### 4.2 踩坑 2：Dijkstra 用 `INT_MAX` 初始化 `dist` 数组，加法松弛时有符号整数溢出变负数
 
@@ -525,6 +554,50 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_dijkstra_kruskal.cpp -o exp2_dijkstra_krus
 >    - **全图最小生成树（MST）**：Kruskal 会优先挑最便宜的 `(B, C)=2` 和 `(A, B)=5`，总权重仅 $2 + 5 = 7$（虽然此时从 `A` 到 `C` 沿着树走变成了 $5 + 2 = 7 > 5$）。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 图的两种存储方式“邻接矩阵”和“邻接表”各有什么优缺点？怎么选？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**邻接矩阵**空间 $O(V^2)$、判边 $O(1)$，适合点数少且稠密的图；**邻接表**空间 $O(V + E)$、遍历邻居高效，适合大多数**稀疏图**。
+> - **原理解释**：当顶点数 $V = 10^5$、边数 $E = 2 \times 10^5$ 时，邻接矩阵需要 $10^{10}$ 个格子直接爆内存；而用 `std::vector<std::vector<int>>` 表示邻接表只需存储实际存在的边，空间和全图遍历时间都是 $O(V + E)$。
+> - **常见误区**：没估算 $V^2$ 内存大小就盲目开二维数组 `g[V][V]`，导致直接内存超限或栈溢出。
+
+### 2. [易混辨析] BFS 和 DFS 在求最短路径上有什么本质区别？BFS 为什么必须配合 `visited` 数组？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：在**无权图（每条边代价相同）**中，BFS 按层向外扩展，**第一次到达目标时一定是边数最短路径**；DFS 一条路走到黑，首次到达不一定最短；`visited` 用来防止重复入队和在环里死循环。
+> - **原理解释**：BFS 借助队列维持“先入先出”，队列里的节点距离起点的步数天然非递减。一旦在**入队时刻**就标记 `visited[next] = true`，每个节点最多进队一次，复杂度保持 $O(V + E)$。
+> - **常见误区**：把标记 `visited` 写在了**出队时刻**而不是**入队时刻**，会导致同一个节点在出队前被多个邻居重复塞进队列，在稠密网格中引发内存和时间爆炸。
+
+### 3. [机制追问] 为什么 Dijkstra 算法不能处理带有**负权边**的图？如果存在负权边该换什么算法？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Dijkstra 的贪心前提是“**已弹出最小距离的点，其最短路已彻底敲定**”；负权边会让后续绕远路再走一条负边得到更短距离，打破该前提。
+> - **原理解释**：当边权全为非负数时，任何未确定点再去松弛已确定点都不可能变得更小。若允许负权边，则已敲定的点之后仍可能被更小的路径改写，但 Dijkstra 已不再扩展它。含负权边（且需检测负权环）时应改用 **Bellman-Ford** 或队列优化版 **SPFA**，时间复杂度最坏 $O(VE)$。
+> - **常见误区**：以为只要“没有负权环，只有单条负权边”就能放心用 Dijkstra——哪怕只有一个负权边，无负权环也可能让 Dijkstra 得出错误答案。
+
+### 4. [基础必答] 拓扑排序的前提是什么？如何判断一个有向图是否存在环？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：只有**有向无环图（DAG）**才存在拓扑排序；用 Kahn 算法（统计入度、把入度为 0 的点不断入队削减邻接点入度），如果最终**输出节点数少于总节点数 $V$**，就说明图里有环。
+> - **原理解释**：环上的每个节点至少有一个前驱同样在环上，它们的入度永远降不到 0，因此永远不会进入队列。除了 Kahn 算法（BFS 思路），也可以用 DFS 的“三色标记法（未访问 访问中 已完成）”检测是否遇到“访问中”的祖先节点（即回边）来判环。
+> - **常见误区**：以为拓扑排序的结果是唯一的。只要同一时刻队列里有两个及以上入度为 0 的节点，它们的相对先后顺序就是自由的（如工程里常用字典序最小优先队列固定输出）。
+
+### 5. [易混辨析] 最小生成树（MST）的 Kruskal 和 Prim 两种算法分别适合什么图？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**Kruskal** 按边权排序 + 并查集加边，复杂度 $O(E \log E)$，适合**稀疏图**；**Prim** 从一点出发逐点扩展割边，堆优化复杂度 $O(E \log V)$（邻接矩阵版 $O(V^2)$），适合**稠密图**。
+> - **原理解释**：两者都依赖“安全边 割性质”贪心选最小权重边。Kruskal 代码短、只需存边列表，在大多数工程和算法题的稀疏图里最顺手；Prim 结构与 Dijkstra 几乎一模一样，在边数接近 $V^2$ 时避免了对大量边全局排序。
+> - **常见误区**：写 Kruskal 时忘记判连通（没用并查集检查是否成环），或者图本身不连通却忘记校验最终选中的边数是否等于 `V - 1`。
 
 ## 六、本课通关打卡
 

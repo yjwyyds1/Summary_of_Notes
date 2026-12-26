@@ -43,7 +43,7 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **SBI 调用约定**：S-Mode 内核把参数放 `a0~a5`，函数编号放 `a6`（FID），扩展编号放 `a7`（EID），执行 `ecall` 陷入 M-Mode；返回后错误码在 `a0`，结果值在 `a1`。
 > 2. **裸机第一声啼哭 `putchar(ch)`**：调用 Legacy Console Putchar（`eid = 1, fid = 0, a0 = ch`），即可借 OpenSBI 把字符吐到屏幕。
-> 3. **无 `libc` 可变参数**：`va_start` / `va_arg` / `va_end` 本质是编译器内置原语（`__builtin_va_*`），在 `-ffreestanding -nostdlib` 裸机下可直接展开使用。
+> 3. **无 `libc` 可变参数**：`va_start` `va_arg` `va_end` 本质是编译器内置原语（`__builtin_va_*`），在 `-ffreestanding -nostdlib` 裸机下可直接展开使用。
 > 4. **`PANIC(fmt, ...)` 宏铁律**：必须用 `do { ... } while (0)` 包裹，利用 `__FILE__`、`__LINE__` 和 `##__VA_ARGS__` 打印崩溃坐标并进入 `wfi` 锁死现场。
 
 ---
@@ -73,8 +73,8 @@ OpenSBI 规定了严格的 **RISC-V SBI 寄存器契约**，任何固件调用�
 
 | 寄存器 | 传递方向 | 在 SBI 约定中的职责 | `putchar('H')` 示例值 |
 | :--- | :--- | :--- | :--- |
-| `a0` (`x10`) | 入参 / 出参 | 入参 0 / 返回错误码 `error`（`0` 代表成功） | 入 `'H'` (`0x48`) / 出 `0` |
-| `a1` (`x11`) | 入参 / 出参 | 入参 1 / 返回结果值 `value` | 入 `0` / 出 未用 |
+| `a0` (`x10`) | 入参 出参 | 入参 0 返回错误码 `error`（`0` 代表成功） | 入 `'H'` (`0x48`) 出 `0` |
+| `a1` (`x11`) | 入参 出参 | 入参 1 返回结果值 `value` | 入 `0` 出 未用 |
 | `a2 ~ a5` | 入参 | 入参 2 ~ 入参 5（不用的填 `0`） | `0` |
 | `a6` (`x16`) | 入参 | Function ID (`FID`)，标识扩展内的具体函数 | `0` |
 | `a7` (`x17`) | 入参 | Extension ID (`EID`)，标识哪一类 SBI 扩展 | `1`（Legacy Console Putchar） |
@@ -184,7 +184,7 @@ case 'd': {
 
 ### 3.1 完整可运行源码（拼装版）
 
-本实验包含 `kernel.ld` 和 `kernel_printf.c` 两个文件（其中 `kernel.ld` 沿用上一课的布局，额外导出 `__kernel_base`；`kernel_printf.c` 拼装了上述全部模块以及 `memcpy`/`strcmp` 基础库）。
+本实验包含 `kernel.ld` 和 `kernel_printf.c` 两个文件（其中 `kernel.ld` 沿用上一课的布局，额外导出 `__kernel_base`；`kernel_printf.c` 拼装了上述全部模块以及 `memcpy` `strcmp` 基础库）。
 
 **1. 链接脚本 `kernel.ld`**：
 
@@ -480,7 +480,7 @@ PANIC: kernel_printf.c:143: booted successfully, halting at line test (code=0)!
 > 1. **分号吞噬导致 `else` 语法崩塌**：若写成 `{ ... }`，当代码出现 `if (err) PANIC("bad"); else ok();` 时，宏展开为 `if (err) { ... }; else ok();`，大括号后的 `;` 会把 `if` 语句提前结束，编译器直接报 `expected expression before 'else'` 错误。
 >    - **`do { ... } while (0)` 完美融合**：它在 C 语法上是一条完整单句，能安全吃掉结尾分号，内部还能声明局部变量，且编译器会彻底消除 `while(0)` 跳转，零运行开销。
 > 2. **ABI 强耦合无法纯 C 手写**：RISC-V 变参调用中，前 8 个参数通过 `a0~a7` 寄存器传递、超出部分放在栈上，且 64 位参数涉及寄存器对齐规则，只有编译器后端最清楚寄存器分配布局。
->    - **编译期直接内联展开**：`__builtin_va_*` 是 Clang/GCC 内建原语，在编译期直接翻译为栈偏移与寄存器读取指令，完全不依赖任何外部 `.a`/`.so` 库文件。
+>    - **编译期直接内联展开**：`__builtin_va_*` 是 Clang/GCC 内建原语，在编译期直接翻译为栈偏移与寄存器读取指令，完全不依赖任何外部 `.a` `.so` 库文件。
 > 3. **完全同一条硬件指令**：机器码都是 `0x00000073`，CPU 硬件根据**执行 `ecall` 当下所处的特权级**自动生成不同的 `cause` 异常码：
 >    - **S-Mode 执行 `ecall`**：固定生成 `cause = 9`（不可委托给 S-Mode），CPU 硬件自动升权陷入 **M-Mode OpenSBI** 处理固件请求。
 >    - **U-Mode 执行 `ecall`**：生成 `cause = 8`，由于 OpenSBI 启动时已设置 `medeleg` 把第 8 位委托给 S-Mode，硬件直接跳过 M-Mode 陷入 **S-Mode OS 内核的 `stvec`**。
@@ -489,7 +489,7 @@ PANIC: kernel_printf.c:143: booted successfully, halting at line test (code=0)!
 
 ## 六、本课通关打卡
 
-- [ ] 我已在 QEMU 中成功打印出裸机 `Hello RISC-V OS!`、`INT_MIN=-2147483648`、十六进制与带文件名/行号的 `PANIC` 日志。
+- [ ] 我已在 QEMU 中成功打印出裸机 `Hello RISC-V OS!`、`INT_MIN=-2147483648`、十六进制与带文件名 行号的 `PANIC` 日志。
 - [ ] 我记住了 RISC-V SBI 调用约定（`a0~a5` 入参、`a6` FID、`a7` EID、`a0/a1` 返回值）和 `sbi_call` 三道内联汇编护身符的作用。
 - [ ] 我能徒手写出免疫 `INT_MIN` 溢出的 `%d` 解析逻辑，以及 `do { ... } while (0)` 安全 `PANIC` 宏。
 

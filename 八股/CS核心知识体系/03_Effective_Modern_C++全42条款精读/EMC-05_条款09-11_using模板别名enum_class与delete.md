@@ -85,7 +85,7 @@ flowchart TB
 很多人习惯把 `= delete` 顺手留在 `private:` 下面，这是一个典型误区。C++ 标准规定编译器在检查函数调用时顺序如下：
 
 1. **先做名字查找与重载解析（`= delete` 全权参与打分！）**：编译器把所有同名函数（无论是否 deleted、无论是 `public` 还是 `private`）拉出来打分，选出最佳匹配。
-2. **再检查访问控制（`public` / `private`）**：如果最佳匹配刚好在 `private:` 里，编译器先报“无法访问私有成员”，甚至根本不提示它已经被 `= delete`！
+2. **再检查访问控制（`public` `private`）**：如果最佳匹配刚好在 `private:` 里，编译器先报“无法访问私有成员”，甚至根本不提示它已经被 `= delete`！
 3. **最后检查是否标记 `= delete`**：只有放到 `public:` 下，编译器才会跳过权限阻拦，直接报出精准的 `use of deleted function`。
 
 ```mermaid
@@ -366,7 +366,7 @@ public:
 
 - **排雷要点**：访问权限检查优先级高于删除状态检查；放进 `private:` 会掩盖“这个类禁止拷贝”的设计意图。
 
-### 4.2 踩坑 2：删了 `void*` 和 `char*`，却漏掉 `const` / `volatile` 修饰版本
+### 4.2 踩坑 2：删了 `void*` 和 `char*`，却漏掉 `const` `volatile` 修饰版本
 
 ```cpp
 // ❌ 错误写法：传入 const char* 或 const void* 依然能匹配主模板 T*！

@@ -114,7 +114,7 @@ struct trap_frame {
 
 ### 2.4 模块三：`kernel_entry` 汇编垫片与 `sscratch` 枢纽
 
-为了看清核心机理，我们把 `kernel_entry` 拆成**保存现场**与**恢复现场**两段来读（完整 31 条 `sw`/`lw` 见第 3 节）：
+为了看清核心机理，我们把 `kernel_entry` 拆成**保存现场**与**恢复现场**两段来读（完整 31 条 `sw` `lw` 见第 3 节）：
 
 ```c
 __attribute__((naked))
@@ -158,7 +158,7 @@ void handle_trap(struct trap_frame *f) {
 
 > [!note]- 🔎 进阶拓展：执行 `unimp` 时的硬件微步骤与浮点扩展边界
 > - **硬件微步骤**：CPU 译码器遇到 `0x00000000`（`unimp`）时立即抑制寄存器写回，在单周期内原子更新：`sepc = unimp 地址`、`scause = 2`、`stval = 0`、`sstatus.SPP = 1`（原为 S-Mode）、`sstatus.SIE = 0`（硬件自动关中断，防止在 `kernel_entry` 还没保存完时又被嵌套中断砸烂现场），随后将 `PC` 置为 `stvec`。
-> - **浮点/矢量扩展边界**：本课针对整数核（RV32I/IMAC）；若在 OS 中启用硬件浮点单元（RV32F/D），则需要在进程切换和异常中结合 `sstatus.FS` 脏位懒保存（Lazy Save）`f0~f31` 与 `fcsr`。
+> - **浮点 矢量扩展边界**：本课针对整数核（RV32I/IMAC）；若在 OS 中启用硬件浮点单元（RV32F/D），则需要在进程切换和异常中结合 `sstatus.FS` 脏位懒保存（Lazy Save）`f0~f31` 与 `fcsr`。
 
 ---
 

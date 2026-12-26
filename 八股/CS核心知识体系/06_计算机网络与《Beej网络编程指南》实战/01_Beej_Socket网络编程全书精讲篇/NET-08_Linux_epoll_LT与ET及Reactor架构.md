@@ -30,7 +30,7 @@ tags:
 > - **跨科联动**：[[OS-07_VFS_inode页缓存与WAL崩溃一致性]] · [[OS-06_死锁四大条件与锁序破环防线]]
 
 > [!note] 入门过渡与最低通关（就绪不等于完成，事件要绑定连接代数）
-> 如果唯一线程堵在客户 A 的阻塞 `recv` 上，已发来 `ab` 的客户 B 也被迫等待；全改非阻塞后盲目轮询又会空转烧 CPU。把多个 `fd` 交给 `poll`/`epoll` 集中等待、醒来只处理有通知的对象再回去等，就是**事件循环**。例如 `poll` 返回 `1` 表示有 `1` 个表项的 `revents` 非零（不是读到了 `1` 字节）；哪怕同时带多个标志也只算一个表项。
+> 如果唯一线程堵在客户 A 的阻塞 `recv` 上，已发来 `ab` 的客户 B 也被迫等待；全改非阻塞后盲目轮询又会空转烧 CPU。把多个 `fd` 交给 `poll` `epoll` 集中等待、醒来只处理有通知的对象再回去等，就是**事件循环**。例如 `poll` 返回 `1` 表示有 `1` 个表项的 `revents` 非零（不是读到了 `1` 字节）；哪怕同时带多个标志也只算一个表项。
 > - **最低通关**：能手填每轮事件后的剩余待发字节、`want_write`（写关注）和关闭状态，并说明为什么必须用连接代数（`generation`）过滤 `fd` 复用后的迟到旧事件。
 > - **可暂缓**：主从 Reactor 与多线程异步回调可在掌握单线程事件状态机后再深入。
 
@@ -47,12 +47,12 @@ Linux 2.5.44 引入的 `epoll` 彻底颠覆了这个模式——它把“每天�
 - **中断回调入车（就绪双链表 `rdllist`）**：网卡收到数据包触发软中断时，内核直接触发该 Socket 注册的回调函数 `ep_poll_callback`，在 $O(1)$ 时间内把该连接推进“待取件小推车（`rdllist`）”。
 - **按活跃数精准取件**：用户态调用 `epoll_wait()` 时，内核根本不遍历红黑树，只把 `rdllist` 里真正有事件的 $K$ 条连接拷回用户态，时间复杂度从 $O(N)$ 骤降为 **$O(K)$**！
 
-同时要看清 `epoll` 的两条工程边界：① **`epoll` 不能监控普通磁盘文件**（普通文件未实现 `poll` 回调，调 `epoll_ctl` 会报 `EPERM`，异步磁盘请用 `io_uring`）；② **`epoll` 是 Linux 专属系统调用**（macOS / FreeBSD 对应 `kqueue`，Windows 对应 `IOCP`）。
+同时要看清 `epoll` 的两条工程边界：① **`epoll` 不能监控普通磁盘文件**（普通文件未实现 `poll` 回调，调 `epoll_ctl` 会报 `EPERM`，异步磁盘请用 `io_uring`）；② **`epoll` 是 Linux 专属系统调用**（macOS FreeBSD 对应 `kqueue`，Windows 对应 `IOCP`）。
 
 > [!summary] ⚡ 核心结论
 > 1. **`epoll` 三大武器分工**：`epoll_create1` 创建内核 `eventpoll` 实例、`epoll_ctl` 以 $O(\log N)$ 增量维护**红黑树**、`epoll_wait` 以 $O(1)$ 检查并取回**就绪双链表 `rdllist`**。
 > 2. **LT（水平触发）vs ET（边缘触发）**：LT 只要缓冲区还有数据就会在下次 `epoll_wait` 重复提醒；ET 仅在数据新到达那一刻响一次，**强制要求绑定 `O_NONBLOCK` 并用 `while` 循环读到 `EAGAIN` 为止**。
-> 3. **写事件 `EPOLLOUT` 按需启停铁律**：Socket 发送缓冲区 99% 的时间都处于“未满可写”状态，常驻注册 `EPOLLOUT` 会导致 LT 模式下 CPU 100% 空转；只能在 `send()` 遇到短写 / `EAGAIN` 时临时注册，发完立即摘除。
+> 3. **写事件 `EPOLLOUT` 按需启停铁律**：Socket 发送缓冲区 99% 的时间都处于“未满可写”状态，常驻注册 `EPOLLOUT` 会导致 LT 模式下 CPU 100% 空转；只能在 `send()` 遇到短写 `EAGAIN` 时临时注册，发完立即摘除。
 > 4. **主从 Reactor 多核架构**：Main Reactor 专职 `accept4` 建链并按轮询分发，多个 Sub Reactor 线程各自独占一个 `epfd` 无锁处理连接的读写编解码，耗时业务交给独立 Worker 线程池。
 
 ---
@@ -83,7 +83,7 @@ flowchart TD
 - **ET（Edge-Triggered，边缘触发，注册时加 `EPOLLET`）**：`epoll_wait()` 一旦把该事件通知给你，就**绝不会再把它塞回 `rdllist`**！如果你这次只读了 `16` 字节就退出，剩下的 `27` 字节会永远烂在内核缓冲区里，除非对端又发来新的数据包再次触发网卡中断回调 `ep_poll_callback`。
 
 由此直接推导出 **ET 模式的生死编程铁律**：
-1. **必须将 `fd` 设为非阻塞（`O_NONBLOCK` / `SOCK_NONBLOCK`）**（若用阻塞 fd，最后一次调用 `recv` 发现没数据可读时线程会直接死锁卡死！）。
+1. **必须将 `fd` 设为非阻塞（`O_NONBLOCK` `SOCK_NONBLOCK`）**（若用阻塞 fd，最后一次调用 `recv` 发现没数据可读时线程会直接死锁卡死！）。
 2. **必须用 `while (true)` 循环调用 `recv()` 或 `accept4()`，一直读到返回 `-1` 且 `errno == EAGAIN`（或 `EWOULDBLOCK`）为止**，代表内核缓冲区此刻已被彻底抽干！
 
 ### 2.3 四种 I/O 多路复用模型终极对比
@@ -129,35 +129,46 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] **`epoll` 与 `accept4` 是 Linux 专属接口**（macOS/BSD 用 `kqueue`，Windows 用 IOCP / `WSAPoll`）；本节同时覆盖主实验与章末 `## 巩固自测与动手改写` 纯内存事件循环模型。
+> [!note] **`epoll` 与 `accept4` 是 Linux 专属接口**（macOS BSD 用 `kqueue`，Windows 用 IOCP `WSAPoll`）。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `epoll_create1`（创建 epoll 实例）
+```cpp
+#include <sys/epoll.h> // Linux 专属
+int epfd = epoll_create1(EPOLL_CLOEXEC); // 失败 -1 置 errno
+```
+创建内核红黑树与就绪双向链表并返回 `epfd`；`EPOLL_CLOEXEC` 在 `exec` 时自动关闭防泄漏。替代老旧 `epoll_create(size)`，用完须 `close(epfd)`。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `epoll_create1(flags)` | `<sys/epoll.h>`（**Linux 专属**） | 创建 epoll 实例（内核红黑树 + 就绪双向链表）并返回 `epfd`。常用 `flags=EPOLL_CLOEXEC`（`exec` 时自动关闭防泄漏）。**失败 `-1` 置 `errno`**。 | 替代老旧 `epoll_create(size)`（`size` 自 Linux 2.6.8 起已忽略但仍须 `> 0`）。用完须 `close(epfd)`。 |
-| `epoll_ctl(epfd, op, fd, event)` | `<sys/epoll.h>`（Linux 专属） | 增/改/删关注事件：`op` 取 `EPOLL_CTL_ADD` / `EPOLL_CTL_MOD` / `EPOLL_CTL_DEL`。**成功 `0`，失败 `-1` 置 `errno`**（重复添加 `EEXIST`、未注册 `ENOENT`）。 | Linux 2.6.9+ 下 `EPOLL_CTL_DEL` 的 `event` 可传 `nullptr`。**销毁连接应先 `DEL` 再 `close(fd)`**，防多进程/重复 `dup` 导致幽灵事件。 |
-| `epoll_wait(epfd, events, maxevents, timeout_ms)` | `<sys/epoll.h>`（Linux 专属） | 阻塞等待就绪事件，只把**真正就绪**的 `n` 项拷入 `events` 数组（`O(活跃数)`）。`timeout_ms=-1` 永久等待，`0` 非阻塞。**返回就绪数 `n`；`0` 超时；`-1` 失败（`EINTR` 应重试）**。 | `events` 是输出缓冲，无需每次重新传入全量监听表；`maxevents` 必须 `> 0`。 |
-| `EPOLLIN` / `EPOLLOUT` / `EPOLLET` / `EPOLLRDHUP` / `EPOLLHUP` / `EPOLLERR` | `<sys/epoll.h>`（Linux 专属） | `EPOLLIN` 可读；`EPOLLOUT` 可写；`EPOLLET` **边缘触发**（仅状态跳变通知 1 次）；`EPOLLRDHUP` 对端半关闭（`FIN`）；`EPOLLHUP`/`EPOLLERR` 强制上报挂断与错误。 | **`EPOLLET` 必须配非阻塞 fd 并循环 `accept`/`recv` 到 `EAGAIN`！** 切忌常驻注册 `EPOLLOUT`（发送缓冲未满会疯狂空转），应按需 `MOD` 开启、写完即关。 |
-| `accept4(lfd, addr, addrlen, flags)` | `<sys/socket.h>`（**Linux 扩展**） | 比 `accept()` 多一次原子标志设置：传 `SOCK_NONBLOCK \| SOCK_CLOEXEC` 省去额外 `fcntl()` 系统调用。**失败 `-1` 置 `errno`**（`EAGAIN` 表示队列已接空）。 | `socket()` 同样支持直接 `SOCK_STREAM \| SOCK_NONBLOCK \| SOCK_CLOEXEC`。非 Linux 平台须改用 `accept` + `fcntl`。 |
-| `send` / `recv` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `connect` | `<sys/socket.h>`（POSIX） | TCP 建连与收发。ET 模式下 `recv` 须循环到 `EAGAIN`/`EWOULDBLOCK` 或 `0`(EOF)；`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`。 | 若某 `fd` 提前被关闭且号被新连接复用，事件循环应结合逻辑 `generation` 代数过滤陈旧通知（见章末模型）。 |
-| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | 启动同步管道、关闭描述符与收尾等待。 | — |
-| `signal(SIGPIPE, SIG_IGN)` / `htonl` / `htons` / `INADDR_LOOPBACK` | `<csignal>` / `<arpa/inet.h>` / `<netinet/in.h>` | 忽略 `SIGPIPE` 与回环地址大端转换。 | — |
-| `std::vector<epoll_event>` | `<vector>`（C++11） | 就绪事件输出数组（`events.data()`、`events.size()`）。 | 可在 `n == events.size()` 时适度扩容。 |
-| `std::string`（`append`/`empty`/`data`/`size`/`clear`） / `std::atomic<bool>` / `std::thread` / `errno` | `<string>` / `<atomic>` / `<thread>` / `<cerrno>` | 收集分批 `recv` 字节（`received.append(buf, r)`）、原子退出标志与工作线程。 | — |
-| `std::min` / `std::logic_error` | `<algorithm>` / `<stdexcept>` | 章末 C++17 纯内存事件循环模型使用（`std::min<std::size_t>(1, remaining)` 模拟 1B 短写）。 | — |
+### `epoll_ctl`（增 改 删关注事件）
+```cpp
+#include <sys/epoll.h> // Linux 专属
+epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev); // op: ADD MOD DEL
+```
+成功 `0`，失败 `-1` 置 `errno`（重复添加 `EEXIST`、未注册 `ENOENT`）。Linux 2.6.9+ 下 `EPOLL_CTL_DEL` 的 `event` 可传 `nullptr`。**销毁连接应先 `DEL` 再 `close(fd)`**。
 
-### 命令与参数拆解表
+### `epoll_wait` 与事件掩码（`EPOLLET` 等）
+```cpp
+#include <sys/epoll.h> // Linux 专属
+int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), -1);
+```
+只把真正就绪的 `n` 项拷入 `events`（`O(活跃数)`）；返回 `0` 超时、`-1` 失败（`EINTR` 应重试）。`EPOLLET` 为**边缘触发**（仅状态跳变通知 1 次），**必须配非阻塞 fd 并循环 `accept` `recv` 到 `EAGAIN`**。切忌常驻注册 `EPOLLOUT`，应按需 `MOD` 开启、写完即关。`EPOLLRDHUP` 表示对端半关闭（`FIN`），`EPOLLHUP` `EPOLLERR` 强制上报。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-08 && cd ~/cs-lab/net-08` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o epoll_et` 输出名。 | 仅限 **Linux**（含 WSL2）编译运行；Windows 原生无法找到 `<sys/epoll.h>`。 |
-| `./epoll_et` | 运行实验，验证 1 次 `epoll_wait` 唤醒后内层 `while` 分 3 次 `recv`（16+16+11）排干 43B 并遇 `EAGAIN` 退出。 | 编译章末 C++17 纯内存事件循环模型用 `-std=c++17`，跨平台可跑。 |
+### `accept4`（原子设置非阻塞的 accept）
+```cpp
+#include <sys/socket.h> // Linux 扩展
+int cfd = accept4(lfd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+```
+省去额外的 `fcntl()` 系统调用，失败返回 `-1`（`EAGAIN` 表示全连接队列已接空）。非 Linux 平台须改用 `accept` + `fcntl`。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 其余复用接口与编译命令
+`send` `recv` `pipe` `signal` `std::vector<epoll_event>` `std::string` `std::atomic<bool>` `std::thread` 详见 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]] 与 [[NET-05_非阻塞IO_select与多人广播聊天室]]。
+```bash
+mkdir -p ~/cs-lab/net-08 && cd ~/cs-lab/net-08
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
+./epoll_et
+```
+仅限 **Linux**（含 WSL2）编译运行；Windows 原生无 `<sys/epoll.h>`。章末 C++17 纯内存事件循环模型使用 `-std=c++17`，可跨平台运行。
 
 ---
 
@@ -439,8 +450,8 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 
 ### 4.3 踩坑 3：`POLLHUP` 直接丢弃待发缓冲、忽略 `epoll_ctl` 失败与裸指针判代数
 
-- **`POLLHUP` 与可读可共存，EOF 后仍需排空待发响应**：`POLLERR`/`POLLHUP`/`POLLNVAL` 即使未订阅也可能出现在 `revents`；应先按非阻塞结果读完可用字节，且若待发队列尚未写空，不能立刻丢弃关闭连接。
-- **`epoll_ctl` 并非永不失败**：`ADD`/`MOD`/`DEL` 都有错误返回值，必须检查并按失败路径清理资源。
+- **`POLLHUP` 与可读可共存，EOF 后仍需排空待发响应**：`POLLERR` `POLLHUP` `POLLNVAL` 即使未订阅也可能出现在 `revents`；应先按非阻塞结果读完可用字节，且若待发队列尚未写空，不能立刻丢弃关闭连接。
+- **`epoll_ctl` 并非永不失败**：`ADD` `MOD` `DEL` 都有错误返回值，必须检查并按失败路径清理资源。
 - **不能先解引用已释放裸指针再读 `generation`**：`fd` 会被系统复用，生产环境应通过“稳定槽位表 + 代数 `generation`”验证逻辑连接身份，绝不能把已 `delete` 对象的裸指针留在 `data.ptr` 中等待迟到事件来解引用。
 - **`poll` 被 `EINTR` 打断要按绝对截止时间重算剩余 `timeout_ms`**，防止每次重置相对时长造成总等待无限拉长。
 
@@ -456,7 +467,7 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 > 1. **红黑树选型原因与 `epoll_wait()` 复杂度**：
 >    - 监控的连接数可能从几十条动态伸缩到上百万条。哈希表在百万级扩容（Rehash）时会产生巨大的瞬间延迟毛刺，而低连接数时预分配大桶又浪费内核内存；红黑树按需分配节点，增删改查严格上界 $O(\log N)$（$10^6$ 连接仅需约 20 次指针比较），延迟极其平稳。
 >    - **最关键的是：`epoll_wait()` 根本不查红黑树！** 红黑树只在 `epoll_ctl(ADD/MOD/DEL)` 时使用；`epoll_wait()` 只以 $O(1)$ 检查就绪双链表 `rdllist`。
-> 2. **为什么 Redis / Muduo 偏爱 LT 及 ET 的饥饿陷阱**：
+> 2. **为什么 Redis Muduo 偏爱 LT 及 ET 的饥饿陷阱**：
 >    - 在业务每次准备 `64KB` 读缓冲区（或使用 `readv` 栈上扩充技巧）时，绝大多数普通 RPC 请求一次 `read` 就已经读空了，此时 LT 和 ET 的系统调用次数完全一样；但 LT 少写一层死循环，且绝不会因为少读一次就导致连接永久假死，工程可维护性极高。
 >    - **ET 的饥饿风险**：如果某一条连接在对端死命狂发几十 GB 数据流，服务端在 `while (true)` 里将永远读不到 `EAGAIN`，导致 Reactor 线程被这一条连接独占卡死，同线程上的其他几千条连接全部饿死！因此工业级 ET 实现必须给单轮循环设置**最大读取字节配额（如 `64KB`）**，达到配额即使没读到 `EAGAIN` 也主动让出，并利用 `EPOLL_CTL_MOD` 重新触发下一轮。
 > 3. **One Loop Per Thread 的压倒性优势**：
@@ -474,10 +485,10 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 
 ## 巩固自测与动手改写
 
-### 非阻塞事件循环与代数过滤教学机制模型（单线程确定性脚本，非真实 `poll`/`epoll` 实测）
+### 非阻塞事件循环与代数过滤教学机制模型（单线程确定性脚本，非真实 `poll` `epoll` 实测）
 
 > [!warning] 实验边界说明
-> 下面的代码是**纯单线程确定性就绪事件教学机制模型**（用预设事件列表模拟可读、短写 1 字节、EOF 与旧代数迟到事件，**不是 `poll`/`epoll` 封装或真实 I/O 实测，也不是完整 ET 循环**），专门用于练熟“跨事件保存偏移、按需开关 `want_write`、代数过滤旧事件”的状态机。
+> 下面的代码是**纯单线程确定性就绪事件教学机制模型**（用预设事件列表模拟可读、短写 1 字节、EOF 与旧代数迟到事件，**不是 `poll` `epoll` 封装或真实 I/O 实测，也不是完整 ET 循环**），专门用于练熟“跨事件保存偏移、按需开关 `want_write`、代数过滤旧事件”的状态机。
 
 **预测**：已经写出 `a`（`pending="ab", offset=1`）后，先收到旧版本 `generation=6` 的可写通知，紧接着当前版本 `generation=7` 读到 EOF。还要等几次有效写通知才能关闭？
 
@@ -492,13 +503,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra net08_epoll_et.cpp -o epoll_et
 
 #### 事件轨迹与状态变化表
 
-| 事件序号 | 输入 `(gen, R, W)` | `pending` / `offset` | `sent` | `want_write` | `read_eof` / `closed` | 行为说明 |
+| 事件序号 | 输入 `(gen, R, W)` | `pending` `offset` | `sent` | `want_write` | `read_eof` `closed` | 行为说明 |
 | :---: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 1 | `(7, true, false)` | `"ab"` / `0` | `""` | `true` | `false / false` | `readable()` 连读 `"a"`、`"b"` 直到遇 `again` 停止。 |
-| 2 | `(7, false, true)` | `"ab"` / `1` | `"a"` | `true` | `false / false` | `writable()` 短写 `"a"`，`offset < 2`，保持写关注。 |
-| 3 | `(6, true, true)` | `"ab"` / `1` | `"a"` | `true` | `false / false` | `6 != 7` 命中陈旧代数过滤，`++stale`（变为 `1`），不推任何状态。 |
-| 4 | `(7, true, false)` | `"ab"` / `1` | `"a"` | `true` | `true / false` | 读到 `eof` 置 `read_eof=true`，但 `want_write` 仍为真暂不关闭。 |
-| 5 | `(7, false, true)` | `""` / `0` | `"ab"` | `false` | `true / true` | 排出 `"b"` 后清空缓冲、取消写关注，满足 `read_eof && !want_write` 关闭。 |
+| 1 | `(7, true, false)` | `"ab"` `0` | `""` | `true` | `false / false` | `readable()` 连读 `"a"`、`"b"` 直到遇 `again` 停止。 |
+| 2 | `(7, false, true)` | `"ab"` `1` | `"a"` | `true` | `false / false` | `writable()` 短写 `"a"`，`offset < 2`，保持写关注。 |
+| 3 | `(6, true, true)` | `"ab"` `1` | `"a"` | `true` | `false / false` | `6 != 7` 命中陈旧代数过滤，`++stale`（变为 `1`），不推任何状态。 |
+| 4 | `(7, true, false)` | `"ab"` `1` | `"a"` | `true` | `true / false` | 读到 `eof` 置 `read_eof=true`，但 `want_write` 仍为真暂不关闭。 |
+| 5 | `(7, false, true)` | `""` `0` | `"ab"` | `false` | `true / true` | 排出 `"b"` 后清空缓冲、取消写关注，满足 `read_eof && !want_write` 关闭。 |
 
 ```cpp
 // C++17：单线程、确定性就绪事件模拟（教学机制模型，无真实 poll/epoll）。
@@ -657,6 +668,50 @@ int main() {
 | EX |  |  |  |
 
 > 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] `epoll` 的三个核心系统调用是什么？各自负责什么职责？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`epoll_create1()` 创建内核事件表实例返回 `epfd`；`epoll_ctl()` 增删改要监控的描述符及其事件；`epoll_wait()` 阻塞等待并只把**已就绪**的事件拷回用户态数组。
+> - **原理解释**：三者均在 Linux 专属头文件 `<sys/epoll.h>` 中（macOS 用 `kqueue`，Windows 用 `IOCP` 或 `WSAPoll`）。把“注册监听”和“等待就绪”拆成两个步骤，是 `epoll` 避免每次循环都重复拷贝全量 fd 集合的关键设计。使用 `epoll_create1(EPOLL_CLOEXEC)` 可以避免在 `fork+exec` 时意外泄漏 `epfd`。
+> - **常见误区**：把 `epoll` 当成跨平台 POSIX 标准接口；它是 Linux 内核独有的机制，无法在原生 Windows 上直接编译。
+
+### 2. [易混辨析] `epoll` 的 LT（水平触发）和 ET（边缘触发）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：LT（Level Triggered，默认）只要缓冲区还有数据可读或可写空间，每次 `epoll_wait()` 都会继续通知；ET（Edge Triggered，加 `EPOLLET`）只在状态**从无到有变化**那一刻通知一次。
+> - **原理解释**：打个比方：缓冲区有 10KB 数据而你只读了 4KB，剩下 6KB。在 LT 下，下一轮 `epoll_wait()` 会立刻再告诉你“它还可读”；在 ET 下，只要没有**新的**数据再到达，内核就不会再通知你，剩下的 6KB 会一直卡在缓冲区里无人处理。因此 LT 容错率高、不易漏事件，而 ET 通知次数更少但编码要求更严格。
+> - **常见误区**：以为开启了 ET 模式后 `epoll_wait()` 就只支持一次读完全部字节；内核并不管你读了多少，它只按状态边沿触发。
+
+### 3. [机制追问] 为什么 `epoll` 的 ET 模式**必须**配合非阻塞 I/O 使用？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为在 ET 下你必须用 `while` 循环一口气把数据读空（直到 `read/recv` 返回 `-1` 且 `errno == EAGAIN`）；如果套接字是阻塞的，读空后下一次 `recv()` 会直接把整个事件循环线程永久卡死。
+> - **原理解释**：同理，在 ET 下调用 `accept()` 处理监听套接字也必须循环 `accept()` 到 `EAGAIN`，否则同时到达两个连接可能只通知一次、漏掉第二个连接。在写方向上（`EPOLLOUT`）也是如此，只有当 `send()` 遇到 `EAGAIN`（写不进去了）才说明缓冲区已满，需要注册/等待下一次 `EPOLLOUT`。
+> - **常见误区**：在 ET 模式下只调用一次 `recv(fd, buf, 4096, 0)` 就返回事件循环，遇到超过 4KB 的消息后半段就会彻底卡死直到超时。
+
+### 4. [基础必答] 为什么 `epoll_wait()` 获取就绪事件的时间复杂度是 $O(k)$（$k$ 为活跃连接数）而不是 $O(N)$（$N$ 为总连接数）？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为 `epoll` 在内核中通过**事件回调（Callback）**机制把刚就绪的 `epitem` 直接挂进一个**就绪链表（`rdllist`）**，`epoll_wait()` 只需要检查并拷出这条就绪链表里的元素，根本不需要遍历全部注册连接。
+> - **原理解释**：当通过 `epoll_ctl(ADD)` 把某 `fd` 挂入内核红黑树时，内核同时向该 `fd` 底层设备等待队列注册了回调；网卡数据到达驱动并递交协议栈后，回调触发将该项放入就绪链表并唤醒等待的 `epoll_wait()`。因此即便总连接有 10 万条，只要活跃的只有 100 条，`epoll_wait()` 的工作量就只和 100 成正比。
+> - **常见误区**：误以为 `epoll` 是靠“用户态和内核态用 `mmap` 共享整张红黑树”来提速的；实际 Linux `epoll_wait()` 仍然是通过 `copy_to_user` 把就绪的 `epoll_event` 数组拷回用户空间（只是数量是 $k$ 而不是 $N$）。
+
+### 5. [基础必答] 什么是 Reactor 模式？单 Reactor 与主从 Reactor 是怎么分工的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Reactor（反应堆）是“事件多路分发器 + 非阻塞 I/O + 回调处理器”的架构模式；**主从 Reactor** 把“接收新连接（Main Reactor）”和“处理已连接收发（Sub Reactor）”拆到不同事件循环线程，充分利用多核 CPU。
+> - **原理解释**：在主从 Reactor（如 Netty Muduo Nginx 等常见模型）中，主线程的 `epfd` 只盯监听套接字 `listen_fd`，一旦 `accept()` 拿到新 `conn_fd` 就按轮询分发给某个从线程的 `epfd`；之后的读写、编解码与连接生命周期全由该从线程独立负责，无需在连接数据路径上加全局锁。
+> - **常见误区**：以为 Reactor 模式本身就能加速 CPU 密集型计算；若业务回调耗时很长，仍应投递给后端工作线程池，避免阻塞 Sub Reactor 的事件循环。
 
 <!-- cs-navigation-start -->
 ---

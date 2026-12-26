@@ -49,7 +49,7 @@ tags: [OS1K, PCB, 上下文切换, switch_context, yield, RISC-V]
 很多同学会困惑：在 [[OS1K-04_CSR寄存器stvec与trap_frame现场保存]] 中，异常处理入口 `kernel_entry` 明明拼死保存了全部 **31 个通用寄存器**，为什么到了进程切换 `switch_context` 却只保存 **13 个**？
 
 根本原因在于**“被动突袭”与“主动函数调用”的天壤之别**：
-- **异常/中断是“被动突袭”**：硬件可能在任意两条汇编指令之间打断程序，此时临时寄存器 `t0~t6` 和参数寄存器 `a0~a7` 里全都是正在运算的中间结果，因此 `kernel_entry` 必须把 31 个寄存器一网打尽。
+- **异常 中断是“被动突袭”**：硬件可能在任意两条汇编指令之间打断程序，此时临时寄存器 `t0~t6` 和参数寄存器 `a0~a7` 里全都是正在运算的中间结果，因此 `kernel_entry` 必须把 31 个寄存器一网打尽。
 - **`switch_context` 是“主动 C 函数调用”**：进程通过调用 `yield() -> switch_context()` 主动让出 CPU。根据 RISC-V 调用约定（ABI），C 编译器在生成 `call switch_context` 指令时，**默认 `t0~t6` 和 `a0~a7` 会被子函数破坏**（Caller-Saved），早已把重要变量转移到了栈或 `s0~s11` 中。因此 `switch_context` 只要守规矩保住 **被调用者保存寄存器（`ra` + `s0~s11`，共 13 个）** 即可！
 
 | 对比维度 | `kernel_entry` (`trap_frame`) | `switch_context` |
@@ -396,7 +396,7 @@ clang -std=c11 -O2 -g3 --target=riscv32-unknown-elf -ffreestanding -nostdlib \
 
 #### 步骤 3：使用 `llvm-objdump` 检查 `switch_context` 生成的机器码
 
-- **这一步干什么**：反汇编 `kernel.elf`，确认 `switch_context` 没有被编译器塞入多余的序言/尾声指令。
+- **这一步干什么**：反汇编 `kernel.elf`，确认 `switch_context` 没有被编译器塞入多余的序言 尾声指令。
 
 ```bash
 llvm-objdump -d kernel.elf | grep -A 32 "<switch_context>:"
@@ -463,7 +463,7 @@ PANIC: kernel_proc.c:164: all runnable processes exited, back to idle_proc!
 
 **1. 在 `yield()` 环形扫描时，判断条件为什么是 `p->state == PROC_RUNNABLE && p->pid > 0`？去掉 `p->pid > 0` 会怎样？**
 **2. 如果在 `proc_a_entry` 里定义一个 16KB 的局部变量 `char buf[16384]`，会发生什么？**
-**3. 面试高频：用户态协程（如 Go Goroutine / C++ 有栈协程）的切换和本课的 `switch_context` 有什么异同？**
+**3. 面试高频：用户态协程（如 Go Goroutine C++ 有栈协程）的切换和本课的 `switch_context` 有什么异同？**
 ---
 
 > [!tip]- 💡 点击查看解析

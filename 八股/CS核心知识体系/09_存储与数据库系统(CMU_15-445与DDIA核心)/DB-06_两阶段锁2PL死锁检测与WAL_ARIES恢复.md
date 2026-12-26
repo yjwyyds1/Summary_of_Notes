@@ -23,10 +23,10 @@ tags:
   - cmu-15445
 ---
 
-# DB-06：两阶段锁 (2PL)、死锁检测与 WAL / ARIES 恢复概念
+# DB-06：两阶段锁 (2PL)、死锁检测与 WAL ARIES 恢复概念
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你能彻底搞懂 **Strict 2PL 与 Strong Strict 2PL 的放锁区别**、如何用 **等待图（Wait-For Graph）与时间戳预防（Wait-Die / Wound-Wait）** 治理死锁，并亲手写出 **Steal + No-Force** 下基于 **WAL + ARIES（含 CLR 补偿日志）** 的内存恢复概念模拟器（没有真实磁盘持久化）。
+> 学完本课，你能彻底搞懂 **Strict 2PL 与 Strong Strict 2PL 的放锁区别**、如何用 **等待图（Wait-For Graph）与时间戳预防（Wait-Die Wound-Wait）** 治理死锁，并亲手写出 **Steal + No-Force** 下基于 **WAL + ARIES（含 CLR 补偿日志）** 的内存恢复概念模拟器（没有真实磁盘持久化）。
 > - **上一课**：[[DB-05_事务ACID隔离级别与MVCC_ReadView]] ｜ **下一课**：模块完结（建议回顾 [[DB-01_关系模型SQL执行顺序JOIN与窗口函数]]）
 > - **跨学科联动**：[[ALGO-09_图论BFS_DFS拓扑排序Dijkstra与MST]]（等待图有向图三色判环）、Linux ext4 Journaling
 
@@ -59,8 +59,8 @@ tags:
 **核心思路**：采用 **Steal（允许偷刷未提交脏页腾内存）+ No-Force（提交时不强刷数据页）**，配合 **WAL（预写日志）** 顺序追加几十字节日志落盘，断电后交由 **ARIES 算法** 按“分析 $\rightarrow$ 重演历史 $\rightarrow$ 逆序撤销”三步精确还原。
 
 > [!summary] ⚡ 核心结论
-> 1. **Strict 2PL (S2PL)**：在 2PL 基础上把 X 锁持有到提交/回滚结束；**Strong Strict 2PL (SS2PL / Rigorous 2PL)** 把 S 与 X 锁都保留到结束。两者不要混用。
-> 2. **死锁治理双路线**：**死锁检测**用 Wait-For Graph 有向图三色 DFS 判环并回滚代价最小者；**死锁预防**靠事务启动时间戳打破环路（**Wait-Die** 非抢占 / **Wound-Wait** 抢占）。
+> 1. **Strict 2PL (S2PL)**：在 2PL 基础上把 X 锁持有到提交 回滚结束；**Strong Strict 2PL (SS2PL Rigorous 2PL)** 把 S 与 X 锁都保留到结束。两者不要混用。
+> 2. **死锁治理双路线**：**死锁检测**用 Wait-For Graph 有向图三色 DFS 判环并回滚代价最小者；**死锁预防**靠事务启动时间戳打破环路（**Wait-Die** 非抢占 **Wound-Wait** 抢占）。
 > 3. **WAL 两条铁律**：① **脏页刷盘（Steal）前**，修改它的日志记录必须先落盘（保证能 Undo）；② **事务返回 Commit 成功前**，它的所有日志记录直至 `COMMIT` 必须先 `fsync` 落盘（保证能 Redo）。
 > 4. **ARIES 三步曲**：**Analysis**（扫描识别未提交 Loser 事务与脏页表 DPT）$\rightarrow$ **Redo**（从最小 `recLSN` 起重演全部历史，幂等跳过 `pageLSN >= logLSN`）$\rightarrow$ **Undo**（逆序回滚 Loser，并写只做不撤的 **CLR** 防二次断电）。
 
@@ -75,10 +75,10 @@ tags:
 | 协议 | 首次释放锁之后 | X 锁何时释放 | S 锁何时释放 |
 | --- | --- | --- | --- |
 | Basic 2PL | 不再取得新锁 | 可在结束前释放 | 可在结束前释放 |
-| Strict 2PL / S2PL | 仍遵守 2PL | 提交/回滚结束后 | 可在结束前释放，但须遵守 2PL |
-| Strong Strict 2PL / SS2PL / Rigorous | 所有锁都在结束时释放 | 结束后 | 结束后 |
+| Strict 2PL S2PL | 仍遵守 2PL | 提交 回滚结束后 | 可在结束前释放，但须遵守 2PL |
+| Strong Strict 2PL SS2PL Rigorous | 所有锁都在结束时释放 | 结束后 | 结束后 |
 
-只给现有行加锁不自动防幻读；要讨论可串行化范围查询，还需谓词/范围等锁定资源。下图的“一次性释放全部锁”画的是 SS2PL。
+只给现有行加锁不自动防幻读；要讨论可串行化范围查询，还需谓词 范围等锁定资源。下图的“一次性释放全部锁”画的是 SS2PL。
 
 两阶段锁（Two-Phase Locking）把事务生命周期切分为**成长阶段（Growing Phase，只能申请锁）**和**缩减阶段（Shrinking Phase，只能释放锁）**。
 
@@ -107,7 +107,7 @@ flowchart TD
 
 注意看 `IX` 与 `IX` 是 **✅ 兼容** 的：因为两个事务各自打算改表里的某一行，在表级并不冲突，真正的冲突下放到它们争夺同一行 `X` 锁时才拦截！
 
-### 2.2 死锁检测（Wait-For Graph）与死锁预防（Wait-Die / Wound-Wait）
+### 2.2 死锁检测（Wait-For Graph）与死锁预防（Wait-Die Wound-Wait）
 
 一旦锁必须持有到提交才放，事务 $T_1$ 锁住 $A$ 等 $B$、事务 $T_2$ 锁住 $B$ 等 $A$，就会陷入永久互等。数据库有两种破解方案：
 
@@ -181,37 +181,37 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数
 
-> [!note] 本节覆盖实验 1（等待图死锁检测）、实验 2（内存 `MiniARIES` 模拟器）、踩坑 SQL/`my.cnf` 配置，以及章末 `## 巩固自测与动手改写` 中的 C++17 单键 WAL 文件前缀恢复模型。
+> [!note] 本节覆盖死锁检测实验、内存 `MiniARIES` 模拟器、MySQL 配置及章末 C++17 单键 WAL 文件模型。通用容器见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-### 头文件与 API 速查表
+### 死锁检测与 ARIES 核心接口
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::unordered_map<K, V>`（`find`/`end`/`erase`/`[]`/`at`） | `<unordered_map>`（C++11） | 等待图邻接表 `wait_for_`、活跃事务表 `att` 与磁盘页表 `disk_pages_`。 | **DFS 里查出边必须用 `find(u)`**，禁写 `wait_for_[u]`（会插入空节点触发 rehash 让外层迭代失效崩溃！）。`at(k)` 不存在抛 `out_of_range`。 |
-| `std::unordered_set<int>`（`insert`/`erase`/`count`） | `<unordered_set>`（C++11） | 三色 DFS 的 `vis`（灰+黑）与 `on_stack`（灰色递归栈）。`erase(u)` 退栈染黑。 | — |
-| `std::vector<T>`（`push_back`/`at`/`size`/`rbegin`/`rend`） | `<vector>`（C++11） | 存储邻接列表与 `wal_` 日志序列；`rbegin()`/`rend()` 实现 LIFO 逆序回滚。 | `wal_.at(lsn - 1)` 带越界检查；`lsn` 从 `1` 起编。 |
-| `std::string_view` / `std::string` / `std::to_string` | `<string_view>`（C++17）、`<string>`（C++11） | `WaitDie`/`WoundWait` 零拷贝返回静态裁决文案；章末模型用 `std::string` 存储日志与编号拼接。 | — |
-| `uint64_t` / `assert` | `<cstdint>` / `<cassert>` | 单调递增 `LSN` 与验证断言。 | — |
-| `std::filesystem`（`temp_directory_path`/`create_directory`/`remove`/`std::error_code`） | `<filesystem>`（**C++17**，章末 WAL 模型） | 创建唯一临时目录并在 `~Scratch()` 清理精确路径。`create_directory` 已存在返回 `false`；`remove(path, ec)` 不抛异常。 | 析构函数中务必使用带 `std::error_code` 重载的 `remove`，防止抛异常导致 `std::terminate()`；`remove` 不递归删除。 |
-| `std::ofstream` / `std::ifstream`（`std::ios::binary`/`flush`/`close`/`bad`） | `<fstream>`（C++11，章末 WAL 模型） | 二进制模式写/读临时 `journal.txt`（避免 Windows `\n`↔`\r\n` 换行转换）。 | **`flush()`/`close()` 不等于 Linux `fsync(fd)` 或 Windows `FlushFileBuffers`（不保掉电持久性）！** Windows 上删文件前务必先 `in.close()` 释放句柄。 |
-| `std::istreambuf_iterator<char>` | `<iterator>`（C++11，章末 WAL 模型） | 一行读完整个二进制文件流到 `std::string`。 | 最令人痛心的解析坑（Most Vexing Parse）：外层多加一对括号 `((std::istreambuf_iterator<char>(in)), ...)`，否则被误解析成函数声明！ |
-| `std::istringstream` | `<sstream>`（C++11，章末 WAL 模型） | 按空白字符分词解析单行日志 `tx op key value` 并检查多余 `extra` token。 | — |
-| `std::optional` / `std::pair` / `std::make_pair` / `std::runtime_error` | `<optional>` / `<utility>` / `<stdexcept>`（C++17） | `pending` 暂存未提交 `SET`、`visible` 存已提交值（`.reset()` 清空）；遇坏日志头或孤立 `COMMIT` 抛 `runtime_error`。 | — |
+- `std::unordered_map` `std::unordered_set`（`<unordered_map>` `<unordered_set>` C++11）：等待图邻接表与三色 DFS（`vis` `on_stack`）。DFS 里查出边**必须用 `find(u)`**，禁写 `wait_for_[u]`（会插入空节点触发 rehash 使迭代失效）。
+- `std::vector::rbegin()` `rend()` `at()`（`<vector>`）：逆序 LIFO 回滚与带越界检查的日志下标访问。
+- 其余 `std::string_view` `std::optional` `std::runtime_error` `uint64_t` `assert` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-### 命令、SQL 与 MySQL 配置拆解表
+### `std::filesystem` 与文件流（章末 WAL 模型）
 
-| 命令 / 参数 / SQL / 配置项 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/db-06 && cd ~/cs-lab/db-06` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra exp1_deadlock.cpp -o exp1_deadlock && ./exp1_deadlock` | 编译并运行等待图死锁检测实验（亦兼容 `-std=c++17`）。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra exp2_aries.cpp -o exp2_aries && ./exp2_aries` | 编译并运行 ARIES 内存恢复模拟器。 | 编译章末 C++17 文件模型用 `-std=c++17`（部分老 GCC 8 需加 `-lstdc++fs`）。 |
-| `LEAST(:from_id, :to_id)` / `GREATEST(:from_id, :to_id)` + `SELECT ... FOR UPDATE` | MySQL/PostgreSQL 标量函数：取两 ID 较小/较大者，强制所有转账事务**按主键升序加锁**打破循环等待死锁。 | `:from_id` 是 SQL 命名占位符示意，实际业务用预编译绑定参数。 |
-| `innodb_flush_log_at_trx_commit = 1` | MySQL `my.cnf` 参数：每次事务提交成功前确保 Redo Log 写盘并 `fsync`（可通过 Group Commit 合并）。 | **禁在核心账务库设为 `0`**（每秒刷一次，崩溃丢已提交事务）。 |
-| `sync_binlog = 1` | MySQL `my.cnf` 参数：每个提交组提交前对 Binlog 调用 `fsync` 落盘，保证主从一致与 PITR。 | 与上面一项合称生产交易库必须开启的“**双 1**”配置。 |
+- `std::filesystem`（`<filesystem>` **C++17**）：创建唯一临时目录并在析构中使用带 `std::error_code` 重载的 `remove(path, ec)`（不抛异常，防止析构抛异常触发 `std::terminate()`）。
+- `std::ofstream` `std::ifstream`（`<fstream>`，配 `std::ios::binary`）：二进制模式避免 Windows 换行转换。**`flush()` `close()` 不等于 Linux `fsync(fd)` 或 Windows `FlushFileBuffers`（不保掉电持久性）**；Windows 删文件前务必先 `in.close()`。
+- `std::istreambuf_iterator<char>`（`<iterator>`）：外层多加一对括号 `((std::istreambuf_iterator<char>(in)), ...)` 避免 Most Vexing Parse。
+- `std::istringstream`（`<sstream>`）：按空白分词解析 `tx op key value` 并检查多余 token。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### SQL 防死锁与 MySQL “双 1” 配置
+
+- `LEAST(:from_id, :to_id)` `GREATEST(:from_id, :to_id)` + `SELECT ... FOR UPDATE`：强制转账事务按主键升序加锁，打破循环等待。
+- `innodb_flush_log_at_trx_commit = 1` + `sync_binlog = 1`（`my.cnf`）：核心账务库必须开启的“双 1”，分别确保每次提交前 Redo Log 与 Binlog 调用 `fsync` 落盘。
+
+### 本章编译与运行命令
+
+```bash
+mkdir -p ~/cs-lab/db-06 && cd ~/cs-lab/db-06
+g++ -std=c++20 -O2 -Wall -Wextra exp1_deadlock.cpp -o exp1_deadlock && ./exp1_deadlock
+g++ -std=c++20 -O2 -Wall -Wextra exp2_aries.cpp -o exp2_aries && ./exp2_aries
+```
+
+- 两个主实验亦兼容 `-std=c++17`；章末文件模型用 `-std=c++17`（老 GCC 8 需加 `-lstdc++fs`）。
 
 ---
 
@@ -233,7 +233,7 @@ mkdir -p ~/cs-lab/db-06 && cd ~/cs-lab/db-06
 
 ---
 
-### 实验 1：Wait-For Graph 有向图三色判环与 Wait-Die / Wound-Wait 裁决器
+### 实验 1：Wait-For Graph 有向图三色判环与 Wait-Die Wound-Wait 裁决器
 
 我们先编写一个 35 行核心逻辑的独立程序 `exp1_deadlock.cpp`，同时实测 **三色 DFS 等待图死锁检测**（区分真死锁环路与菱形无环等待）和 **时间戳死锁预防裁决**。
 
@@ -332,7 +332,7 @@ g++ -std=c++20 -O2 -Wall -Wextra exp1_deadlock.cpp -o exp1_deadlock && ./exp1_de
 
 ### 实验 2：WAL + ARIES 崩溃恢复模拟器（含 Steal/No-Force 与 CLR 补偿日志）
 
-接下来我们把 ARIES 恢复引擎拆解为 **模块 A（日志与磁盘页结构）** 和 **模块 B（Analysis / Redo / Undo 三阶段状态机）**，最后拼装成完整可运行的 `exp2_aries.cpp`。
+接下来我们把 ARIES 恢复引擎拆解为 **模块 A（日志与磁盘页结构）** 和 **模块 B（Analysis Redo Undo 三阶段状态机）**，最后拼装成完整可运行的 `exp2_aries.cpp`。
 
 #### 2.1 模块拆解一：WAL 日志记录（含 CLR）与带 `pageLSN` 的磁盘页
 
@@ -631,10 +631,54 @@ sync_binlog = 1                     # ✅ 事务提交前同步其所属提交�
 
 ---
 
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] MySQL InnoDB 中的行锁（Record Lock）、间隙锁（Gap Lock）和临键锁（Next-Key Lock）分别锁住什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**行锁**只锁住具体的**索引记录**；**间隙锁**锁住两个索引记录之间的**开区间间隙**（阻止新行插入，防幻读）；**临键锁** = **行锁 + 间隙锁**，锁住**左开右闭区间**（如 `(5, 10]`），是 RR 级别默认的加锁单位。
+> - **原理解释**：InnoDB 的行锁是加在**索引**上的——如果 `UPDATE` 或 `DELETE` 的 `WHERE` 条件没有命中任何索引，引擎被迫扫描整个聚簇索引，会给所有记录和间隙加锁，效果等价于**锁表**。间隙锁彼此之间**不互斥**（两个事务可以同时锁同一间隙），它只拦截别的事务往该间隙里 `INSERT`。
+> - **常见误区**：以为两个事务对同一不存在的区间同时执行 `SELECT ... FOR UPDATE` 会互相阻塞——实际上它们会同时拿到间隙锁，直到随后各自尝试往该区间 `INSERT` 时才互相等待形成**死锁**。
+
+### 2. [基础必答] 数据库中产生死锁后，InnoDB 怎么发现并解除？业务代码里如何尽量避免死锁？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：InnoDB 靠**等待超时（`innodb_lock_wait_timeout`）**和主动**死锁检测（构建等待图 Wait-for Graph 查环）**解除死锁，发现成环后会回滚代价较小的事务；业务侧最有效的预防是**按固定顺序加锁**和**缩短事务**。
+> - **原理解释**：例如转账事务 A 先锁账户 1 再锁账户 2，事务 B 先锁账户 2 再锁账户 1，就极易构成循环等待。如果所有代码都约定“先按账户 ID 从小到大排序再加锁”，循环等待条件就被彻底打破。此外，合理建索引缩小锁范围、在允许时改用 `READ COMMITTED`（关闭间隙锁）也能显著降低死锁概率。
+> - **常见误区**：在应用代码里把数据库报错“Deadlock found”当成系统彻底故障直接返回 500——其实被回滚的事务是安全撤销的，业务侧通常应该对幂等事务做有限次**重试**。
+
+### 3. [易混辨析] MySQL 的 Redo Log、Undo Log 和 Binlog 有什么区别？为什么 Redo Log 是循环写而 Binlog 是追加写？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**Undo Log**（InnoDB 层，逻辑日志）管回滚与 MVCC；**Redo Log**（InnoDB 层，物理日志）管崩溃恢复与持久性；**Binlog**（Server 层，逻辑日志）管主从复制与归档备份。
+> - **原理解释**：Redo Log 记录的是“某个数据页改了什么”，只要对应的脏页已经刷盘持久化，那段旧 Redo Log 就可以覆盖重用，因此采用**固定大小循环写**。而 Binlog 需要保留完整历史变更供从库拉取和按时间点恢复（PITR），绝不能随意覆盖旧日志，因此采用**追加写**并在写满时滚动新建文件。
+> - **常见误区**：以为有了 Binlog 就可以关掉 Redo Log——Binlog 是 Server 层日志，没有“按页定位哪些修改已刷盘、哪些没刷盘”的物理信息，无法独自完成 InnoDB 崩溃恢复（crash-safe）。
+
+### 4. [机制追问] MySQL 为什么需要“两阶段提交（2PC）”来协调 Redo Log 和 Binlog？崩溃恢复时怎么裁决？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：为了防止事务提交一半宕机时，**Redo Log 和 Binlog 状态不一致**（导致主库恢复出来的数据和从库同步到的数据对不上）。
+> - **原理解释**：两阶段提交流程是：① 写 Redo Log 并标为 **`PREPARE`** 状态并刷盘；② 写 **Binlog** 并刷盘；③ 将 Redo Log 改为 **`COMMIT`** 状态。崩溃重启恢复时：若 Redo Log 已是 `COMMIT`，直接提交；若 Redo Log 是 `PREPARE`，就去查 Binlog 里有没有对应事务记录——**有则提交，没有则回滚**。
+> - **常见误区**：以为“先写完 Redo Log 再写 Binlog”就万事大吉。如果写完 Redo Log 后宕机且 Binlog 没写上，主库恢复时有了这笔交易，从库却永远同步不到这笔交易，造成主从数据永久分叉。
+
+### 5. [易混辨析] 什么是严格两阶段封锁（Strict 2PL）？为什么数据库不采用普通 2PL（提前放锁）？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：普通 2PL 允许事务在“收缩阶段”边执行边提前放锁，但这会导致**级联回滚**；**Strict 2PL** 要求所有写锁（排他锁 X 锁）必须**一直持有到事务彻底提交或回滚后才释放**。
+> - **原理解释**：假设事务 A 修改了行 X 后提前释放了 X 锁，事务 B 随即读到了 A 改过的值并继续操作；结果 A 后来出错回滚了，B 刚才读到的就是脏数据，也必须跟着一起回滚（级联回滚）。Strict 2PL 通过持有写锁到事务结束，从根源上杜绝了脏读和级联回滚。
+> - **常见误区**：在业务事务里把耗时的外部 HTTP 调用或文件上传塞进数据库事务内部，导致持锁时间被拉长几秒钟，直接拖垮整张表的并发吞吐。
+
 ## 六、本课通关打卡
 
-- [ ] 我能讲清普通 2PL 与 Strict 2PL 的区别，并已编译运行 `exp1_deadlock.cpp` 验证有向图三色 DFS 判环与 Wait-Die / Wound-Wait 策略。
-- [ ] 我已编译运行 `exp2_aries.cpp`，亲手验证了 Steal + No-Force 下 简化 Analysis / Redo / Undo 与连续两次恢复；理解这不是真实二次断电验证。
+- [ ] 我能讲清普通 2PL 与 Strict 2PL 的区别，并已编译运行 `exp1_deadlock.cpp` 验证有向图三色 DFS 判环与 Wait-Die Wound-Wait 策略。
+- [ ] 我已编译运行 `exp2_aries.cpp`，亲手验证了 Steal + No-Force 下 简化 Analysis Redo Undo 与连续两次恢复；理解这不是真实二次断电验证。
 - [ ] 我能脱离笔记画出意向锁（IS/IX/S/SIX/X）兼容性矩阵，并能回答 Lock vs Latch、MySQL Redo/Binlog 两阶段提交的核心原理。
 
 
@@ -646,10 +690,10 @@ MiniARIES 的“磁盘”和 WAL 都是进程内容器，没有文件读写、fs
 
 ## 巩固自测与动手改写
 
-### 最小单键 WAL 前缀恢复教学机制模型（C++17，非真实 `fsync`/掉电实测）
+### 最小单键 WAL 前缀恢复教学机制模型（C++17，非真实 `fsync` 掉电实测）
 
 > [!warning] 实验边界说明
-> 下面的 `Scratch` + `recover` 是**纯教学恢复机制模型**（使用 `std::ofstream` 写临时文件并读回校验前缀恢复规则，**没有调用 Linux `fsync(fd)` / 目录 `fsync` 或 Windows `FlushFileBuffers`，未做真实掉电实验**），适合与上文 `MiniARIES` 模拟器对照阅读。
+> 下面的 `Scratch` + `recover` 是**纯教学恢复机制模型**（使用 `std::ofstream` 写临时文件并读回校验前缀恢复规则，**没有调用 Linux `fsync(fd)` 目录 `fsync` 或 Windows `FlushFileBuffers`，未做真实掉电实验**），适合与上文 `MiniARIES` 模拟器对照阅读。
 
 **预测**：事务 `1` 已提交（`visible = 7`），随后读到 `2 SET tea 9\n3 COMMIT\n`。`recover` 会返回 `7`、返回 `9`，还是报错？如果删去最后那个 `\n`，又会怎样？
 
@@ -661,7 +705,7 @@ MiniARIES 的“磁盘”和 WAL 都是进程内容器，没有文件读写、fs
 
 #### 执行轨迹表
 
-| 输入 / 语句 | `pending` | `visible` | 行为说明 |
+| 输入 语句 | `pending` | `visible` | 行为说明 |
 | :--- | :--- | :--- | :--- |
 | `"1 SET tea 7\n"` | `{1, 7}` | `nullopt` | 仅暂存候选值，若此时结束则返回空。 |
 | `"1 COMMIT\n"` | `nullopt` | `7` | 事务号匹配，公布到 `visible` 并清空 `pending`。 |
@@ -774,7 +818,7 @@ int main() {
 > `ofstream.flush` 成功是否说明掉电后一定保留？
 
 > [!tip]- 回答后核对
-> 不说明。它同步流的缓冲，底层系统和设备还有自己的缓存与协议。需要平台持久化接口、错误处理及明确硬件/文件系统故障假设；本例只验证普通文件读回。
+> 不说明。它同步流的缓冲，底层系统和设备还有自己的缓存与协议。需要平台持久化接口、错误处理及明确硬件 文件系统故障假设；本例只验证普通文件读回。
 
 - [ ] 能独立回答，并说明适用边界。
 
@@ -861,7 +905,7 @@ int main() {
 - [CMU 15-445 Spring 2026 Lecture 18，课件页码 19](https://15445.courses.cs.cmu.edu/spring2026/slides/18-twophaselocking.pdf)：直接核对 S2PL、SS2PL 和 Rigorous 三种定义（PDF 第 34 页）；未以书籍章次代替核验。
 - [CMU 15-445 Spring 2026 Lecture 23](https://15445.courses.cs.cmu.edu/spring2026/slides/23-recovery.pdf)：核对 WAL、重演历史和 Undo 日志三个概念；未逐页审查或复现完整恢复算法。
 - [IBM Research ARIES 原论文目录页](https://research.ibm.com/publications/aries-a-transaction-recovery-method-supporting-fine-granularity-locking-and-partial-rollbacks-using-write-ahead-logging)：仅核对论文题名、作者与发表信息；未取得并通读论文全文，不据此声称全文核验。
-- [MySQL 8.4 InnoDB 参数手册](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit)：核对提交日志写入/同步配置，具体收益须实测。
+- [MySQL 8.4 InnoDB 参数手册](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit)：核对提交日志写入 同步配置，具体收益须实测。
 - [MySQL 8.4 sync_binlog](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog)：核对 binlog 同步和组提交的关系；同步可靠性仍受系统及存储实现约束。
 
 <!-- cs-navigation-start -->

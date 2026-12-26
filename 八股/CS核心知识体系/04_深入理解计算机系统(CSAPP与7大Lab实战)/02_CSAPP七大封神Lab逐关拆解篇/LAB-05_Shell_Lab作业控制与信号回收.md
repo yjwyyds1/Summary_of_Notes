@@ -40,7 +40,7 @@ tags:
 4. **多进程信号合并与孙子进程逃逸**：`SIGCHLD` 是不排队的位图信号，多个子进程同时退出只触发一次处理函数；若不用 `while` 循环收割或 `kill` 漏掉负号，就会遗留大量僵尸进程。
 
 > [!summary] ⚡ 核心结论
-> 1. **进程组隔离**：子进程 `fork()` 后、`execve()` 前必须调用 `setpgid(0, 0)` 自立门户；转发 `SIGINT`/`SIGTSTP`/`SIGCONT` 时必须用 **`kill(-fg_pid, sig)`**（负号表示广播给整个前台进程组）。
+> 1. **进程组隔离**：子进程 `fork()` 后、`execve()` 前必须调用 `setpgid(0, 0)` 自立门户；转发 `SIGINT` `SIGTSTP` `SIGCONT` 时必须用 **`kill(-fg_pid, sig)`**（负号表示广播给整个前台进程组）。
 > 2. **消灭 Add-Delete 竞态三步曲**：`fork()` 前先用 `sigprocmask` 阻塞 `SIGCHLD` → 父进程安全 `addjob()`、子进程恢复掩码后再 `execve()` → 父进程恢复掩码。
 > 3. **单点三态收割**：全程序只在 `sigchld_handler` 一处用 `while` 循环调用 `waitpid(-1, &status, WNOHANG | WUNTRACED)`，区分正常退出（删表）、信号终止（打印并删表）和暂停（改为 `ST`）。
 > 4. **零空转原子等前台**：`waitfg()` 在阻塞全部信号的条件下循环调用 `sigsuspend(&prev)`，做到 0% CPU 占用与零信号丢失。
@@ -96,11 +96,11 @@ POSIX 规定：`execve()` 会重置自定义的信号处理函数为默认行为
 
 ### 2.5 核心系统调用与标志位速查表
 
-| 系统调用 | 关键参数 / 标志位 | 底层作用 |
+| 系统调用 | 关键参数 标志位 | 底层作用 |
 | :--- | :--- | :--- |
 | `setpgid(0, 0)` | `pid=0, pgid=0` | 将当前子进程的 PGID 设为自身 PID，与 Shell 彻底隔离 |
 | `kill(-pid, sig)` | 第 1 参数取**负值** | 向 PGID 为 `pid` 的**整个进程组**（含孙子进程）广播信号 |
-| `waitpid(-1, &st, WNOHANG \| WUNTRACED)` | `WNOHANG \| WUNTRACED` | 非阻塞轮询所有已终止**或已暂停**的子进程 |
+| <code>waitpid(-1, &amp;st, WNOHANG &#124; WUNTRACED)</code> | <code>WNOHANG &#124; WUNTRACED</code> | 非阻塞轮询所有已终止**或已暂停**的子进程 |
 | `sigsuspend(&prev)` | 恢复前的掩码指针 | 原子地“解除阻塞 + 休眠”，Handler 返回后自动恢复原掩码 |
 
 > [!note]- 🔎 进阶拓展：评测 16 个 Trace 常见丢分点与多线程架构边界
@@ -133,7 +133,7 @@ Job* find_job(pid_t pid) { for (auto& j : g_jobs) if (j.pid == pid) return &j; r
 pid_t fg_pid() { for (auto& j : g_jobs) if (j.state == FG) return j.pid; return 0; }
 ```
 
-- **为什么这么写**：全程序用固定数组存放作业状态，避免在信号处理函数 `sigchld_handler` 内执行异步不安全的动态内存分配（`malloc`/`new`）。
+- **为什么这么写**：全程序用固定数组存放作业状态，避免在信号处理函数 `sigchld_handler` 内执行异步不安全的动态内存分配（`malloc` `new`）。
 
 #### 模块 B：`sigchld_handler` 单点三态收割机
 
@@ -179,7 +179,7 @@ void sigchld_handler(int /*sig*/) {
 
 - **为什么这么写**：`execlp` 失败时调用 `_exit(127)` 而非 `exit(127)`，是为了防止子进程把从父进程复制过来的未刷新 `stdout` 缓冲再冲刷打印一遍。
 
-#### 模块 D：`sigsuspend` 原子等前台与 `SIGTSTP`/`SIGCONT` 闭环
+#### 模块 D：`sigsuspend` 原子等前台与 `SIGTSTP` `SIGCONT` 闭环
 
 ```cpp
     usleep(50000);           // 等待 50ms 确保子进程已完成 exec 进入 sleep
@@ -314,7 +314,7 @@ EOF
 ```
 
 - **参数与符号逐个解释**：
-  - `cat << 'EOF' > lab05_mini_tsh.cpp`：原样写入源码文件（注意本实验依赖 POSIX `<unistd.h>` 与 `<sys/wait.h>`，需在 Linux / macOS / WSL2 下运行）。
+  - `cat << 'EOF' > lab05_mini_tsh.cpp`：原样写入源码文件（注意本实验依赖 POSIX `<unistd.h>` 与 `<sys/wait.h>`，需在 Linux macOS WSL2 下运行）。
 - **预期输出**：无错误输出，生成 `lab05_mini_tsh.cpp`。
 
 #### 步骤 3：编译实验程序
@@ -326,7 +326,7 @@ g++ -std=c++20 -O2 -Wall -Wextra lab05_mini_tsh.cpp -o lab05
 - **参数与符号逐个解释**：
   - `g++`：GNU C++ 编译器。
   - `-std=c++20`：使用 C++20 标准。
-  - `-O2`：开启二级优化（同时考验代码在编译器优化下没有缺失 `volatile`/原子性引起的竞态死循环）。
+  - `-O2`：开启二级优化（同时考验代码在编译器优化下没有缺失 `volatile` 原子性引起的竞态死循环）。
   - `-Wall -Wextra`：开启所有常见与额外编译器警告。
   - `-o lab05`：输出可执行文件名为 `lab05`。
 - **预期输出**：静默返回即代表编译成功。
@@ -419,7 +419,7 @@ g++ -std=c++20 -O2 -Wall -Wextra lab05_mini_tsh.cpp -o lab05
 
 - [ ] 已分步创建并运行 `~/cs-lab/lab-05/lab05_mini_tsh.cpp`，观察到 `PGID == pid`、状态切换为 `ST(3)` 以及 `SIGCONT` 后安全回收。
 - [ ] 完成“删掉 `WUNTRACED`”与“注释 `setpgid(0, 0)`”两个改一行实验，理解各自触发的卡死与隔离失效现象。
-- [ ] 能脱稿写出消灭 `fork`/`addjob` 竞态的 `sigprocmask` 三步曲，并解释子进程为何必须恢复掩码及为何使用 `_exit`。
+- [ ] 能脱稿写出消灭 `fork` `addjob` 竞态的 `sigprocmask` 三步曲，并解释子进程为何必须恢复掩码及为何使用 `_exit`。
 
 <!-- cs-navigation-start -->
 ---

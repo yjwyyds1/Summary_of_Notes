@@ -92,7 +92,7 @@ flowchart TD
 | **2. 红色节点的左右孩子必为黑色** | 一个黑户主最多左粘 1 个红节点、右粘 1 个红节点（不准连环粘） | 严禁出现 5-节点，每个大节点最多含 3 个键（4 分叉） |
 | **3. 任意路径上黑色节点个数完全相等** | 把红节点缩回黑父节点后，**2-3-4 树所有叶子深度绝对相等** | 全黑路径最短为 $B$，红黑交替路径最长不超过 $2B$ |
 
-由此立得核心结论：红黑树最坏高度不会超过理想平衡树的 2 倍（$\le 2\log_2(N + 1)$）。相比要求左右子树高度差 $\le 1$ 的 **AVL 树**（删除节点最坏需一路向上旋转 $O(\log N)$ 次），红黑树适度放宽平衡度，换来**插入最多 2 次旋转、删除最多 3 次旋转**的 $O(1)$ 调整上界，因此 C++ `std::map`/`std::set`、Java `TreeMap` 与 Linux CFS 调度器清一色选择红黑树！
+由此立得核心结论：红黑树最坏高度不会超过理想平衡树的 2 倍（$\le 2\log_2(N + 1)$）。相比要求左右子树高度差 $\le 1$ 的 **AVL 树**（删除节点最坏需一路向上旋转 $O(\log N)$ 次），红黑树适度放宽平衡度，换来**插入最多 2 次旋转、删除最多 3 次旋转**的 $O(1)$ 调整上界，因此 C++ `std::map` `std::set`、Java `TreeMap` 与 Linux CFS 调度器清一色选择红黑树！
 
 ### 2.3 二叉堆数组映射、TopK 守门员与对顶双堆
 
@@ -106,7 +106,7 @@ flowchart TD
 | TopK 求解方案 | 核心机制 | 时间复杂度 | 额外空间复杂度 | 最佳工程适用场景 |
 | :--- | :--- | :--- | :--- | :--- |
 | **全局排序** | `std::sort` 全排后取前 $K$ | $O(N \log N)$ | $O(\log N)$ 栈空间 | $N$ 很小（如几千以内），写起来最快 |
-| **大小 K 小顶堆** | 堆顶守门员动态淘汰弱者 | **$O(N \log K)$** | **$O(K)$** | **海量数据流 / 内存受限 / 实时榜单（$N \gg K$）** |
+| **大小 K 小顶堆** | 堆顶守门员动态淘汰弱者 | **$O(N \log K)$** | **$O(K)$** | **海量数据流 内存受限 实时榜单（$N \gg K$）** |
 | **快速选择** | 快排 `partition` 只递归目标侧 | **期望 $O(N)$** | $O(1)$ | 数据全在内存且允许原地打乱（`std::nth_element`） |
 
 更进一步，若要在源源不断到达的数据流中实时查询**中位数**，我们用**对顶双堆**把排序后的序列从正中间一刀劈开：
@@ -127,34 +127,77 @@ flowchart TD
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-### 1. 头文件与 C++ 接口速查表
+`vector`、整数边界、标准输出和编译命令见 [[ALGO-01_复杂度均摊分析与循环不变量]] 与 [[ALGO-02_数组前缀和差分与双指针滑动窗口]]。`lower_bound` 和 `upper_bound` 见 [[ALGO-06_半开区间二分上下界零Bug模板]]。`priority_queue` 的默认大顶堆见 [[ALGO-04_栈队列单调栈与单调队列模板]]。下面的片段使用 C++17，头文件放在文件开头，其余代码放进 `main`。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::priority_queue<T, Container, Compare>`（`push` / `pop` / `top` / `size` / `empty`） | `<queue>`（C++98） | 二叉堆适配器，默认三参为 `<T, std::vector<T>, std::less<T>>`（**大顶堆**）；传 **`std::greater<int>`** 变**小顶堆** | **极易错**：取极值用 **`top()`** 而非 `front()`！且比较器方向与 `std::sort` 相反：`comp(parent, child) == true` 表示 `parent` 优先级更低需下沉；`pop()`/`top()` 前必须判 `!empty()` |
-| `std::greater<int>` | `<functional>`（C++98；透明版 `std::greater<>` C++14） | 函数对象，计算 `a > b` | 在 `sort` 中是降序，在 `priority_queue` 中却构造小顶堆（求 Top K 大） |
-| `std::nth_element(first, nth, last, comp)` | `<algorithm>`（C++98） | 原地部分重排，使 `nth` 位置恰好放着排好序时该位置的元素，且左侧均不落后于它（期望 $O(N)$） | **分区不等于有序**：左侧前 `k` 项内部仍可能乱序，必须再对 `[begin, boundary)` 调 `std::sort` |
-| `std::sort` / `std::lower_bound` / `std::upper_bound` / `std::min` | `<algorithm>`（C++98） | 排序（$O(N \log N)$）、二分上下界（`upper - lower` 即出现次数）、取较小值 | 自定义比较器必须满足**严格弱序**（禁写 `>=`）；同族还有 `std::make_heap`（$O(N)$ Floyd 建堆）与 `std::reverse` |
-| `std::vector<int>`（`begin` / `end` / `resize` / `size` / `difference_type`） | `<vector>`（C++98） | 底层连续数组；`resize(k)` 裁剪或填充长度 | **避坑**：TopK 必须在 `nth_element` + `sort` **之后**再 `resize(k)`，提前裁剪会丢掉尾部的更大元素 |
-| `LLONG_MIN` / `LLONG_MAX` | `<climits>`（C++98） | 64 位有符号 `long long` 极值，作 BST 合法性开区间 `(lo, hi)` 初值 | 用 `long long` 防节点值恰为 `INT_MIN` / `INT_MAX` 时被误判；同族有 `<limits>` 的 `std::numeric_limits` |
-| `std::size_t` | `<cstddef>`（C++98） | 无符号对象大小/容器长度类型 | 与迭代器相加减时需转为 `difference_type`（有符号差值类型） |
-| `std::cout` | `<iostream>`（C++98） | 标准输出流 | 多行输出优先用 `'\n'` |
-| `std::map` / `std::set` / `std::list`（正文对比） | `<map>` / `<set>` / `<list>` | 红黑树有序关联容器（`O(log N)`）；双向链表 | `std::lower_bound` 传 `std::list` 会退化为线性步进 |
+### 小顶堆保存当前最大的 K 个元素
 
-### 2. 命令与参数拆解表
+```cpp
+#include <functional>
+#include <queue>
+#include <vector>
+std::priority_queue<int, std::vector<int>, std::greater<int>> heap;
+heap.push(4);
+heap.push(8);
+heap.push(2);
+int smallest = heap.top();  // 2
+heap.pop();                 // 删除 2，top() 变成 4
+```
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/algo-07 && cd ...` | `-p` 递归建目录且重复执行不报错；`&&` 成功后切目录 | PowerShell 5.1 下请拆开或用 `;` |
-| `g++ -std=c++20 -O2 -Wall -Wextra` | 主实验 `exp1`、`exp2` 用 C++20 编译，开启二级优化与常规+额外告警 | 巩固自测区的 `top_k` 示例显式采用 **`-std=c++17`** |
-| `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic` | 禁用优化（`-O0`）便于单步调试；`-Wpedantic` 严格检查 ISO C++17 标准合规性，拦截 GCC 私有扩展 | 确认 C++17 对照代码未误用 C++20 特性（如 `contains`） |
-| `-O1 -g -fsanitize=undefined,address` | 开启 UBSan + ASan 实时监测有符号溢出与越界访问 | 验证 `exp3_median_heaps` 偶数求均值强转 `double` 无溢出 |
-| `-o <name>` / `./<name>` | 指定输出二进制文件名；`./` 执行当前目录可执行文件 | `exp1_bst_lca`、`exp2_topk_heap`、`exp3_median_heaps` 独立编译运行 |
+`<queue>` 提供优先队列，`<functional>` 提供比较器 `std::greater<int>`。这里 `top()` 是最小值。维护 K 个最大的数时，堆大小超过 K 就删除堆顶。`pop()` 不返回元素，取值和删除前先用 `empty()` 判断非空。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `std::nth_element` 把目标位置放到位
+
+```cpp
+#include <algorithm>
+#include <vector>
+std::vector<int> values{5, 1, 4, 2, 3};
+auto middle = values.begin() + 2;
+std::nth_element(values.begin(), middle, values.end());
+// *middle 为 3，左边的元素不大于它
+```
+
+`<algorithm>` 的 `nth_element` 重排半开区间，使目标位置拥有排序后应有的值，两侧只保证分区关系，内部顺序不保证。按默认比较，平均复杂度为线性。需要有序结果时可以再用 `sort` 排序所需部分。
+
+### `std::sort` 排序指定范围
+
+```cpp
+#include <algorithm>
+#include <functional>
+#include <vector>
+std::vector<int> values{4, 1, 3};
+std::sort(values.begin(), values.end(), std::greater<int>{});
+// values 是 [4, 3, 1]
+```
+
+这里的 `std::greater<int>{}` 是比较器，结果为降序。比较器必须满足严格弱序，例如使用 `>` 而不是 `>=`。`sort` 需要随机访问迭代器。
+
+### `std::make_heap` 将已有范围整理成堆
+
+```cpp
+#include <algorithm>
+#include <vector>
+std::vector<int> values{2, 5, 3};
+std::make_heap(values.begin(), values.end());
+// values.front() 是 5
+```
+
+`make_heap` 原地建立默认大顶堆，范围内其余元素并不保证完全排序。它与 `push_heap`、`pop_heap` 一起操作原容器，使用 `priority_queue` 时通常直接用适配器的 `push` 和 `pop`。
+
+### `std::map` 保存有序键值对
+
+```cpp
+#include <map>
+std::map<int, int> prices;
+prices[3] = 30;
+prices[1] = 10;
+// prices.begin()->first 是 1
+```
+
+`<map>` 的 `map` 按键排序，查找和插入的复杂度为对数级。`<set>` 的 `std::set` 保存唯一的有序键，适合只关心键本身的情况。容器的具体内部结构由实现决定。
+
+本节参考 [std::nth_element](https://en.cppreference.com/w/cpp/algorithm/nth_element)、[std::sort](https://en.cppreference.com/w/cpp/algorithm/sort) 和 [std::priority_queue](https://en.cppreference.com/w/cpp/container/priority_queue)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将本课的四大高频手写考点拆成 **3 个短小精悍、各自独立可运行的 C++20 实验**，边跑边看内部状态流转。
@@ -355,7 +398,7 @@ int main() {
 
 - **代码关键点解读**：第 26 行求偶数中位数时，先把两个堆顶各自转为 `double` 再相加除以 `2.0`，既避免了整数除法截断小数 `.5`，又防止两个接近 `INT_MAX` 的大整数直接相加溢出。
 
-#### 步骤 3.1：挂载 UBSan / ASan 消毒器编译并运行
+#### 步骤 3.1：挂载 UBSan ASan 消毒器编译并运行
 
 使用带运行时内存与算术检查的编译参数验证代码健壮性：
 
@@ -447,6 +490,50 @@ if (lo_max_.size() < hi_min_.size()) { lo_max_.push(hi_min_.top()); hi_min_.pop(
 
 ---
 
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 二叉搜索树（BST）的查找时间复杂度一定是 $O(\log N)$ 吗？它和红黑树是什么关系？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：BST 平均是 $O(\log N)$，但极端按有序序列插入会**退化成单链表**，最坏变成 $O(N)$；**红黑树**是靠着色和旋转维持近似平衡的 BST，保证最坏也是 $O(\log N)$。
+> - **原理解释**：红黑树通过约束“根为黑、无相邻红节点、任意节点到叶子的黑高相同”，确保最长路径不超过最短路径的 2 倍，因此树高恒为 $O(\log N)$。C++ 的 `std::map` 和 `std::set`（`<map>` `<set>`）通常就是用红黑树实现的。
+> - **常见误区**：把“二叉搜索树”默认当成“平衡树”。没有自平衡机制的普通 BST 遇到递增主键插入就会立刻退化。
+
+### 2. [易混辨析] 求数组前 $K$ 大元素（Top K）时，该维护“大顶堆”还是“小顶堆”？时间复杂度是多少？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：求前 $K$ **大**元素要维护大小为 $K$ 的**小顶堆**（门槛堆）；时间复杂度是 $O(N \log K)$，空间复杂度 $O(K)$。
+> - **原理解释**：堆顶存放的是当前“已入选的 $K$ 个最大元素里**最小**的那个守门员”。新元素到来时，只有大于堆顶才能把守门员踢走并入堆。如果用大顶堆，每次只能看见最大元素，根本不知道该淘汰谁（除非把全部 $N$ 个元素都塞进堆，复杂度变成 $O(N \log N)$、空间 $O(N)$）。
+> - **常见误区**：直觉上“找大就建大顶堆”，导致内存开销暴涨或写不出正确淘汰逻辑。
+
+### 3. [机制追问] 为什么自底向上建堆（Heapify）的时间复杂度是 $O(N)$，而不是 $O(N \log N)$？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为绝大多数节点位于树底部，**下沉（Sift-down）距离极短**；逐层求和是一个收敛级数，总量为 $O(N)$。
+> - **原理解释**：若把 $N$ 个元素依次 `push` 进空堆（上浮），越后插入的元素越多且高度越深，总复杂度是 $O(N \log N)$。而把整个数组原地从最后一个非叶子节点向前做下沉调整时，约一半的节点是叶子（下沉 0 层），1/4 节点最多下沉 1 层，唯一需要下沉 $\log N$ 层的只有根节点 1 个，求和 $\sum_{h=0}^{\log N} \frac{N}{2^{h+1}} \cdot O(h) = O(N)$。
+> - **常见误区**：误以为“$N$ 个元素每个都可能调整 $\log N$ 次，所以建堆一定是 $O(N \log N)$”。
+
+### 4. [基础必答] 二叉树的前序、中序、后序和层序遍历分别适合什么场景？哪一种遍历能得到 BST 的升序序列？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**中序遍历**（左 根 右）能得到 BST 的升序序列；前序适合序列化与复制树结构；后序适合自底向上汇总信息或释放整棵树；层序（BFS）适合按层统计或求最短深度。
+> - **原理解释**：BST 满足“左子树全部小于根、右子树全部大于根”，所以中序访问天然升序。而在求树高、销毁树节点等操作中，必须先处理完左右子树再处理父节点，这正是后序遍历的依赖顺序。
+> - **常见误区**：以为只靠“前序 + 后序”就能唯一还原任意二叉树。必须有**中序**搭配前序或后序（且无重复值），才能确定每个节点在左右子树中的分界。
+
+### 5. [易混辨析] 同样是自平衡 BST，红黑树和 AVL 树有什么取舍？为什么 `std::map` 普遍选红黑树？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**AVL 树**严格平衡（左右子树高度差不超过 1），查询略快但插删旋转次数多；**红黑树**近似平衡，插删平均旋转更少，写多读也多的通用容器更均衡。
+> - **原理解释**：红黑树插入最多旋转 2 次、删除最多旋转 3 次，调整代价是严格的 $O(1)$；而 AVL 树在删除时可能需要沿着整条祖先链一路旋转回根节点。因此标准库有序映射普遍偏爱综合表现稳健的红黑树。
+> - **常见误区**：以为红黑树的查询速度比 AVL 树更快——在纯粹只读、不怎么修改的场景下，更矮的 AVL 树查找反而略快。
+
 ## 六、本课通关打卡
 
 - [ ] 我已分清二叉树“前序传参遍历”与“后序汇总分解”双思维，并独立跑通了 `exp1_bst_lca` 跨层校验实验。
@@ -510,9 +597,9 @@ int main() {
 }
 ```
 
-| 执行阶段 | 关键语句 | 数据状态变化 | 结果 / 复杂度说明 |
+| 执行阶段 | 关键语句 | 数据状态变化 | 结果 复杂度说明 |
 | :--- | :--- | :--- | :--- |
-| 1. 排序与二分 | `sort` + `lower_bound` / `upper_bound` | `ordered` 变为 `{1, 4, 4, 7, 8, 9}` | `first` 下标 `1`，`last` 下标 `3`，输出 `count4=2` |
+| 1. 排序与二分 | `sort` + `lower_bound` `upper_bound` | `ordered` 变为 `{1, 4, 4, 7, 8, 9}` | `first` 下标 `1`，`last` 下标 `3`，输出 `count4=2` |
 | 2. 边界夹紧 | `k = std::min(k, values.size())` | 对 `top_k(original, 3)` 夹紧为 `3` | 覆盖 `K > N` 与空输入 `N = 0`；`K == 0` 提前返回 `{}` |
 | 3. 分区前缀 | `nth_element(begin, boundary, end, larger_first)` | 前 3 个位置汇集 `{9, 8, 7}`（内部不保证有序） | 平均线性复杂度，不承诺每次最坏线性 |
 | 4. 前缀排序与裁剪 | `sort(begin, boundary, larger_first); resize(k);` | 前 3 项排成 `{9, 8, 7}`，截掉尾部 | `sort` 开销 `O(K log K)`；先 `resize(3)` 会提前丢掉 `9` 和 `8` |

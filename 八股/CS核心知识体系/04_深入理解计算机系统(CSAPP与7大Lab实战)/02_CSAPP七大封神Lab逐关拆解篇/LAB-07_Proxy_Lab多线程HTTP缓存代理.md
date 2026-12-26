@@ -45,7 +45,7 @@ HTTP 代理的本质，是在浏览器与远方源站之间架设一个**“跑�
 > [!summary] ⚡ 核心结论
 > 1. **保命第一行**：进程启动先写 `signal(SIGPIPE, SIG_IGN);`，将对端异常断连转化为普通的 `write() == -1`（`errno == EPIPE`）局部错误。
 > 2. **协议降级三件套**：把绝对 URI 拆成 `host`、`port`、`path`，请求行强改 `HTTP/1.0`，并覆盖 `Connection: close` 与 `Proxy-Connection: close`，让源站发完自动断连触发 `EOF`。
-> 3. **二进制透传与安全传参**：响应体含 `\0`（如图片/压缩包），严禁 `strlen()`，必须按 `read` 真实返回字节数 `n` 循环写；线程池必须通过有界队列**值传递 `connfd`**。
+> 3. **二进制透传与安全传参**：响应体含 `\0`（如图片 压缩包），严禁 `strlen()`，必须按 `read` 真实返回字节数 `n` 循环写；线程池必须通过有界队列**值传递 `connfd`**。
 > 4. **读写锁下共享只读 payload 的缓存**：在 `shared_lock` 下绝不修改链表指针！改用 `std::atomic<uint64_t>` 刷新逻辑时钟，拷贝 `shared_ptr<const vector>` **出锁后再发网络包**。
 
 ---
@@ -93,7 +93,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **每连接一线程** | 每次 `accept` 都 `pthread_create` | 高并发下线程创建与 8MB 栈内存开销爆炸 | 中低并发（适用规模应实测） |
 | **预派生线程池** | 启动时创建固定 K 个 Worker，通过**有界队列**取 `connfd` | 活跃长连接数受限于线程总数 K | 经典阻塞式代理（Proxy Lab） |
-| **`epoll` Reactor** | 非阻塞 Socket + 事件循环，少数线程管万级连接 | 需将阻塞代码拆成状态机或协程 | **Nginx / Envoy / 工业网关** |
+| **`epoll` Reactor** | 非阻塞 Socket + 事件循环，少数线程管万级连接 | 需将阻塞代码拆成状态机或协程 | **Nginx Envoy 工业网关** |
 
 在线程池模型中，主线程只负责 `accept()` 得到一个整数文件描述符 `connfd`，然后通过 `mutex + condition_variable` 保护的有界环形队列**按值拷入**。
 
@@ -156,11 +156,11 @@ bool parse_uri(const std::string& uri, ParsedURI& out) {
 }
 ```
 
-- **为什么不直接用 `sscanf`**：`sscanf` 处理缺省端口、无尾部斜杠或超长 URL 时极易缓冲区溢出或解析失败；基于 `find`/`substr` 更安全直观。
+- **为什么不直接用 `sscanf`**：`sscanf` 处理缺省端口、无尾部斜杠或超长 URL 时极易缓冲区溢出或解析失败；基于 `find` `substr` 更安全直观。
 
 ### 3.2 模块 2：缓存条目设计与共享读锁路径（`get`）
 
-缓存核心类 `ProxyCache` 通过 `std::shared_mutex` 区分读/写路径，允许多个读者并行进入；仍会与写锁竞争：
+缓存核心类 `ProxyCache` 通过 `std::shared_mutex` 区分读 写路径，允许多个读者并行进入；仍会与写锁竞争：
 
 ```cpp
 struct Entry {
@@ -400,14 +400,14 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra lab07_proxy_core.cpp -o lab07
 + // 转发循环：while ((n = rio_readnb(&rio_srv, buf, MAXLINE)) > 0) rio_writen(clientfd, buf, n);
 ```
 
-- **原因**：共享读锁允许多个线程同时进入，任何修改链表拓扑的操作都会破坏指针；图片/压缩包中大量存在 `\0` 字节，绝不能用 C 字符串函数处理。
+- **原因**：共享读锁允许多个线程同时进入，任何修改链表拓扑的操作都会破坏指针；图片 压缩包中大量存在 `\0` 字节，绝不能用 C 字符串函数处理。
 
 ---
 
 ## 五、自测与面试追问
 
 1. **为什么 TCP `write(fd, buf, 4096)` 可能只返回 `1200`（Short Count）？转发循环怎么写？**
-2. **为什么代理给缓存加锁时，绝不能在持锁期间做 `read`/`write` 网络 I/O？**
+2. **为什么代理给缓存加锁时，绝不能在持锁期间做 `read` `write` 网络 I/O？**
 3. **如果要把 Proxy Lab 线程池升级为 Nginx 级高并发代理，瓶颈在哪？如何改造？**
 ---
 
@@ -430,13 +430,13 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra lab07_proxy_core.cpp -o lab07
 
 ## 本课验收边界与后续步骤
 
-| 步骤 | 本课交付 | 尚未实现/核验 |
+| 步骤 | 本课交付 | 尚未实现 核验 |
 | --- | --- | --- |
 | URI | 固定 http://host[:port]/path 样例切分 | 非通用 URI 校验器；不正确支持 IPv6 authority、userinfo、无斜杠 query、非法端口和 https，不能用于不可信输入 |
 | 缓存 | shared_mutex 保护容器，返回共享只读 payload；固定样例与 8000 次混合操作 | 无 HTTP Cache-Control/Vary/认证缓存规则；未做 TSan 与性能测量 |
 | 淘汰 | 时间戳扫描；串行样例表现为 LRU | 并发 get 的时间戳 store 可逆序，不能承诺严格全局 LRU；扫描淘汰为 O(n) |
 | 容量 | 示例参数 256/100 下限制 map 持有的 payload 总字节数 | 元数据、外部 shared_ptr 保留的已淘汰 payload 不在 used_ 内；max_obj 大于 max_bytes 的配置须另做防御 |
-| 完整代理 | 仅架构图和边界讨论 | 监听、DNS/connect、请求头改写、可靠短读写、关闭/超时、并发连接调度、官方评分器均未完成 |
+| 完整代理 | 仅架构图和边界讨论 | 监听、DNS/connect、请求头改写、可靠短读写、关闭 超时、并发连接调度、官方评分器均未完成 |
 
 若以后继续官方 Proxy Lab：先做串行 HTTP/1.0 GET 转发与错误路径，再加并发，最后接入缓存并运行 handout 的驱动；HTTPS CONNECT 不在本组件实现内。本课打勾只表示组件练习完成，不能标为代理项目交付。
 

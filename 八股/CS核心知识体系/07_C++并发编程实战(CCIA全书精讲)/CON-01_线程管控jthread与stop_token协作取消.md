@@ -109,7 +109,7 @@ flowchart TD
 
 很多同学写下 `void work(int& count); std::jthread t(work, my_count);`，结果被编译器甩了一屏幕模板报错。原因在于线程跨栈传参的底层两阶段规则：
 
-1. **第一阶段（主线程栈 $\rightarrow$ 新线程独立存储）**：为了防止主线程局部变量销毁导致子线程悬空，C++ 标准强制 `std::thread` / `std::jthread` 构造函数对所有实参执行 **`decay-copy`（退化拷贝，等同于按值传参：剥离引用和 `const/volatile`，数组退化为指针）**，把拷贝出的副本存进新线程的启动堆块里。
+1. **第一阶段（主线程栈 $\rightarrow$ 新线程独立存储）**：为了防止主线程局部变量销毁导致子线程悬空，C++ 标准强制 `std::thread` `std::jthread` 构造函数对所有实参执行 **`decay-copy`（退化拷贝，等同于按值传参：剥离引用和 `const/volatile`，数组退化为指针）**，把拷贝出的副本存进新线程的启动堆块里。
 2. **第二阶段（新线程启动 $\rightarrow$ 调用你的目标函数）**：新线程启动后，为了最大化性能，会把内部存好的参数副本统统**当作右值（`std::move(arg_copy)`）**转发给你的 `work` 函数！
 3. **为什么报错、怎么解决**：你的 `work(int& count)` 要的是一个**非 const 左值引用**，而C++ 语法铁律规定“非 const 左值引用 `int&` 绝不能绑定到右值上”，所以当场编译失败！当你改写为 **`std::ref(my_count)`** 时，传入的是按值拷贝的包装器 `std::reference_wrapper<int>`（内部存着 `my_count` 的地址），它具有向 `int&` 隐式转换的运算符，从而安全把真引用递进子线程。
 
@@ -118,41 +118,127 @@ flowchart TD
 | 核心维度 | `std::thread` (C++11) | `std::jthread` (C++20) | `pthread_cancel` (POSIX C) |
 | :--- | :--- | :--- | :--- |
 | **析构时仍 `joinable()` 的行为** | 直接调用 **`std::terminate()` 崩进程** | **自动执行 `request_stop()` + `join()`** | 无 RAII 对象，漏回收导致内核线程句柄泄漏 |
-| **取消模型** | 无标准机制，需手写 `atomic<bool>` | **内置 `stop_token` 协作式取消** | 异步/延迟强杀，极易导致锁未释放或跳过析构函数 |
+| **取消模型** | 无标准机制，需手写 `atomic<bool>` | **内置 `stop_token` 协作式取消** | 异步 延迟强杀，极易导致锁未释放或跳过析构函数 |
 | **唤醒正在 `wait` 的条件变量** | 需手动加锁、改标志并手动 `notify` | **原生配合 `condition_variable_any::wait`** | 仅在 POSIX 取消点生硬打断，易破坏 C++ 对象不变量 |
 | **对象内存占用 (64 位 Linux)** | **8 字节**（仅 `pthread_t`） | **16 字节**（8B `thread` + 8B `stop_source`） | 8 字节（`pthread_t`） |
 
-> [!note]- 🔎 进阶拓展：一源控多线与阻塞系统调用（`read`/`recv`）的打断技巧
+> [!note]- 🔎 进阶拓展：一源控多线与阻塞系统调用（`read` `recv`）的打断技巧
 > - **一个 `stop_source` 统管整个线程池**：`std::jthread` 默认每条线程自带一个独立的 `stop_source`。如果你想“一键关停 8 条工作线程”，可以在主线程自己创建一个 `std::stop_source master_src;`，启动每个 `jthread` 时显式把 `master_src.get_token()` 作为普通参数传进去；停机时调一次 `master_src.request_stop()`，8 条线程会同时收到取消信号并触发各自的回调！
-> - **线程正阻塞在 Linux `read()` / `epoll_wait()` 上怎么办？** `stop_token` 能自动唤醒 `std::condition_variable_any`，但内核态的裸 `read(fd, ...)` 不认识 C++ 的 `stop_token`。工程标准做法是：在子线程进入 `read` 前注册一个 `std::stop_callback cb(st, [&]{ ::shutdown(sock_fd, SHUT_RDWR); });`（或向 `epoll` 监听的 `eventfd` 写 1 个字节），这样主线程一调 `request_stop()`，回调立刻关闭读写通道让内核 `read()` 当场返回 `0` 或 `-1`，子线程就能立刻脱身退出！
+> - **线程正阻塞在 Linux `read()` `epoll_wait()` 上怎么办？** `stop_token` 能自动唤醒 `std::condition_variable_any`，但内核态的裸 `read(fd, ...)` 不认识 C++ 的 `stop_token`。工程标准做法是：在子线程进入 `read` 前注册一个 `std::stop_callback cb(st, [&]{ ::shutdown(sock_fd, SHUT_RDWR); });`（或向 `epoll` 监听的 `eventfd` 写 1 个字节），这样主线程一调 `request_stop()`，回调立刻关闭读写通道让内核 `read()` 当场返回 `0` 或 `-1`，子线程就能立刻脱身退出！
 
 ---
 
 ## 本章用到的头文件、系统调用与命令参数速查
 
-### 头文件与 C++/POSIX 接口速查表
+本课使用 `std::cout`，基础说明见 [[ALGO-01_复杂度均摊分析与循环不变量]]。以下线程示例需要 C++20。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::jthread` | `<thread>`（**C++20**，C++17 无） | 可自动协作取消并汇合的线程；析构时若 `joinable()` 则**先调 `request_stop()` 再 `join()`**；首参为 `std::stop_token` 时自动注入 | 对比 C++11 `std::thread`：未 `join()`/`detach()` 析构直接 `std::terminate()`；类内 `jthread` 成员须声明在最后一行 |
-| `std::stop_token` / `std::stop_source` / `std::stop_callback` | `<stop_token>`（**C++20**，C++17 无） | `stop_source::request_stop()` 发起停止（首次返 `true`）；`stop_token::stop_requested()` acquire 只读轮询；`stop_callback` 为栈上侵入式链表节点（零堆分配） | 回调在调 `request_stop()` 的线程同步执行，**严禁持回调所需互斥锁时调 `request_stop()`**；可配合 `::shutdown(fd, SHUT_RDWR)` 打断阻塞 `read` |
-| `std::ref(x)` / `std::cref(x)` | `<functional>`（C++11，实验经标准头间接引入） | 包装左值引用为可拷贝的 `std::reference_wrapper`，绕过线程构造的 `decay-copy` 右值转发限制 | 传引用给 `thread`/`jthread` 必须显式写 `std::ref(x)`；传局部 `char buf[]` 应显式构造 `std::string(buf)` 防悬空 |
-| `std::condition_variable_any::wait(lk, st, pred)` | `<condition_variable>`（**C++20** 重载） | 在支持 `stop_token` 的条件变量上阻塞等待；返回 `true` 表示 `pred()` 成立，返回 `false` 表示被 `st` 取消唤醒 | 普通 `std::condition_variable`（C++11）**不支持** `stop_token` 参数 |
-| `std::unique_lock` / `std::lock_guard` / `std::mutex` | `<mutex>`（C++11，跨平台） | 互斥锁与 RAII 锁管理器；`condition_variable_any::wait` 需可解锁的 `unique_lock` | C++17 起可省略模板实参（CTAD：`std::lock_guard lk(mtx)`） |
-| `std::this_thread::sleep_for(30ms)` | `<thread>` + `<chrono>`（C++11/14 字面量） | 当前线程休眠指定相对时长；`30ms` 需 `using namespace std::chrono_literals;` | `sleep_for` 不可被 `stop_token` 瞬间打断；需可中断休眠改用 `cv.wait_for(lk, st, dur, pred)` |
-| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流（多线程并发输出可能交错，教学实验用于观察时序） | 生产日志需加锁或使用异步日志队列 |
+### `std::jthread` 管理可汇合的线程
 
-### 命令与参数拆解表
+```cpp
+#include <iostream>
+#include <thread>
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-01 && cd ~/cs-lab/con-01` | 递归建目录并切换进入 |
-| `g++ -std=c++20 -O2 -Wall -Wextra -pthread exp1_basic_jthread.cpp -o exp1 && ./exp1` | `-std=c++20`：**`std::jthread` 与 `<stop_token>` 必需**；`-O2` 二级优化；`-Wall -Wextra` 开启全量警告；`-pthread` Linux 多线程编译与链接必加；`-o` 指定输出名；`&&` 编译成功后再运行 |
+int main() {
+    std::jthread worker([] { std::cout << "work\n"; });
+    worker.join();  // 等待工作线程结束
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+`<thread>` 的 `jthread` 在构造时启动线程。`join()` 等待线程结束。若仍可汇合的 `jthread` 离开作用域，其析构会先请求停止，再等待线程结束。工作线程需要主动配合停止请求，析构等待的时间取决于线程何时退出。
+
+### `std::stop_token` 检查停止请求
+
+```cpp
+#include <cassert>
+#include <stop_token>
+
+int main() {
+    std::stop_source source;
+    std::stop_token token = source.get_token();
+    bool first = source.request_stop();
+    bool second = source.request_stop();
+    assert(first && !second && token.stop_requested());
+}
+```
+
+`<stop_token>` 中的 `stop_source` 发出请求，`get_token()` 返回共享停止状态的令牌。首次成功请求返回 `true`，再次请求返回 `false`。工作代码可用 `token.stop_requested()` 轮询。`jthread` 的线程函数若能接收 `stop_token` 作为首参数，构造时会传入令牌。
+
+### `std::stop_callback` 响应停止请求
+
+```cpp
+#include <cassert>
+#include <stop_token>
+
+int main() {
+    std::stop_source source;
+    int called = 0;
+    std::stop_callback callback(source.get_token(), [&called] { ++called; });
+    source.request_stop();
+    assert(called == 1);
+}
+```
+
+回调与令牌关联，发出停止请求时会执行。如果注册回调时已经请求停止，回调可在注册线程立即执行。避免在持有回调也需要的锁时请求停止，防止互相等待。
+
+### `std::ref` 向线程传递引用
+
+```cpp
+#include <cassert>
+#include <functional>
+#include <thread>
+
+int main() {
+    int result = 0;
+    std::jthread worker([](int& value) { value = 7; }, std::ref(result));
+    worker.join();
+    assert(result == 7);
+}
+```
+
+`<functional>` 的 `std::ref(result)` 创建引用包装器，让线程函数中的 `value` 引用外面的 `result`。`join()` 完成后再读取结果，保证这里不会同时读写。被引用对象必须活到线程不再使用它。
+
+### `condition_variable_any::wait` 等待条件或停止
+
+```cpp
+#include <cassert>
+#include <condition_variable>
+#include <mutex>
+#include <stop_token>
+
+int main() {
+    std::mutex mutex;
+    std::condition_variable_any condition;
+    std::stop_source source;
+    source.request_stop();
+    std::unique_lock<std::mutex> lock(mutex);
+    bool ready = condition.wait(lock, source.get_token(), [] { return false; });
+    assert(!ready);
+}
+```
+
+`<condition_variable>` 的这个重载接收锁、停止令牌和谓词，C++20 起可用。谓词成立返回 `true`；示例中停止已请求且谓词仍为假，所以返回 `false`。`unique_lock` 来自 `<mutex>`，允许等待过程暂时解锁并在返回前重新加锁。
+
+### `sleep_for` 等待一段时间
+
+```cpp
+#include <chrono>
+#include <thread>
+std::this_thread::sleep_for(std::chrono::milliseconds(30));
+```
+
+把该语句放在函数内，可让当前线程至少休眠约 30 毫秒，具体恢复时间取决于调度。`sleep_for` 不接收停止令牌，可中断等待参见本课实验 2。
+
+### 编译线程程序
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -pthread exp1_basic_jthread.cpp -o exp1 && ./exp1
+```
+
+目录创建和通用编译参数见 [[ALGO-01_复杂度均摊分析与循环不变量]]。`-std=c++20` 启用本例所需的语言模式，`-pthread` 在 GCC 的线程程序编译与链接中启用线程支持。
+
+本节对照 [std::jthread](https://en.cppreference.com/w/cpp/thread/jthread)、[std::stop_callback](https://en.cppreference.com/w/cpp/thread/stop_callback) 和 [condition_variable_any::wait](https://en.cppreference.com/w/cpp/thread/condition_variable_any/wait)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你彻底看清每一个知识点，我们**不把所有特性糊在一坨大代码里**，而是拆成 **2 个独立、短小、随手可跑的微实验**：
@@ -392,21 +478,65 @@ g++ -std=c++20 -O2 -Wall -Wextra -pthread exp2_interrupt_wait.cpp -o exp2 && ./e
 ## 五、自测与面试追问
 
 1. **C++11 历史拷问**：为什么 C++11 的 `std::thread` 在析构时如果发现 `joinable() == true`，既不帮我们自动 `join()` 也不自动 `detach()`，而是冷酷地调用 `std::terminate()` 杀掉整个进程？C++20 的 `std::jthread` 凭什么敢自动 `join()` 了？
-2. **源码级追问**：`std::stop_callback` 在注册和销毁时会有堆内存分配（`new`/`malloc`）吗？如果主线程正在执行 `stop_callback` 的回调一半，子线程恰好走完作用域要析构这个 `stop_callback` 对象，会发生悬空引用（UAF）吗？
+2. **源码级追问**：`std::stop_callback` 在注册和销毁时会有堆内存分配（`new` `malloc`）吗？如果主线程正在执行 `stop_callback` 的回调一半，子线程恰好走完作用域要析构这个 `stop_callback` 对象，会发生悬空引用（UAF）吗？
 3. **条件变量选型追问**：为什么 `std::condition_variable` 没有提供接收 `std::stop_token` 的 `wait` 重载，必须换成 `std::condition_variable_any` 才有？
 
 > [!tip]- 💡 点击查看解析
 > 1. **`~thread()` 为何 `terminate()` vs `~jthread()` 为何敢自动 `join()`**：
 >    - 在 C++11 中，如果 `~thread()` 默认隐式 `detach()`，主线程函数退栈销毁局部变量后，后台野生子线程继续通过引用访问主线程栈变量会造成极难定位的 **内存损坏（UAF）**；如果默认隐式 `join()`，由于 C++11 没有内置的线程取消通知机制，当主线程因异常退栈时，若子线程在等待永远不会到来的数据或死循环，主线程就会在析构函数里**永久挂死**。两种默认行为都有致命缺陷，所以标准委员会选择 `std::terminate()` 强迫程序员显式抉择。
->    - C++20 引入了标准协作取消机制 `std::stop_source` / `std::stop_token`，因此 `~jthread()` 可以**先调用 `request_stop()` 通知并唤醒子线程，再调用 `join()`**，在遵循协作取消约定的前提下既不会 UAF 也不会无限死等。
+>    - C++20 引入了标准协作取消机制 `std::stop_source` `std::stop_token`，因此 `~jthread()` 可以**先调用 `request_stop()` 通知并唤醒子线程，再调用 `join()`**，在遵循协作取消约定的前提下既不会 UAF 也不会无限死等。
 > 2. **`std::stop_callback` 零堆分配与防 UAF 同步机制**：
->    - **零堆分配**：`std::stop_callback` 内部直接包含双向链表的前后指针（`_M_prev` / `_M_next`）和可调用对象本体。当它在子线程栈上构造时，直接把**栈对象自身的地址**挂入堆上共享控制块 `_Stop_state_t` 的侵入式链表中，全程不触发任何 `new`/`malloc`。
->    - **防 UAF 同步**：当主线程在 `request_stop()` 中摘下某个回调节点准备执行时，会记录当前正在执行的线程 ID 并置标志位；若此时子线程恰好进入 `~stop_callback()`，析构函数检测到“我的回调正在被别的线程执行”，就会自旋/阻塞等待主线程执行完回调并置位完成后，`~stop_callback()` 才允许返回销毁栈帧，从根源上杜绝了 UAF。
+>    - **零堆分配**：`std::stop_callback` 内部直接包含双向链表的前后指针（`_M_prev` `_M_next`）和可调用对象本体。当它在子线程栈上构造时，直接把**栈对象自身的地址**挂入堆上共享控制块 `_Stop_state_t` 的侵入式链表中，全程不触发任何 `new` `malloc`。
+>    - **防 UAF 同步**：当主线程在 `request_stop()` 中摘下某个回调节点准备执行时，会记录当前正在执行的线程 ID 并置标志位；若此时子线程恰好进入 `~stop_callback()`，析构函数检测到“我的回调正在被别的线程执行”，就会自旋 阻塞等待主线程执行完回调并置位完成后，`~stop_callback()` 才允许返回销毁栈帧，从根源上杜绝了 UAF。
 > 3. **为什么只有 `condition_variable_any` 支持 `stop_token`**：
 >    - `std::condition_variable` 是对底层操作系统原生 `pthread_cond_t` 的**零额外开销薄封装**，内部不维护任何额外的互斥锁。
 >    - 而要实现“在进入 `wait` 休眠前或休眠中收到 `stop_token` 信号都能 100% 可靠唤醒且绝不漏掉通知（防止 Lost Wakeup）”，条件变量内部必须在注册 `stop_callback`、检查谓词与释放用户锁之间用一把**内部自带的 `std::mutex`** 进行严密序列化。`std::condition_variable_any` 本身为了支持任意锁类型就已经内置了这把内部 `std::mutex`（保存在 `shared_ptr<mutex>` 中），因此标准直接把接收 `stop_token` 的 `wait` 重载放在了 `condition_variable_any` 中。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] `join()` 和 `detach()` 有什么区别？分别适用于什么场景？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`join()` 会阻塞当前线程直到目标线程结束并回收资源；`detach()` 把线程分离到后台独立运行，由运行时库在结束时回收资源。
+> - **原理解释**：二者都定义在 `<thread>` 的 `std::thread`（C++11 起，Linux POSIX 底层通常对应 `pthread_join` `pthread_detach`）。调用 `join()` 后 `joinable()` 变为 `false`，适用于主线程需要等待子线程结果或保证子线程在局部资源销毁前结束的场景。调用 `detach()` 后同样变为不可汇入，但无法再等待其结束或直接感知其是否完成，适用于真正独立的后台守护任务，且必须确保任务不引用任何可能提前销毁的局部栈对象。
+> - **常见误区**：以为 `detach()` 会让线程立刻被销毁或随主调函数退出而安全停止；实际上它只是断开句柄绑定，若主函数返回导致栈变量析构或进程退出，分离线程继续访问已失效内存会触发未定义行为（UB）。
+
+### 2. [易混辨析] C++20 的 `std::jthread` 相比 C++11/17 的 `std::thread` 多了哪两项核心能力？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::jthread`（`<thread>`，C++20）新增了**析构自动 `join()`** 和**内置协作式取消（`std::stop_token`）**两项能力。
+> - **原理解释**：C++11/17 的 `std::thread` 若在析构时仍处于 `joinable() == true` 会直接调用 `std::terminate()`，开发者必须手动用 RAII 包装。`std::jthread` 析构时会先自动调用 `request_stop()` 发出停止请求，再自动 `join()` 等待线程收尾。此外，若线程入口函数的第一个形参是 `std::stop_token`（`<stop_token>`，C++20），`jthread` 会自动把内部关联的令牌传进去，无需手动再创建和传递标志位。
+> - **常见误区**：以为在 C++17 项目里也能直接 `#include <stop_token>`；在 C++17 下只能用 `std::thread` 加 `std::atomic<bool>`（`<atomic>`）和自定义 RAII 守卫来近似模拟。
+
+### 3. [基础必答] 给 `std::thread` 传参时默认是按值拷贝还是按引用传递？想传引用该怎么办？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::thread` 构造函数默认会把实参**按值拷贝**到新线程的内部存储中，即使目标函数形参写成 `T&`；想传引用必须用 `std::ref()` 或 `std::cref()`（`<functional>`）。
+> - **原理解释**：新线程启动时可能晚于当前作用域，为了避免默认产生隐式悬空引用，标准规定 `std::thread` 对参数执行 decay-copy（退化拷贝），再以右值方式转发给线程函数。如果目标函数接收非 `const` 左值引用 `int&`，直接传 `x` 甚至会编译失败；使用 `std::ref(x)` 会生成轻量的 `std::reference_wrapper<int>` 拷贝进线程存储，再隐式转换回 `int&`。使用前必须确保 `x` 的生命周期覆盖整个线程执行期。
+> - **常见误区**：往 `std::thread` 里直接传局部 `char buf[]` 数组名或 `const char*` 指针指望它自动构造 `std::string`；由于类型转换发生在**新线程启动之后**，局部 `buf` 可能已经销毁，正确做法是显式传入 `std::string(buf)`。
+
+### 4. [机制追问] 为什么 C++20 协作式取消（`stop_source` `stop_token`）不直接提供“强制杀死线程”的接口？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：强制从外部杀线程极易破坏进程内共享状态（锁未释放、析构未运行、堆内存损坏），因此现代 C++ 只支持由线程主动检查信号并安全退出的协作式取消。
+> - **原理解释**：`std::stop_source` 与 `std::stop_token`（`<stop_token>`，C++20）通过一个共享的引用计数停止状态通信。外部调用 `request_stop()` 只是原子地置位停止标志并通知已注册的 `std::stop_callback`；工作线程在安全的检查点（如循环条件）主动查询 `st.stop_requested()`，然后正常走完函数返回、触发局部对象析构并释放锁与句柄。相比 Windows `TerminateThread` 或粗暴的 `pthread_cancel` 异步取消，协作式取消更容易保证异常安全和资源不泄漏。
+> - **常见误区**：以为调用了 `request_stop()` 线程就会立刻停下；如果线程正卡在不可中断的阻塞系统调用或没写检查点的死循环里，它根本不会理会停止请求，必须配合可唤醒的等待原语或超时机制。
+
+### 5. [基础必答] `std::thread::hardware_concurrency()` 返回什么？返回值可能是 `0` 吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它返回当前实现建议的硬件并发线程数（通常是逻辑核心数提示），但如果信息不可用或未定义，标准允许它返回 `0`。
+> - **原理解释**：`std::thread::hardware_concurrency()` 是 `<thread>`（C++11 起）提供的静态成员函数，底层在 Linux 上可能读取 `sysconf(_SC_NPROCESSORS_ONLN)`，在 Windows 上对应逻辑处理器数量。工程里用它设置线程池默认大小时，必须写兜底逻辑（如返回 `0` 时回退到 `2` 或 `4`）。另外它只是**提示值**，不代表容器 cgroup 配额内真正可用的全部 CPU，也不意味着线程数必须严格等于该值。
+> - **常见误区**：直接把 `hardware_concurrency() - 1` 当作 `size_t` 或 `unsigned int` 传给循环创建线程；一旦返回值是 `0`，无符号减法会下溢成一个极大整数，导致程序瞬间狂建线程崩溃。
 
 ## 六、本课通关打卡
 

@@ -24,7 +24,7 @@ tags:
 # CON-09：无锁栈 Lock-Free 与 ABA 问题拆解
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你能分清无锁并发的三大进度保证（Obstruction-Free / Lock-Free / Wait-Free），徒手写出经典的 Treiber 无锁栈，并彻底看透且用 Tagged Pointer（带版本号指针/索引）根治无锁编程中最凶险的 ABA 地址复用灾难。
+> 学完本课，你能分清无锁并发的三大进度保证（Obstruction-Free Lock-Free Wait-Free），徒手写出经典的 Treiber 无锁栈，并彻底看透且用 Tagged Pointer（带版本号指针 索引）根治无锁编程中最凶险的 ABA 地址复用灾难。
 > - **上一课**：[[CON-08_细粒度双锁虚节点线程安全队列设计]] ｜ **下一课**：[[CON-10_Hazard_Pointers风险指针与无锁内存回收]]
 > - **跨学科联动**：[[CON-06_C++内存模型atomic无锁判定与CAS循环]] · [[CON-07_六大内存序与Happens-Before同步图解]]
 
@@ -51,7 +51,7 @@ tags:
 > 1. **三大无锁进度保证**：`Wait-Free`（每个线程都在有限步内完成，最强） > `Lock-Free`（每时每刻至少有一个线程向前推进，无死锁） > `Obstruction-Free`（仅在无其他线程干扰时保证有限步完成）。
 > 2. **Treiber 无锁栈只靠 1 个原子 `head`**：`push()` 先令 `new_node->next = old_head` 再 CAS 更新 `head`；`pop()` 预读 `old_head->next` 再 CAS 更新 `head`。
 > 3. **为什么只有 `pop()` 会中 ABA，`push()` 不会？**：`push()` 只要求新节点指向当时的栈顶 `A`，根本不在乎 `A->next` 变没变；而 `pop()` 预读并绑定了旧的 `A->next`（即 `B`），一旦 `A` 被复用，`A->next` 早已不是 `B`，CAS 成功就会把整条链表接错。
-> 4. **根治 ABA 的工业标准方案**：**Tagged Pointer（指针/下标 + 单调递增版本号 `tag`）**——每次修改栈顶都强制让 `tag + 1`。哪怕节点地址 `A` 被复用了 100 次，`(A, tag=10)` 与 `(A, tag=13)` 在 CAS 眼里也完全不同，当场识破骗局！
+> 4. **根治 ABA 的工业标准方案**：**Tagged Pointer（指针 下标 + 单调递增版本号 `tag`）**——每次修改栈顶都强制让 `tag + 1`。哪怕节点地址 `A` 被复用了 100 次，`(A, tag=10)` 与 `(A, tag=13)` 在 CAS 眼里也完全不同，当场识破骗局！
 
 ---
 
@@ -77,7 +77,7 @@ sequenceDiagram
     Note over S: "链表彻底损坏! head 指向已销毁的 B, 节点 C 永久丢失!"
 ```
 
-### 2.2 Tagged Pointer（带版本号指针/索引）如何一招识破 ABA？
+### 2.2 Tagged Pointer（带版本号指针 索引）如何一招识破 ABA？
 
 为什么裸指针 CAS 会上当？因为**裸指针只记录了“空间位置（地址是谁）”，却丢失了“时间历史（这是第几次变成它）”**。
 只要我们把栈顶 `head` 从单一指针升级为 **`(节点位置, 版本号 tag)` 的复合结构**，并且规定**每次 CAS 修改都必须让 `tag + 1`**，时间维度就被焊死在原子变量里了：
@@ -95,7 +95,7 @@ flowchart TD
 
 先看面试必考的**并发进度保证三级阶梯**：
 
-| 级别 | 是否使用互斥锁 | 核心数学定义 | 抗线程挂起/死锁能力 | 典型数据结构代表 |
+| 级别 | 是否使用互斥锁 | 核心数学定义 | 抗线程挂起 死锁能力 | 典型数据结构代表 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Blocking（阻塞）** | 是 | 持锁线程挂起时，所有等待线程无限期阻塞 | 弱（怕死锁、优先级反转、持锁缺页） | `std::mutex` + `std::queue`（CON-04/08） |
 | **Obstruction-Free（无阻碍）** | 否 | 仅当**其他线程全部暂停不冲突**时，单线程有限步完成 | 中（无死锁，但冲突时可能活锁） | 依赖回滚重试的软件事务内存（STM） |
@@ -107,8 +107,8 @@ flowchart TD
 | 方案名称 | 底层实现机制 | 硬件指令依赖 | 核心优缺点与适用场景 |
 | :--- | :--- | :--- | :--- |
 | **紧凑 64 位 `TaggedIndex`（本课主力实现）** | 用 32 位节点池数组下标 `int32_t index` 代替 64 位裸指针，与 `uint32_t tag` 拼成 **8 字节**结构体 | **所有 64 位 CPU 原生 `cmpxchg`** | **全平台 100% `is_always_lock_free`**，节点在池内复用零 `delete` UAF；适合固定容量高性能池 |
-| **128 位 `TaggedPtr` (DWCAS)** | `64 位裸指针 + 64 位 tag` 共 16 字节，靠双字 CAS 原子替换 | x86-64 需 `-mcx16` (`cmpxchg16b`) / ARM64 `CASP` | 支持全地址空间，64 位 `tag` 永不回绕；但未开 `-mcx16` 时可能退化为 `libatomic` 软件锁 |
-| **Hazard Pointers / RCU（CON-10）** | 只要有线程正盯着节点 `A`，就禁止释放和复用 `A` | 普通 64 位原子读写 | 从根源上阻止“在 T1 醒来前把 `A` 复用”，**同时消灭 UAF 和 ABA**，支持任意动态 `new/delete` |
+| **128 位 `TaggedPtr` (DWCAS)** | `64 位裸指针 + 64 位 tag` 共 16 字节，靠双字 CAS 原子替换 | x86-64 需 `-mcx16` (`cmpxchg16b`) ARM64 `CASP` | 支持全地址空间，64 位 `tag` 永不回绕；但未开 `-mcx16` 时可能退化为 `libatomic` 软件锁 |
+| **Hazard Pointers RCU（CON-10）** | 只要有线程正盯着节点 `A`，就禁止释放和复用 `A` | 普通 64 位原子读写 | 从根源上阻止“在 T1 醒来前把 `A` 复用”，**同时消灭 UAF 和 ABA**，支持任意动态 `new/delete` |
 
 > [!note]- 🔎 进阶拓展：x86-64 高 16 位指针折叠黑科技与高竞争下的退避策略
 > - **x86-64 虚拟地址指针折叠（Pointer Packing）**：在现代 64 位操作系统（4 级页表）中，用户态虚拟地址实际上只用了**低 48 位**（`0x00000000'00000000` ~ `0x00007FFF'FFFFFFFF`），**高 16 位全为 0**！许多工业库（如 Boost.Lockfree、Folly）直接把 16 位版本号 `tag` 塞进 64 位指针的高 16 位，解引用前用掩码 `ptr & 0x0000FFFFFFFFFFFFULL` 还原地址，这样无需 128 位 DWCAS 就能在 8 字节内实现裸指针 Tagged Pointer（注：16 位 tag 在极端超高频复用下有 $2^{16}=65536$ 回绕小概率，不如 32/64 位 tag 彻底）。
@@ -116,35 +116,57 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 通用容器、`std::jthread` 与 `std::boolalpha` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，反汇编与编译参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::atomic<TaggedIndex>` | `<atomic>`（C++11；`is_always_lock_free` 为 **C++17**） | 将 8 字节紧凑结构体 `{int32_t index; uint32_t tag;}` 原子化；**编译期必加 `static_assert(is_always_lock_free)`** | **避坑**：16B `TaggedPtr` 在 x86 未加 `-mcx16` 时可能悄悄退化为 `libatomic` 全局锁池 |
-| `compare_exchange_weak(exp, des, succ, fail)` | `<atomic>`（C++11） | 双内存序 CAS：成功用 `release` / `acq_rel`，失败仅重读旧值用 `relaxed` / `acquire`（**`fail` 绝不能传 `release`/`acq_rel`**） | **铁律**：`pop()` 必须等 CAS 返回 `true` 夺取独占权后，才允许读/移动 `value`；空闲链表 `free_list_` 自己也必须带 `tag` 防 ABA |
-| `int32_t` / `uint32_t` | `<cstdint>`（C++11，跨平台） | 固定 4B + 4B = 8B 零填充空洞（Padding）布局 | 结构体含未初始化 Padding 字节会导致按位 CAS 比对永远失败 |
-| `std::this_thread::yield()` / `std::jthread` | `<thread>`（C++11 / **C++20**） | 池满时短暂让出时间片等待槽位释放 / 自动汇合 4 个并发压测线程 | C++17 环境须改用 `std::thread` 并显式 `join()` |
-| `std::boolalpha` | `<iostream>`（C++98） | 使布尔值打印为 `true`/`false` | 粘性状态，影响后续所有 `bool` 输出 |
-| `std::vector<std::jthread>` | `<vector>`（C++98） | 托管 4 个并发压测 `jthread` 并配合 `reserve(4)` 预分配 | 离开局部作用域时自动全部 `join()` |
+### `std::atomic<TaggedIndex>` 与零填充结构体
 
-### 命令与参数拆解表
+将 8 字节紧凑结构体 `{ int32_t index; uint32_t tag; }` 原子化，用版本号 `tag` 规避 ABA 问题：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-09 && cd ~/cs-lab/con-09` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread con09_lockfree_stack.cpp -o con09 && ./con09` | `-std=c++20` 启用 `jthread` 与 C++17 `is_always_lock_free`；`-O2` 编译为紧凑 `lock cmpxchg` 循环；`-pthread` 链接线程库 |
-| `objdump -d -C -M intel con09 \| grep -C 3 "cmpxchg"` | `-d` 反汇编；`-C` demangle C++ 符号；`-M intel` Intel 语法；`grep -C 3` 打印匹配行上下各 3 行上下文（验证 64 位 `QWORD` 硬件原子指令） |
-| `-mcx16` / `-latomic`（踩坑提及） | x86-64 使用 16 字节 `TaggedPtr` 时需显式开启 `cmpxchg16b` 并视平台链接 `libatomic` |
+```cpp
+#include <atomic>
+#include <cstdint>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+struct TaggedIndex { int32_t index; uint32_t tag; }; // 4B + 4B = 8B，零填充
+static_assert(std::atomic<TaggedIndex>::is_always_lock_free); // C++17 编译期断言
+```
+
+- 头文件与版本：`<atomic>`（`is_always_lock_free` 为 **C++17**）；`<cstdint>`（C++11）。
+- 避坑：16B `TaggedPtr` 在 x86 未加 `-mcx16`（及按平台链接 `-latomic`）时可能退化为 `libatomic` 全局锁池；结构体若有未初始化 Padding 字节，按位 CAS 比对会永远失败。
+
+### 双内存序 `compare_exchange_weak`
+
+成功时发布或获取同步，失败时仅重读最新栈顶：
+
+```cpp
+head.compare_exchange_weak(
+    old_head, next_head,
+    std::memory_order_release, // success
+    std::memory_order_relaxed  // failure：严禁传 release acq_rel
+);
+```
+
+- 头文件：`<atomic>`（C++11）。
+- 铁律：`pop()` 必须等 CAS 返回 `true` 夺取独占权后，才允许读或移动 `value`；空闲链表 `free_list_` 自己也必须带 `tag` 防 ABA。
+
+### 本章编译与反汇编验证命令
+
+```bash
+mkdir -p ~/cs-lab/con-09 && cd ~/cs-lab/con-09
+g++ -std=c++20 -O2 -pthread con09_lockfree_stack.cpp -o con09 && ./con09
+objdump -d -C -M intel con09 | grep -C 3 "cmpxchg"
+```
+
+- `objdump -d -C -M intel`：`-d` 反汇编，`-C` demangle C++ 符号，`-M intel` 使用 Intel 汇编语法。
+- `grep -C 3 "cmpxchg"`：打印匹配行上下各 3 行上下文，验证是否生成了 64 位 `QWORD` 硬件 `lock cmpxchg` 指令。
+- 其余 `std::this_thread::yield()` `std::jthread` `std::vector` `std::boolalpha` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
 ---
 
 ## 三、动手实践：分步拆解与可运行实验
 
-为了让你在**任何平台（Linux / WSL2 / macOS / Windows，无论是 x86 还是 ARM）无需特殊硬件编译参数**都能 100% 跑出硬件级无锁效果，同时避开直接 `delete` 裸指针引发的 Use-After-Free（那将在下一课 [[CON-10_Hazard_Pointers风险指针与无锁内存回收]] 专门解决），本课实现工业界在高频交易与游戏引擎中最常用的**“紧凑 64 位 `TaggedIndex` + 无锁节点池”**架构。
+为了让你在**任何平台（Linux WSL2 macOS Windows，无论是 x86 还是 ARM）无需特殊硬件编译参数**都能 100% 跑出硬件级无锁效果，同时避开直接 `delete` 裸指针引发的 Use-After-Free（那将在下一课 [[CON-10_Hazard_Pointers风险指针与无锁内存回收]] 专门解决），本课实现工业界在高频交易与游戏引擎中最常用的**“紧凑 64 位 `TaggedIndex` + 无锁节点池”**架构。
 
 我们先把它拆成 **4 个核心代码模块**逐个吃透，再按步骤编译验证。
 
@@ -435,7 +457,7 @@ objdump -d -C -M intel con09 | grep -C 3 "cmpxchg"
 ```
 
 - **输出关键字段怎么看**：
-  - `lock cmpxchg QWORD PTR ...`：`QWORD` 代表 64 位（8 字节），CPU 把 32 位 `index` 和 32 位 `tag` 打包在同一个 64 位通用寄存器（`rax` / `rsi`）里一次性原子比对并替换；若失败则 `jne`（Jump if Not Equal）跳回循环头部重试。
+  - `lock cmpxchg QWORD PTR ...`：`QWORD` 代表 64 位（8 字节），CPU 把 32 位 `index` 和 32 位 `tag` 打包在同一个 64 位通用寄存器（`rax` `rsi`）里一次性原子比对并替换；若失败则 `jne`（Jump if Not Equal）跳回循环头部重试。
 
 ---
 
@@ -512,6 +534,50 @@ objdump -d -C -M intel con09 | grep -C 3 "cmpxchg"
 >    这两步无法用一条单字 CAS 同时完成！如果线程 T1 刚做完第 1 步（挂上了 `new_node`）就被 OS 挂起了，此时 `tail` 还没挪过去；如果不做特殊处理，后续所有线程都会因为 `tail->next != nullptr` 而卡死（违反 Lock-Free 定义）。因此 Michael-Scott 无锁队列必须引入**“协同帮助机制（Helping）”**：任何线程发现 `tail->next != nullptr`，都必须先主动发一条 CAS **帮挂起的 T1 把 `tail` 往前挪一格**，然后才能干自己的活！
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是 ABA 问题？请用无锁栈 `pop()` 场景把过程讲清楚。
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：ABA 问题是指某个共享变量的值从 `A` 变为 `B` 后又变回 `A`，导致执行 CAS 的线程误以为“什么都没变”而成功通过比较，但底层对象或其 `next` 指针其实已经被彻底换掉了。
+> - **原理解释**：在无锁栈中，线程 1 读取栈顶 `old_head = A`，并读出 `next = A->next`（假设为 `B`），随后线程 1 被抢占挂起。期间线程 2 弹出 `A` 并释放内存，再弹出 `B`，然后 `push` 新节点——操作系统的内存分配器恰好把刚才释放的地址 `A` 重新分配给了这个新节点（其 `next` 现在指向 `C`）。线程 1 恢复后执行 `head_.compare_exchange_weak(old_head, B)`，发现 `head_` 的地址还是 `A` 于是 CAS 成功，结果把已经被弹走甚至释放的 `B` 错误地当成新栈顶，破坏整个链表结构。
+> - **常见误区**：以为 ABA 只会影响“值相等的整数”；其实对指针来说危险大得多，因为即使旧节点内容变了，只要地址被分配器复用就会骗过 CAS。
+
+### 2. [基础必答] 在无锁栈的 `pop()` 里，为什么 CAS 成功后不能立刻 `delete old_head`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为可能还有另一个并发执行 `pop()` 的线程正持有 `old_head` 指针，且正准备解引用 `old_head->next`；立刻 `delete` 会造成严重的悬空指针访问（Use-After-Free）。
+> - **原理解释**：虽然线程 1 的 CAS 赢了，说明它取得了摘除 `old_head` 的所有权，但线程 2 可能在线程 1 赢之前就已经执行完了 `Node* old = head_.load()`，只是还没来得及读 `old->next`。没有外部保护机制（如引用计数、Hazard Pointers 或 RCU/EBR）的情况下，无锁数据结构是不能随意释放被摘除节点的。
+> - **常见误区**：以为“只要 `pop()` 成功摘除了节点，我就独占了它，直接 `delete` 肯定安全”；这忽略了其他线程在摘除前已经读到了同一节点指针。
+
+### 3. [易混辨析] 带标签指针（Tagged Pointer）为什么能缓解 ABA 问题？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它把“节点指针 + 单调递增的版本号（tag）”打包成一个整体一起做 CAS，即使地址 `A` 被释放后重用，版本号已经变成 `A+1` 或 `A+2`，旧线程手里的 `(A, v0)` 就会 CAS 失败。
+> - **原理解释**：只要版本号位宽足够大（例如在 x86-64 下利用指针高 16 位未用空间或双字宽原子操作），在一次并发窗口内几乎不可能回绕到完全相同的 `(ptr, tag)` 组合。需要注意：Tagged Pointer 解决的是 **ABA 误判**，它本身**不解决**“另一个线程正在读取 `old_head->next` 时节点被 `delete`”的内存安全回收问题，通常仍需配合内存回收机制或节点池。
+> - **常见误区**：以为用了 16 字节双字结构体放进 `std::atomic<TaggedPtr>` 就一定是硬件无锁的；必须用 `is_lock_free()` 确认目标平台支持双字 CAS（如 x86-64 的 `cmpxchg16b`）且编译器开启对应选项。
+
+### 4. [易混辨析] 无锁（Lock-Free）程序一定比加锁程序更快吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不一定。高竞争下大量线程对同一个原子变量反复 CAS 失败重试，往往比直接让互斥锁把线程挂起还要慢。
+> - **原理解释**：无锁的核心优势在于**进度保证**（不会因为单个线程被操作系统抢占而拖死全体）以及低竞争下的极低延迟，而不是绝对吞吐量碾压。在高并发写同一个 `head_` 的场景下，几十个核心反复抢同一条缓存行并重试 CAS 会产生剧烈的总线流量和 CPU 空转。工程上一定要用真实并发负载做基准测试对比 `std::mutex` 与无锁方案。
+> - **常见误区**：为了简历好看把所有简单队列都手写成无锁版本，既引入内存回收 bug，实测吞吐还不如细粒度锁或批量加锁。
+
+### 5. [机制追问] `std::shared_ptr` 能直接用来安全实现无锁栈吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不能盲目以为 `std::atomic<std::shared_ptr<Node>>`（C++20，`<memory>`）在所有标准库里都是真无锁的；很多实现底层依然使用了内部自旋锁或互斥量。
+> - **原理解释**：虽然 C++20 引入了 `std::atomic<std::shared_ptr<T>>`（替代 C++11 易误用的自由函数 `std::atomic_load` `std::atomic_compare_exchange_weak`）来简化指针与引用计数的并发替换，但标准并**不强制**它必须 lock-free。写代码前应检查 `is_lock_free()`，在需要确定性无锁且极致性能的场景仍需专门的回收协议（如 Hazard Pointers 或 EBR）。
+> - **常见误区**：把普通的 `std::shared_ptr<Node>` 当成线程安全对象去并发赋值和读写指针本身；标准只保证其**控制块引用计数**是线程安全的，并发读写同一个 `shared_ptr` 实例必须加锁或用原子包装。
 
 ## 六、本课通关打卡
 

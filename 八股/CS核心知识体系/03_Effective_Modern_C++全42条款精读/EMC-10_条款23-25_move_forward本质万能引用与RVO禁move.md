@@ -76,9 +76,9 @@ constexpr std::remove_reference_t<T>&& move(T&& param) noexcept {
 同样出现 `&&`，判断它是“只绑右值的右值引用”还是“左值右值通吃的万能引用”，只需死守两条铁律（必须**同时满足**）：
 
 1. **正在发生类型推导**：如果是函数模板形参 `template<typename T> void f(T&&)` 或 `auto&&`，调用时才推导类型，满足条件；如果类型在类实例化时就早已定死，不满足。
-2. **形式必须严格是 `T&&` 或 `auto&&`**：前面不能加 `const` / `volatile`，也不能嵌在 `std::vector<T>&&` 这种复合模板里。
+2. **形式必须严格是 `T&&` 或 `auto&&`**：前面不能加 `const` `volatile`，也不能嵌在 `std::vector<T>&&` 这种复合模板里。
 
-| 声明写法 | 是否发生类型推导？ | 形式是否严格为 `T&&` / `auto&&`？ | 真实身份 |
+| 声明写法 | 是否发生类型推导？ | 形式是否严格为 `T&&` `auto&&`？ | 真实身份 |
 | :--- | :---: | :---: | :--- |
 | `void f(Widget&& param);` | 否 | 否（具体类型） | **右值引用** |
 | `template<typename T> void f(T&& param);` | **是** | **是** | **万能引用** |
@@ -90,7 +90,7 @@ constexpr std::remove_reference_t<T>&& move(T&& param) noexcept {
 
 为什么 `vector<T>::push_back(T&&)` 不是万能引用？因为当你写下 `std::vector<Widget> v;` 时，类模板参数 `T` 已经被锁死为 `Widget`，`push_back` 的签名早已变成普通的 `push_back(Widget&&)`，调用时根本不发生推导！而 `emplace_back` 自己带了一个独立的 `template<typename... Args>`，每次调用都实时推导 `Args...`，因此才是万能引用。
 
-### 2.3 什么时候写 `move`/`forward`，为什么 RVO 禁 `move`（Item 25）
+### 2.3 什么时候写 `move` `forward`，为什么 RVO 禁 `move`（Item 25）
 
 ```mermaid
 flowchart TD
@@ -129,7 +129,7 @@ flowchart TD
 
 > [!note]- 🔎 进阶拓展：NRVO 的 ABI 栈帧机制与编译器警告
 > - **x86-64 ABI 如何实现 NRVO**：在返回非平凡大对象时，调用方会把接收变量（如 `Widget g`）的栈地址 `&g` 作为一个隐藏的指针参数传进被调函数；被调函数内的 `w` 直接在这个地址上原地构造，函数返回时调用方直接可用，真正实现 0 拷贝、0 移动。
-> - **GCC/Clang 警告保护**：现代编译器（GCC 9+ / Clang）在开启 `-Wall` 时，对 `return std::move(local);` 会主动报 `-Wpessimizing-move`（负优化移动）警告；对按值形参写 `return std::move(byval);` 则会报 `-Wredundant-move`（冗余移动）警告。
+> - **GCC/Clang 警告保护**：现代编译器（GCC 9+ Clang）在开启 `-Wall` 时，对 `return std::move(local);` 会主动报 `-Wpessimizing-move`（负优化移动）警告；对按值形参写 `return std::move(byval);` 则会报 `-Wredundant-move`（冗余移动）警告。
 
 ---
 
@@ -244,7 +244,7 @@ int main() {
 }
 ```
 
-- **这一步干什么**：编译并运行 `exp2_forward_vs_move.cpp`，对比万能引用分别接收左值和右值时的拷贝/移动计数与原左值存活状态。
+- **这一步干什么**：编译并运行 `exp2_forward_vs_move.cpp`，对比万能引用分别接收左值和右值时的拷贝 移动计数与原左值存活状态。
 
 ```bash
 g++ -std=c++20 -Wall -Wextra -O2 exp2_forward_vs_move.cpp -o exp2 && ./exp2
@@ -309,7 +309,7 @@ g++ -std=c++20 -Wall -Wextra -O2 exp3_rvo_no_move.cpp -o exp3 && ./exp3
 ```
 
 - **参数与符号逐个解释**：
-  - `-Wall`：在 GCC 9+ / Clang 中包含 `-Wpessimizing-move` 检查，会直接对你写的 `return std::move(w);` 发出警告提示“阻止了拷贝消除”。
+  - `-Wall`：在 GCC 9+ Clang 中包含 `-Wpessimizing-move` 检查，会直接对你写的 `return std::move(w);` 发出警告提示“阻止了拷贝消除”。
   - `-o exp3 && ./exp3`：编译并运行 `exp3`。
 - **预期输出与关键字段解读**：
 

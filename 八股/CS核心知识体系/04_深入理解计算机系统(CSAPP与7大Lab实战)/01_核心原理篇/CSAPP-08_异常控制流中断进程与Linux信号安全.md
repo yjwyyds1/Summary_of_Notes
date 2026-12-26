@@ -44,8 +44,8 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **硬件异常分 4 类**：中断（外部异步）、陷阱（主动 `syscall`）、故障（可修复如缺页 `#PF`）、终止（不可恢复致命错），返回位置各不相同。
 > 2. **标准信号不排队**：内核只用 `Pending` 位图记 1 bit，5 个子进程同时退出可能合并成 1 次 `SIGCHLD`，Handler 内必须循环 `waitpid(..., WNOHANG)` 捞干。
-> 3. **异步信号安全铁律**：信号会打断正持有 `malloc` 或 `FILE*` 锁的主线程，Handler 内严禁 `printf` / `malloc` / `std::cout`，且必须保存恢复 `errno`。
-> 4. **竞态消除与工程首选**：`fork()` 前先阻塞 `SIGCHLD` 防父子乱序；等待信号必须用原子的 `sigsuspend()`；多线程服务端首选 `pthread_sigmask` + `sigwait()` / `signalfd()`。
+> 3. **异步信号安全铁律**：信号会打断正持有 `malloc` 或 `FILE*` 锁的主线程，Handler 内严禁 `printf` `malloc` `std::cout`，且必须保存恢复 `errno`。
+> 4. **竞态消除与工程首选**：`fork()` 前先阻塞 `SIGCHLD` 防父子乱序；等待信号必须用原子的 `sigsuspend()`；多线程服务端首选 `pthread_sigmask` + `sigwait()` `signalfd()`。
 
 ---
 
@@ -55,7 +55,7 @@ tags:
 
 当异常发生时，CPU 会根据异常表跳转到内核处理程序，处理完后有三种不同的返回策略：
 
-| 异常类别 | 同步 / 异步 | 典型触发原因 | 处理后的返回行为与原因 |
+| 异常类别 | 同步 异步 | 典型触发原因 | 处理后的返回行为与原因 |
 | :--- | :--- | :--- | :--- |
 | **Interrupt（中断）** | 异步 | 时钟滴答、网卡 DMA、键盘按下 | 总是返回到**下一条指令**（事件与当前指令无关） |
 | **Trap（陷阱）** | 同步 | 主动执行 `syscall`（如 `read`、`fork`） | 总是返回到**下一条指令**（函数调用语义） |
@@ -66,7 +66,7 @@ tags:
 
 调用 `fork()` 时，内核会为子进程创建独立的虚拟地址空间描述，但**不会立即拷贝父进程的全部物理内存**。相反，父子进程暂时共享同一批物理页框，并将页表项设为只读（写时复制 COW）；只有某一方尝试写入时才触发 `#PF` 故障真正拷贝那一页。
 
-很多人容易踩的坑是 `exit()` 与 `_exit()`：C 语言的 `printf` / `std::cout` 在用户态有一块输出缓冲区。如果父进程 `fork()` 前输出了没有换行符的内容，缓冲区会连同数据一起被子进程继承；子进程若调用 `exit()` 会冲刷缓冲导致**同一句话被打印两次**，而 `_exit()` 直接陷入内核结束进程，绝不碰用户态缓冲。
+很多人容易踩的坑是 `exit()` 与 `_exit()`：C 语言的 `printf` `std::cout` 在用户态有一块输出缓冲区。如果父进程 `fork()` 前输出了没有换行符的内容，缓冲区会连同数据一起被子进程继承；子进程若调用 `exit()` 会冲刷缓冲导致**同一句话被打印两次**，而 `_exit()` 直接陷入内核结束进程，绝不碰用户态缓冲。
 
 ### 2.3 信号生命周期：位图裁决与 Signal Frame 栈帧机制
 
@@ -85,7 +85,7 @@ flowchart TD
 这个流程解释了两个极其关键的底层现象：
 
 1. **为什么信号会“合并丢失”？**
-   内核为每个进程维护两个 64 位整数掩码：`Pending`（待处理）和 `Blocked`（阻塞/屏蔽）。如果第 17 号 `SIGCHLD` 还没被递达时又死了 4 个子进程，内核只是重复把第 17 位设为 `1`——**1 个 bit 记不住次数**，所以 Handler 必须循环收割。
+   内核为每个进程维护两个 64 位整数掩码：`Pending`（待处理）和 `Blocked`（阻塞 屏蔽）。如果第 17 号 `SIGCHLD` 还没被递达时又死了 4 个子进程，内核只是重复把第 17 位设为 `1`——**1 个 bit 记不住次数**，所以 Handler 必须循环收割。
 2. **信号究竟在什么时候打断主程序？**
    信号**不会**在 `kill()` 调用的那一微秒从硬件强行跳转，而是在进程“从内核态即将返回用户态”（如时间片中断结束或系统调用返回时）统一检查 `Pending & (~Blocked)`。递达时内核在用户栈伪造一个 **Signal Frame** 保存原寄存器，让 CPU 先跑你的 Handler，最后通过 `rt_sigreturn` 还原上下文。
 
@@ -95,7 +95,7 @@ flowchart TD
 
 如果你的 Handler 里调用了 `printf("bye\n")` 或 `malloc()`，它也会去抢同一把锁。由于是**单线程自己打断自己**，主线程被压在栈底永远无法继续释放锁，Handler 则永久卡死在加锁等待上——这就是**不可重入函数导致的自我死锁**。
 
-| 类别 | 代表函数 / 类型 | 底层安全原因与使用规范 |
+| 类别 | 代表函数 类型 | 底层安全原因与使用规范 |
 | :--- | :--- | :--- |
 | **Async-Signal-Safe** | `write`, `_exit`, `waitpid`, `kill`, `sigprocmask` | 直接封装无锁系统调用，不依赖用户态全局静态数据结构 |
 | **Unsafe（严禁放 Handler）** | `printf`, `malloc`, `free`, `std::cout`, `exit` | 内部持有 `FILE*` 或堆分配器全局互斥锁，重入即可能死锁或踩坏链表 |
@@ -110,35 +110,43 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `fork()` | `<unistd.h>`（**Linux/POSIX**，Windows 无） | 复制当前进程（内存页采用 COW 写时复制）；**父进程返回子进程 PID（`> 0`），子进程返回 `0`，失败返回 `-1` 并置 `errno`**（如 `EAGAIN`/`ENOMEM`） | Windows 需用 `CreateProcess`；`fork` 前未刷新的 `stdio`/`cout` 缓冲会被子进程原样继承，可能导致双倍输出 |
-| `_exit(status)` vs `exit(status)` | `<unistd.h>`（POSIX）/ `<cstdlib>`（C++） | `_exit` 直接陷入内核结束进程（**不冲刷 stdio 缓冲、不跑 `atexit`**）；`exit` 会先冲刷缓冲再退出 | 子进程在 `fork()` 后失败或退出务必调用 **`_exit()`**，防止重复刷新父进程缓冲 |
-| `waitpid(pid, &status, options)` | `<sys/wait.h>`（Linux/POSIX） | 回收子进程防止僵尸进程；`pid=-1` 等任意子进程，`WNOHANG` 非阻塞；**成功返回回收到的 PID，无已退出子进程（`WNOHANG`）返回 `0`，失败返回 `-1` 并置 `errno`**（`ECHILD`/`EINTR`） | 异步信号安全！`SIGCHLD` 会合并，Handler 里必须 `while (waitpid(-1, nullptr, WNOHANG) > 0)` 捞干；注意 `EINTR` |
-| `sigaction(signum, &act, &oldact)` | `<csignal>` / `<signal.h>`（POSIX） | 安装信号处理器（替代行为不统一的 `signal()`）；`act.sa_flags` 常用 `SA_RESTART`（自动重启被中断的系统调用）、`SA_NOCLDSTOP`；成功 `0`，失败 `-1` 并置 `errno` | **注意**：`epoll_wait`/`poll`/带超时的 socket 即使设了 `SA_RESTART` 仍可能返回 `-1` 且 `errno == EINTR` |
-| `sigemptyset(&set)` / `sigaddset(&set, sig)` | `<csignal>`（POSIX） | 初始化空信号集 / 向集合添加指定信号（如 `SIGCHLD`）；成功 `0`，失败 `-1` | 切勿未调用 `sigemptyset` 就直接把栈上未初始化的 `sigset_t` 传给 `sigprocmask` |
-| `sigprocmask(how, &set, &oldset)` | `<csignal>`（POSIX，**仅限单线程**） | 修改进程信号阻塞掩码：`SIG_BLOCK` 添加屏蔽、`SIG_UNBLOCK` 解除、`SIG_SETMASK` 替换；成功 `0`，失败 `-1` | **多线程行为未定义！** 多线程程序必须改用 `pthread_sigmask` |
-| `sigsuspend(&mask)` | `<csignal>`（POSIX） | **原子地**将当前阻塞掩码临时替换为 `mask` 并休眠等待任意未屏蔽信号，Handler 返回后自动恢复原掩码；始终返回 `-1` 且 `errno == EINTR` | 彻底消灭 `while (!flag) pause();` 检查与休眠之间的信号丢失竞态 |
-| `pthread_sigmask` / `sigwait` / `signalfd`（踩坑与追问提及） | `<signal.h>` / `<sys/signalfd.h>`（Linux） | 多线程服务端推荐方案：先用 `pthread_sigmask` 屏蔽信号，再由专职线程 `sigwait` 同步等待，或用 `signalfd` 把信号转成 fd 交给 `epoll` | 同步接收后处于普通线程上下文，可安全调用 `std::cout`/`malloc`/加锁，彻底规避异步信号安全陷阱 |
-| `usleep(usec)` | `<unistd.h>`（POSIX 已标记废弃） | 微秒级休眠；成功 `0`，失败或被信号打断返回 `-1`（`errno == EINTR`） | 现代替代为 `nanosleep` 或 C++ `std::this_thread::sleep_for` |
-| `volatile sig_atomic_t` / `errno` | `<csignal>` / `<cerrno>`（C++，跨平台） | `sig_atomic_t` 是唯一保证在信号 Handler 中单指令读写不被撕裂的整型；`errno` 保存最近一次系统调用错误码 | Handler **第一行先保存 `errno`，返回前恢复**，否则 `waitpid` 等调用会破坏主线程的 `errno` |
-| `std::printf` / `std::fflush` | `<cstdio>`（C++98，跨平台） | 带用户态缓冲的格式化输出（**非异步信号安全**）；实验 1 重定向到文件时默认为全缓冲 | Handler 内严禁 `printf`/`malloc`/`free`/`std::cout`，只能调 `write`/`_exit`/`waitpid` 等异步信号安全函数 |
-| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流（**非异步信号安全**），仅在主流程中打印收割统计 | 绝不可在信号 Handler 内调用 |
+### `fork()` 与 `_exit()` vs `exit()`（`<unistd.h>` `<cstdlib>`）
 
-### 命令与参数拆解表
+- `fork()`（**Linux POSIX**，Windows 对应 `CreateProcess`）：复制当前进程（COW 写时复制）。**父进程返子 PID（`> 0`），子进程返 `0`，失败返 `-1` 并置 `errno`**（`EAGAIN` `ENOMEM`）。`fork` 前未刷新的 `stdio` `cout` 缓冲会被子进程继承，可能双倍输出。
+- `_exit(status)` 直接陷入内核结束进程（不冲刷缓冲、不跑 `atexit`），`exit` 会先冲刷缓冲。子进程在 `fork()` 后失败或退出务必调用 `_exit()`。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/csapp-08 && cd ~/cs-lab/csapp-08` | 递归创建目录并进入 |
-| `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out` | C++20 二级优化编译并开启全面告警 |
-| `./exp1_fork_exit > out1.txt && cat out1.txt` | `>` 将标准输出 `fd=1` 重定向到文件 `out1.txt`（触发 `stdio` **全缓冲**）；`&&` 成功后用 `cat` 打印文件内容 |
-| `strace -f ./exp3_safe_reap` | **Linux 专属**系统调用追踪器；`-f` 追踪 `fork`/`clone` 产生的子进程，可直接观察 `clone`、`--- SIGCHLD ---`、`wait4` 和 `rt_sigreturn` |
+### `waitpid(pid, &status, options)`（`<sys/wait.h>`）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+回收子进程防僵尸（Linux POSIX，异步信号安全）。`pid=-1` 等任意子进程，`WNOHANG` 非阻塞；**成功返回收到的 PID，无已退出子进程返 `0`，失败返 `-1` 并置 `errno`**（`ECHILD` `EINTR`）。因 `SIGCHLD` 会合并，Handler 里必须 `while (waitpid(-1, nullptr, WNOHANG) > 0)` 循环捞干。
+
+### `sigaction` `sigemptyset` `sigaddset`（`<csignal>`）
+
+- `sigaction(signum, &act, &oldact)`：安装信号处理器（替代行为不统一的 `signal()`），成功 `0`，失败 `-1` 并置 `errno`。常用 `SA_RESTART`、`SA_NOCLDSTOP`，但带超时的 `epoll_wait` `poll` 仍可能返回 `EINTR`。
+- `sigemptyset(&set)` `sigaddset(&set, sig)`：初始化空信号集并添加信号；切勿把未初始化的栈上 `sigset_t` 直接传给 `sigprocmask`。
+
+### `sigprocmask` 与 `sigsuspend`（`<csignal>`）
+
+- `sigprocmask(how, &set, &oldset)`：**仅限单线程**（多线程行为未定义，改用 `pthread_sigmask`）。`how` 取 `SIG_BLOCK` `SIG_UNBLOCK` `SIG_SETMASK`；成功 `0`，失败 `-1`。
+- `sigsuspend(&mask)`：**原子地**临时替换阻塞掩码并休眠等待任意未屏蔽信号，Handler 返回后自动恢复；始终返回 `-1` 且 `errno == EINTR`。用于消灭 `while (!flag) pause();` 的信号丢失竞态。
+
+### 多线程信号同步方案（拓展）
+
+`pthread_sigmask` + 专职线程 `sigwait`，或 Linux `<sys/signalfd.h>` 的 `signalfd` 转成 fd 交给 `epoll`，把信号放回普通线程上下文处理。
+
+### `volatile sig_atomic_t` `errno` 与异步信号安全
+
+`sig_atomic_t` 是唯一保证在信号 Handler 内单指令读写不被撕裂的整型；Handler **首行保存 `errno`，返回前恢复**。Handler 内严禁 `std::printf` `std::cout` `malloc` `free`，只能调 `write` `_exit` `waitpid` 等异步信号安全函数。`usleep` 已标记废弃，现代替代为 `nanosleep` 或 `std::this_thread::sleep_for`。
+
+### 本章编译与追踪命令
+
+- `mkdir -p ~/cs-lab/csapp-08 && cd ~/cs-lab/csapp-08`：创建并进入目录。
+- `g++ -std=c++20 -O2 -Wall -Wextra src.cpp -o out`：C++20 二级优化编译。
+- `./exp1_fork_exit > out1.txt && cat out1.txt`：`>` 将 `stdout` 重定向到文件（触发 `stdio` 全缓冲），成功后用 `cat` 查看。
+- `strace -f ./exp3_safe_reap`：**Linux 专属**，`-f` 追踪子进程系统调用，可直接观察 `clone` `SIGCHLD` `wait4` `rt_sigreturn`。
 
 ---
 
@@ -406,21 +414,21 @@ POSIX 规定多线程中 `sigprocmask` 的行为未定义，而且异步信号�
 
 ### 4.3 踩坑 3：以为设置 `SA_RESTART` 后就不用处理 `EINTR`
 
-虽然 `SA_RESTART` 能让 `read`/`waitpid` 等多数系统调用被信号打断后自动重启，但 Linux 上的 `epoll_wait`、`poll` 以及设置了 `SO_RCVTIMEO` 超时的 socket 读写**永远不会自动重启**，必定返回 `-1` 且 `errno == EINTR`。工业级循环必须手动判 `errno == EINTR` 重试。
+虽然 `SA_RESTART` 能让 `read` `waitpid` 等多数系统调用被信号打断后自动重启，但 Linux 上的 `epoll_wait`、`poll` 以及设置了 `SO_RCVTIMEO` 超时的 socket 读写**永远不会自动重启**，必定返回 `-1` 且 `errno == EINTR`。工业级循环必须手动判 `errno == EINTR` 重试。
 
 ---
 
 ## 五、自测与面试追问
 
 1. **僵尸进程 vs 孤儿进程**：两者本质区别是什么？为什么生产环境容忍孤儿进程，却严防死守僵尸进程？
-2. **现代事件循环**：基于 `epoll` 的 C++ 高并发服务如何不用写任何异步 Signal Handler 就优雅响应 `SIGINT` / `SIGTERM`？
+2. **现代事件循环**：基于 `epoll` 的 C++ 高并发服务如何不用写任何异步 Signal Handler 就优雅响应 `SIGINT` `SIGTERM`？
 3. **高频面试追问**：Redis 执行 `bgsave` 时要调用 `fork()`，既然有写时复制（COW），为什么百 GB 大实例在 `fork()` 瞬间依然会出现几十毫秒的延迟抖动？
 ---
 
 > [!tip]- 💡 点击查看解析
-> 1. **孤儿进程**：父进程先退出，内核立刻把子进程过继给 `PID 1`（`init`/`systemd`）收养，子进程结束时由 `PID 1` 自动 `wait` 回收，**无害**。
+> 1. **孤儿进程**：父进程先退出，内核立刻把子进程过继给 `PID 1`（`init` `systemd`）收养，子进程结束时由 `PID 1` 自动 `wait` 回收，**无害**。
 >    - **僵尸进程（`Z` 状态）**：子进程已终止但父进程既没调 `wait/waitpid` 也没忽略 `SIGCHLD`，内核只能保留它的进程描述符 `task_struct` 与退出码等待父进程查询，长期积累会耗尽全局 `pid_max` 导致无法创建新进程。
-> 2. **Linux 首选 `signalfd`**：启动前用 `sigprocmask` / `pthread_sigmask` 屏蔽 `SIGINT`/`SIGTERM`，再用 `signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC)` 将信号转换成普通文件描述符挂进 `epoll`。信号到来时 `epoll_wait` 像收网络包一样唤醒主循环，直接 `read(sfd, ...)` 安全处理，彻底摆脱 Async-Signal-Safe 限制。
+> 2. **Linux 首选 `signalfd`**：启动前用 `sigprocmask` `pthread_sigmask` 屏蔽 `SIGINT` `SIGTERM`，再用 `signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC)` 将信号转换成普通文件描述符挂进 `epoll`。信号到来时 `epoll_wait` 像收网络包一样唤醒主循环，直接 `read(sfd, ...)` 安全处理，彻底摆脱 Async-Signal-Safe 限制。
 >    - **跨平台备选 Self-Pipe Trick**：Handler 内只执行异步安全的 `write(pipefd[1], &sig, 1)`，由 `epoll_wait` 监听读端 `pipefd[0]` 唤醒处理。
 > 3. `fork()` 虽然不拷贝数据页本身，但必须**完整拷贝父进程的页表（Page Table）以及内核 VMA 结构体**。
 >    - 一个 100GB 内存实例约有 2600 万个 4KB 页，页表本身就高达数百 MB，拷贝页表会阻塞主线程数十毫秒；此外若开启了 2MB 透明大页（THP），父进程只要修改 1 字节就会触发 2MB 整页的 COW 拷贝，使内存膨胀与延迟雪上加霜。
@@ -432,6 +440,50 @@ POSIX 规定多线程中 `sigprocmask` 的行为未定义，而且异步信号�
 - [ ] 能脱稿说出硬件异常 4 大分类的返回策略，并讲清 `Pending & ~Blocked` 在内核返回用户态时的信号合并与递达机制。
 - [ ] 已在本地分步编译运行 `exp1_fork_exit.cpp`、`exp2_signal_merge.cpp`、`exp3_safe_reap.cpp`，并亲眼复现了 `exit(0)` 双重缓冲和 `if` 漏收卡死现象。
 - [ ] 能向面试官讲清异步信号安全死锁原因、Handler 三铁律（保 `errno`、`while+WNOHANG`、无锁安全函数）及 `signalfd` 同步化方案。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] CSAPP 中的硬件异常分为哪四类（中断 陷阱 故障 终止）？它们是同步还是异步？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：中断（外部设备触发）是异步的；陷阱（如系统调用）、故障（如缺页异常）和终止（如硬件致命错误）都是由当前执行指令直接触发的同步异常。
+> - **原理解释**：返回策略各不相同：中断与陷阱处理完通常返回下一条指令；故障如果可修复（如按需缺页）就重新执行当前指令，不可修复则终止进程；终止直接放弃当前进程不再返回。
+> - **常见误区**：把“缺页异常”归为不可恢复的错误，实际上它是操作系统按需分配和写时复制的核心正常机制。
+
+### 2. [易混辨析] 硬件和操作系统层面的异常，与 C++ 的 `try...catch` 语言级异常是一回事吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：完全不是一回事：硬件 OS 异常是 CPU 特权态与内核协作的底层控制流突变，而 `try...catch` 是纯用户态编译器生成的栈展开逻辑。
+> - **原理解释**：除以零或空指针解引用触发的是硬件故障，随后由内核转成 `SIGFPE` 或 `SIGSEGV` 信号发给进程；普通的 C++ `catch (...)` 根本抓不住它们，必须通过 `<csignal>` `<signal.h>` 中的 `sigaction` 等信号机制（或平台专用接口）处理。
+> - **常见误区**：以为用 `try { *p = 1; } catch (...) {}` 就能兜底拦截空指针崩溃。
+
+### 3. [机制追问] Linux 内核在什么时候检查并递达进程收到的信号？为什么未决信号集 `pending` 用位图会导致信号合并丢失？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：内核通常在从内核态返回用户态前检查 `pending & ~blocked`；因为标准信号在位图中只占 1 个 bit，同种信号在被处理前到达多次只会合并成 1 次。
+> - **原理解释**：进程在用户态正常执行时不会随时被强行切入信号处理函数，而是等系统调用返回、中断结束或时间片重调度返回用户态的瞬间检查待处理且未阻塞的信号位图。既然每个信号只有“0 或 1”两种状态，它不记录到达次数，因此同时退出多个子进程可能只递达一次 `SIGCHLD`。
+> - **常见误区**：以为 `SIGCHLD` 处理函数里调用一次 `wait` 就能收走所有退出的子进程，忽略了信号合并导致残留僵尸进程。
+
+### 4. [机制追问] 为什么不能在异步信号处理函数（Signal Handler）里直接调用 `printf` 或 `malloc`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`printf` 和 `malloc` 内部都维护全局缓冲或内存池并持有锁，如果主流程正拿着锁时被信号打断，Handler 里再次申请同一把锁会导致单线程自己死锁自己。
+> - **原理解释**：Signal Handler 可以打断主程序的任意两条指令之间，因此里面只能调用 POSIX 规定的异步信号安全函数（例如 `<unistd.h>` 中的 `write` 直接发系统调用而不经过 stdio 缓冲），并且不能破坏主流程的 `errno`（进出时需保存恢复）。
+> - **常见误区**：为了图省事直接在 Handler 里写 `printf` 打日志，测试时偶尔正常，高并发线上却偶发卡死或内存损坏。
+
+### 5. [易混辨析] `exit()` 和 `_exit()` 在退出进程时的行为有什么关键区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`exit()`（`<cstdlib>`）会先刷出 stdio 缓冲区并执行 `atexit` 注册的清理函数再陷入内核；`_exit()`（`<unistd.h>`）直接触发退出系统调用，不刷用户态缓冲。
+> - **原理解释**：父进程调用 `fork()` 创建子进程时会把用户态 stdout 缓冲区也一起复制一份；如果子进程在执行失败路径里调用 `exit()`，就会把父进程还没输出的那份缓冲内容再打印一遍，造成双重输出。因此 `fork()` 后的子进程出错退出应使用 `_exit()`。
+> - **常见误区**：以为只要调了 `exit(0)` 就不会有任何副作用，忽略了用户态 C 库缓冲被父子进程各自刷新一次的经典坑。
 
 <!-- cs-navigation-start -->
 ---

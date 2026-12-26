@@ -96,7 +96,7 @@ flowchart TD
     T4 --> Res
 ```
 
-- **如果用 `release` / `acquire`，`z` 有可能等于 `0` 吗？—— 有可能！**
+- **如果用 `release` `acquire`，`z` 有可能等于 `0` 吗？—— 有可能！**
   因为 T1 写 `x` 与 T2 写 `y` 之间没有任何因果关系：Core 2 可以先收到邻近 Core 0 的 `x == true`（此时 `y` 的广播还没传到 Core 2，所以 T3 读到 `y == false`）；与此同时，Core 3 可以先收到邻近 Core 1 的 `y == true`（此时 `x` 的广播还没传到 Core 3，所以 T4 读到 `x == false`）。最终两边都没执行 `++z`，导致 **`z == 0`**！
 - **如果换成 `memory_order_seq_cst`，`z` 绝不可能等于 `0`（必有 `z >= 1`）！**
   因为 `seq_cst` 强制全系统达成唯一历史真相：要么全宇宙公认“`x = true` 发生在 `y = true` 之前”（此时等 `y == true` 的 T4 去看 `x` 必定已经是 `true`）；要么公认“`y = true` 发生在 `x = true` 之前”（此时 T3 去看 `y` 必定已经是 `true`）。
@@ -121,46 +121,61 @@ flowchart TD
 
 | 内存序 | 允许的操作类型 | 语义与重排约束 | x86-64 机器指令 | ARM64 (AArch64) 机器指令 | 典型工程用例 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `relaxed` | `load` / `store` / RMW | 仅单变量原子，无跨变量屏障 | 普通 `mov` / `lock xadd` | 普通 `ldr` / `str` | 独立监控指标计数器、`shared_ptr` 增加引用计数 |
+| `relaxed` | `load` `store` RMW | 仅单变量原子，无跨变量屏障 | 普通 `mov` `lock xadd` | 普通 `ldr` `str` | 独立监控指标计数器、`shared_ptr` 增加引用计数 |
 | `consume` | `load` | 仅约束数据依赖链（**已废弃**） | 同 `acquire` | 同 `acquire` | **严禁使用**（编译器一律按 `acquire` 处理） |
-| `acquire` | `load` / RMW | 禁止**后续**读写上移越过本行 | 普通 `mov`（x86 硬件天然保证） | **`ldar`**（Load-Acquire） | 自旋锁 `lock()`、读取就绪标志或原子指针 |
-| `release` | `store` / RMW | 禁止**先前**读写下移越过本行 | 普通 `mov`（x86 硬件天然保证） | **`stlr`**（Store-Release） | 自旋锁 `unlock()`、发布初始化完毕的数据 |
-| `acq_rel` | 仅 RMW | 读阶段 `acquire` + 写阶段 `release` | `lock xadd` / `lock cmpxchg` | `ldaxr` + `stlxr` / `casal` | `shared_ptr` 递减引用计数、无锁链表 CAS 改指针 |
-| `seq_cst` | `load` / `store` / RMW | `acq_rel` + 全局单一操作全序 | `load` 用 `mov`；**`store` 用 `xchg`** | `ldar` / `stlr` | **默认内存序**；拿不准时的安全兜底、多变量对称同步 |
+| `acquire` | `load` RMW | 禁止**后续**读写上移越过本行 | 普通 `mov`（x86 硬件天然保证） | **`ldar`**（Load-Acquire） | 自旋锁 `lock()`、读取就绪标志或原子指针 |
+| `release` | `store` RMW | 禁止**先前**读写下移越过本行 | 普通 `mov`（x86 硬件天然保证） | **`stlr`**（Store-Release） | 自旋锁 `unlock()`、发布初始化完毕的数据 |
+| `acq_rel` | 仅 RMW | 读阶段 `acquire` + 写阶段 `release` | `lock xadd` `lock cmpxchg` | `ldaxr` + `stlxr` `casal` | `shared_ptr` 递减引用计数、无锁链表 CAS 改指针 |
+| `seq_cst` | `load` `store` RMW | `acq_rel` + 全局单一操作全序 | `load` 用 `mov`；**`store` 用 `xchg`** | `ldar` `stlr` | **默认内存序**；拿不准时的安全兜底、多变量对称同步 |
 
 > [!note]- 🔎 进阶拓展：为什么代码在 x86 笔记本上跑得好好的，一上 ARM64 服务器就崩？
 > 看上面表格的第 4、5 列就真相大白了！
 > - **x86-64 是强内存模型（TSO，Total Store Order）**：x86 硬件天然不会对 `Load-Load`、`Load-Store`、`Store-Store` 做乱序，普通 `mov` 指令就已经自带了 `acquire` 和 `release` 的硬件效果！如果你在代码里把本该写 `acquire/release` 的地方错写成了 `relaxed`（只要刚好没触发编译器重排），在 x86 上跑一万次都不会出错。
-> - **ARM64（Apple M 系列芯片 / AWS Graviton / 鲲鹏）是弱内存模型**：普通 `ldr` / `str` 允许 CPU 核心随意乱序执行！错写成 `relaxed` 就不会生成 `ldar` / `stlr` 硬件屏障指令，代码一迁移到 ARM64 云服务器上就会在高负载下随机爆出内存损坏！
+> - **ARM64（Apple M 系列芯片 AWS Graviton 鲲鹏）是弱内存模型**：普通 `ldr` `str` 允许 CPU 核心随意乱序执行！错写成 `relaxed` 就不会生成 `ldar` `stlr` 硬件屏障指令，代码一迁移到 ARM64 云服务器上就会在高负载下随机爆出内存损坏！
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 通用容器、`std::jthread` `std::thread` 与 `assert` 用法见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译与 TSan 参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::memory_order_relaxed` | `<atomic>`（C++11） | 仅保证单变量原子性与自身修改顺序，无跨变量屏障 | 适用于独立计数器、`shared_ptr` 增计数；**绝不可**用于单边/双边数据发布标志 |
-| `std::memory_order_consume` | `<atomic>`（C++11，**不推荐/实际废弃**） | 仅约束数据依赖链；GCC/Clang/MSVC 均在底层静默升级为 `acquire` | 工程中**严禁使用**，统一改用 `memory_order_acquire` |
-| `std::memory_order_acquire` / `release` / `acq_rel` | `<atomic>`（C++11） | `release`（写端）上托禁止前序读写下移；`acquire`（读端）下压禁止后序读写上移；`acq_rel` 仅用于 RMW | **双边契约**：只在一端写 `release` 而读端写 `relaxed` 在 ARM64 上必定失效；CAS 的 `failure_order` 绝不能传 `release`/`acq_rel` |
-| `std::memory_order_seq_cst` | `<atomic>`（C++11，默认内存序） | 全局所有核观测到唯一一致的单一操作全序（x86 `store` 常用 `xchg` 冲刷 Store Buffer） | 拿不准或多变量对称同步时的安全默认选项 |
-| `std::atomic<T>::fetch_sub(1, order)` | `<atomic>`（C++11） | 原子递减并返回**修改前的旧值**；作为 RMW 操作可延续 **Release-Sequence** 同步链 | 若中途插入普通非 RMW `store()`，释放序列会立刻断裂 |
-| `std::atomic_thread_fence(order)`（追问提及） | `<atomic>`（C++11） | 独立内存栅栏（如 `shared_ptr` 析构先 `fetch_sub(release)`，仅归零时补一道 `fence(acquire)`） | 需搭配原子操作使用，不能单独保护非原子变量的读写竞争 |
-| `std::jthread` vs `std::thread` / `std::this_thread::yield()` | `<thread>`（**C++20** vs C++11） | 实验 1/2 用 C++20 `std::jthread` 自动汇合；文末 `P027` 短例用 `std::thread` + `join()` | `yield()` 仅让出 CPU 时间片，不建立内存同步 |
-| `assert(cond)` | `<cassert>`（C++98，跨平台） | 运行期断言，条件为假时终止程序；**定义 `NDEBUG`（常见 `-O2`/`Release`）会被完全移除** | 不要把有副作用的业务调用放进 `assert(...)` 内 |
-| `std::cout` / `std::string` / `std::vector` | `<iostream>` / `<string>` / `<vector>`（C++98） | 打印校验结果 / 构造非原子 `Payload` 消息 / 存放释放序列共享缓冲与 `jthread` 列表 | 释放序列消费前 `shared_buf` 必须完成全部写入 |
+### 六大内存序的核心契约
 
-### 命令与参数拆解表
+头文件均为 `<atomic>`（C++11），按同步强度由弱到强使用：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-07 && cd ~/cs-lab/con-07` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread exp1_acq_rel_publish.cpp -o exp1 && ./exp1` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化；`-pthread` 链接线程库 |
-| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp1_acq_rel_publish.cpp -o exp1_tsan && ./exp1_tsan` | `-fsanitize=thread` 开启 **TSan** 追踪向量时钟与 Happens-Before 边；临时把 `release` 改成 `relaxed` 可立即捕获 `data race`（Linux/macOS 支持） |
-| `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` | 文末 `P027` 的 Windows MinGW 编译命令：`-pedantic-errors` 将违反 ISO C++ 标准的扩展直接视为报错 |
+- `std::memory_order_relaxed`：仅保证单变量原子性与自身修改顺序，无跨变量屏障。适合独立计数器与 `shared_ptr` 增引用计数，绝不可用于数据发布标志。
+- `std::memory_order_consume`：原意仅约束数据依赖链，但 GCC Clang MSVC 均在底层静默升级为 `acquire`，工程中**严禁使用**。
+- `std::memory_order_acquire` `release` `acq_rel`：**双边契约**。写端 `release` 禁止前序读写下移，读端 `acquire` 禁止后序读写上移，`acq_rel` 仅用于读改写（RMW）。只在写端写 `release` 而读端写 `relaxed` 在 ARM64 上必定失效；CAS 的 `failure_order` 绝不能传 `release` `acq_rel`。
+- `std::memory_order_seq_cst`：默认内存序，全局所有核观测到唯一一致的单一操作全序，拿不准或多变量对称同步时优先保留它。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `fetch_sub` 与 `atomic_thread_fence`
+
+用于延续 Release-Sequence 同步链或在不修改原子变量时补一道独立屏障：
+
+```cpp
+#include <atomic>
+
+// Release-Sequence：RMW 操作可延续前序 release 发布的同步关系
+int prev = ref_count.fetch_sub(1, std::memory_order_release);
+if (prev == 1) {
+    std::atomic_thread_fence(std::memory_order_acquire); // 仅归零时补 acquire
+    delete ptr;
+}
+```
+
+- 头文件：`<atomic>`（C++11）。`fetch_sub` 返回**修改前的旧值**；若中途插入普通非 RMW `store()`，释放序列会立刻断裂。`atomic_thread_fence` 必须搭配原子操作使用，不能单独保护非原子变量的读写竞争。
+
+### 本章编译与 TSan 检测命令
+
+```bash
+mkdir -p ~/cs-lab/con-07 && cd ~/cs-lab/con-07
+g++ -std=c++20 -O2 -pthread exp1_acq_rel_publish.cpp -o exp1 && ./exp1
+g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp1_acq_rel_publish.cpp -o exp1_tsan && ./exp1_tsan
+```
+
+- `-fsanitize=thread`：开启 TSan（Linux macOS 支持）追踪向量时钟与 Happens-Before 边；临时把 `release` 改成 `relaxed` 可当场捕获 `data race`。
+- 文末 `P027` Windows MinGW 编译命令：`g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe`，其中 `-pedantic-errors` 会把违反 ISO C++ 标准的扩展直接视为报错。
+- 其余用到的 `std::jthread` `std::thread` `std::this_thread::yield()` `assert`（`NDEBUG` 下会被移除，勿放副作用调用）`std::cout` `std::string` `std::vector` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
 ---
 
@@ -364,7 +379,7 @@ void consume_good() {
 }
 ```
 
-### 4.2 踩坑 2：给 `compare_exchange` 的失败分支传入 `release` / `acq_rel`，或把 `load`/`store` 传错专属内存序
+### 4.2 踩坑 2：给 `compare_exchange` 的失败分支传入 `release` `acq_rel`，或把 `load` `store` 传错专属内存序
 
 - **原因分析**：
   1. `load()` 是纯读操作，**不能传** `memory_order_release` 或 `memory_order_acq_rel`；同理，`store()` 是纯写操作，**不能传** `memory_order_acquire` 或 `memory_order_acq_rel`。
@@ -412,6 +427,50 @@ while (!head.compare_exchange_weak(
 
 ---
 
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 为什么在多线程程序里会出现指令重排？只有编译器会重排吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不止编译器，**CPU 硬件**（乱序执行、Store Buffer 写缓冲、Invalidate Queue）同样会重排内存访问的可见顺序，目的都是榨干单核性能与隐藏访存延迟。
+> - **原理解释**：只要不改变**单线程**下的程序可观察结果（As-if 规则），编译器优化阶段（如 `-O2`）可以调整读写顺序；在 CPU 层面，尤其是 ARM PowerPC 等弱内存序架构，不同核看到的共享内存写入顺序甚至可能与执行顺序不同。因此多线程之间需要通过 `<atomic>` 的内存序语义（或互斥锁）同时约束编译器和 CPU，建立跨线程的 Happens-Before 顺序。
+> - **常见误区**：认为“我在 x86 上测试几万次都没出问题，说明代码没有内存序 bug”；x86 是相对较强的内存模型（TSO），但它仍允许 Store-Load 重排，且代码一旦迁移到 ARM 服务器或换更高编译优化级别就会暴露。
+
+### 2. [基础必答] `std::memory_order_relaxed` 保证了什么？不保证什么？适合什么场景？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`relaxed`（`<atomic>`，C++11）只保证该原子操作本身的**原子性**以及单个原子变量自身的修改顺序一致，**不提供**任何跨变量的同步与顺序约束。
+> - **原理解释**：它不能用来传递“数据已准备好”的发布-订阅信号，因为编译器和 CPU 可以把前后的普通变量读写任意重排到它另一侧。它的典型合法场景是只关心最终数值累计而不依赖其他内存可见性的统计计数器（如并发请求计数 `req_count.fetch_add(1, std::memory_order_relaxed)`）、或者无需立即同步其他数据的停止标志轮询（配合最终 `join()` 同步）。
+> - **常见误区**：用 `relaxed` 写 `ready.store(true, relaxed)` 通知消费者去读普通变量 `data`；即使 `ready` 变 `true`，消费者仍可能读到 `data` 的旧值或构成数据竞争。
+
+### 3. [机制追问] `release` 和 `acquire` 是如何配对建立跨线程同步关系的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：线程 A 对同一原子变量做 `memory_order_release` 写，线程 B 用 `memory_order_acquire` 读到了线程 A 写入的值，二者就建立了 **Synchronizes-With** 关系，进而保证 A 在 release 之前的所有写入对 B 在 acquire 之后全部可见。
+> - **原理解释**：可以把 `release` 想象成一道“单向向下栅栏”：它前面的普通或原子读写不能被重排到它后面。把 `acquire` 想象成一道“单向向上栅栏”：它后面的读写不能被重排到它前面。当二者通过**同一个原子变量**成功交接时，就构成了经典的消息传递（Message Passing）同步模式——互斥锁的 `unlock`（类似 release）与 `lock`（类似 acquire）本质上就是这一语义。
+> - **常见误区**：以为 `release` 和 `acquire` 各自单独存在就能生效；如果写端用了 `release` 而读端用了 `relaxed`，或者操作的是两个不同的原子变量，同步链就不会成立。
+
+### 4. [易混辨析] `memory_order_seq_cst`（顺序一致性）比 `acquire release` 强在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`acquire release` 只在配对的两个线程与同一个原子变量间建立局部同步；`seq_cst` 在此基础上还额外保证所有 `seq_cst` 操作在**所有线程看来都符合同一个全局唯一的时间顺序**。
+> - **原理解释**：在涉及两个或以上原子变量的经典 Dekker / Store-Buffering 模式中，仅靠 `acquire release` 仍可能出现两个线程各自都读到对方“还没写”的旧值；而换成 `seq_cst` 后就能彻底禁止这种反直觉结果。代价是在底层需要更重的内存屏障（如 x86 上对 `seq_cst` store 常用 `xchg` 或 `mfence`），在弱内存序 CPU 上开销更明显。`std::atomic` 所有操作的默认内存序就是 `seq_cst`。
+> - **常见误区**：为了追求极限性能把默认 `seq_cst` 盲目全局替换成 `relaxed` 或 `acquire release`，结果引入极难复现的并发内存序 bug。
+
+### 5. [基础必答] `memory_order_acq_rel` 通常用在什么类型的原子操作上？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它只能用于**读-改-写（RMW）**操作（如 `fetch_add` `exchange` `compare_exchange_weak`），表示这次操作同时具备“读部分的 acquire 语义”和“写部分的 release 语义”。
+> - **原理解释**：在普通 `load` 上不能传 `release` 或 `acq_rel`，在普通 `store` 上不能传 `acquire` 或 `acq_rel`。而在 RMW 操作（比如共享状态引用计数递减 `fetch_sub(1, std::memory_order_acq_rel)`）中，线程既要把自己先前对对象的修改“发布”出去，又要在归零负责析构时“获取”其他线程此前的修改，`acq_rel` 正好一次覆盖双向屏障。
+> - **常见误区**：把 `memory_order_acq_rel` 误传给 `atomic::load()` 或 `atomic::store()`；在调试版标准库断言下这会直接触发错误或未定义行为。
+
 ## 六、本课通关打卡
 
 - [ ] 能不看笔记画出 2.1 节的 `Acquire-Release` 四步推导图，写明哪里是 `Sequenced-Before`、哪里是 `Synchronizes-With`、最终谁 `Happens-Before` 谁
@@ -426,8 +485,6 @@ while (!head.compare_exchange_weak(
 
 ### 跨线程发布对象 · Memory Model
 
-[全部实验](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
-
 #### 机制与边界
 
 先区分存储期和并发可见性。单生产者写普通数据后 release 存储就绪标志，消费者 acquire 读到该次发布后才能读数据。生产者若继续覆盖数据还需下一轮同步。
@@ -437,7 +494,7 @@ while (!head.compare_exchange_weak(
 #### 执行图解
 
 ```mermaid
-flowchart LR
+flowchart TD
     N0["写数据42"]
     N0 --> N1["release发布"]
     N1 --> N2["acquire读到真"]

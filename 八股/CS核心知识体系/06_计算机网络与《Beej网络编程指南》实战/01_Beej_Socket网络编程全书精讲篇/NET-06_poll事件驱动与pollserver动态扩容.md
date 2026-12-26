@@ -90,7 +90,7 @@ struct pollfd {
 | 标志宏 | 能否填入 `events`（输入） | 会否出现在 `revents`（输出） | 精确触发条件与工程处理动作 |
 | :--- | :---: | :---: | :--- |
 | **`POLLIN`** | ✅ 能 | ✅ 会 | 接收缓冲区有数据可读、监听套接字有新连接、**或对端正常发送了 `FIN`（此时 `recv` 返回 `0`）** |
-| **`POLLOUT`** | ✅ 能 | ✅ 会 | 发送缓冲区有空闲空间可写（**切忌常驻监听**，仅在非阻塞 `send` 遇到 `EAGAIN`/短写时按需开启） |
+| **`POLLOUT`** | ✅ 能 | ✅ 会 | 发送缓冲区有空闲空间可写（**切忌常驻监听**，仅在非阻塞 `send` 遇到 `EAGAIN` 短写时按需开启） |
 | **`POLLERR`** | ❌ 无需填（内核强制上报） | ✅ 会 | 套接字发生异步错误（如收到 `RST` 或设备故障），应调用 `recv` 获取错误或直接关闭清理 |
 | **`POLLHUP`** | ❌ 无需填（内核强制上报） | ✅ 会 | 连接双向完全挂断（Hang Up），必须关闭 `fd` 并移出 `pfds` 数组，否则下轮 `poll` 会 0ms 死循环返回 |
 | **`POLLNVAL`** | ❌ 无需填（内核强制上报） | ✅ 会 | 传入的 `fd` 未打开或已事先被 `close()`（Invalid fd），必须立刻从 `pfds` 数组中移除该坏槽位 |
@@ -149,7 +149,7 @@ flowchart TD
 | **万级低活跃连接瓶颈** | $O(\text{fdmax})$ 拷贝与线性扫描 | 依然是 **$O(N)$ 全量数组拷贝与线性扫描**（需靠 `epoll` 终结） |
 
 > [!note]- 🔎 进阶拓展：内核 `do_sys_poll()` 为什么在 10 万连接时还是慢？
-> 既然 `poll()` 已经彻底解决了 `1024` 上限和稀疏扫描问题，为什么百万并发的 Nginx / Redis 还是不用 `poll()` 而要用 `epoll`？
+> 既然 `poll()` 已经彻底解决了 `1024` 上限和稀疏扫描问题，为什么百万并发的 Nginx Redis 还是不用 `poll()` 而要用 `epoll`？
 > - 因为 `poll()` 在内核里依然是**“无记忆（Stateless）”**的：内核在两次 `poll()` 调用之间，完全不保存你监控了哪些 Socket。
 > - 假设你有 `100,000` 条长连接，每次调用 `poll(pfds.data(), 100000, 50)` 时，Linux 内核的 `do_sys_poll()` 都必须老老实实干三件苦力活：
 >   1. **拷入内核**：调用 `copy_from_user()` 把 $100,000 \times 8\text{B} \approx 800\text{ KB}$ 的数组从用户态拷进内核态的一串物理页链表（`poll_list`）里；
@@ -158,34 +158,31 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、`poll` 系统调用、位掩码常量、容器方法与命令；Linux/POSIX 与 Windows（`WSAPoll`）差异已标明。
+> [!note] 本节只讲本章实际出现的头文件、`poll` 系统调用、位掩码常量、容器方法与命令；Linux POSIX 与 Windows（`WSAPoll`）差异已标明。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `poll`（动态数组多路复用）
+```cpp
+#include <poll.h> // POSIX；Windows 近似为 <winsock2.h> 的 WSAPoll
+int n = poll(pfds.data(), pfds.size(), 100); // timeout_ms 单位毫秒；-1 永久阻塞
+```
+**返回 `revents != 0` 的数组项数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。内核只改写 `revents` 不破坏 `events`，无需像 `select` 每轮重建副本；突破了 `FD_SETSIZE(1024)` 限制，但仍是 `O(N)` 扫描与内核拷贝。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `poll(fds, nfds, timeout_ms)` | `<poll.h>`（POSIX；Windows 近似为 `<winsock2.h>` 的 `WSAPoll`） | 监控 `pollfd` 动态数组。`timeout_ms` 单位**毫秒**（`-1` 永久阻塞、`0` 立即返回）。**返回 `revents != 0` 的数组项数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。 | 内核只改写 `revents` 不破坏 `events`，无需像 `select` 每轮重建副本；突破 `FD_SETSIZE(1024)` 限制，但仍是 `O(N)` 扫描与用户/内核拷贝。 |
-| `struct pollfd` / `POLLIN` / `POLLHUP` / `POLLERR` / `POLLNVAL` | `<poll.h>`（POSIX） | `{ int fd; short events; short revents; }`。`POLLIN` 可读；`POLLHUP` 挂断、`POLLERR` 错误、`POLLNVAL` 非法 fd（后三者**即使未在 `events` 订阅也会由内核在 `revents` 上报**）。 | 若仅判断 `revents & POLLIN`，遇纯 `POLLERR`/`POLLHUP` 会跳过不删，导致 `poll()` 立即返回并 100% CPU 死循环！`fd < 0` 时内核自动忽略并清零 `revents`。 |
-| `fcntl(fd, F_GETFL/F_SETFL, ...)` + `O_NONBLOCK` | `<fcntl.h>`（POSIX） | 将监听和客户端 fd 设为非阻塞；成功 `0`，失败 `-1`。 | 必须 Read-Modify-Write：`flags \| O_NONBLOCK`。ET/高并发 `accept()` 需循环到 `EAGAIN`。 |
-| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP 建连、非阻塞批量接纳与广播；`MSG_NOSIGNAL` 防 `SIGPIPE`。 | `recv <= 0` 先区分 `EAGAIN`/`EWOULDBLOCK`/`EINTR`，其余情况闭连并执行 Swap-and-Pop 移除。 |
-| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>`、`<netinet/in.h>`（POSIX） | IPv4 回环地址与大端转换。 | — |
-| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | 线程启动同步管道、关闭描述符与短休眠。 | Windows 无 `pipe`/`usleep`。 |
-| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 屏蔽 `SIGPIPE` 防止向已断开客户端发送广播时进程闪退。 | — |
-| `std::vector<pollfd>`（`data`/`size`/`push_back`/`back`/`pop_back`） | `<vector>`（C++11） | 动态管理 `pollfd` 连续数组：`data()` 传给 `poll()`，`back()` + `pop_back()` 实现 `O(1)` Swap-and-Pop 删除。 | **严禁用范围 `for` 遍历的同时 `push_back` 或删除**（扩容导致悬垂引用 UB）！改用下标 `while (i < pfds.size())`，删除时不 `++i` 以原地复查换过来的尾元素。 |
-| `std::atomic<bool>` / `std::thread` / `std::string` / `errno` | `<atomic>` / `<thread>` / `<string>` / `<cerrno>`（C++11） | 跨线程安全退出标志、服务端线程与 `errno`（`EINTR`/`EAGAIN`/`EWOULDBLOCK`）分流。 | — |
+### `struct pollfd` 与 `POLLIN` `POLLHUP` `POLLERR` `POLLNVAL`
+`pollfd`（`<poll.h>`）包含 `{ int fd; short events; short revents; }`。`POLLIN` 表示可读；`POLLHUP` 挂断、`POLLERR` 错误、`POLLNVAL` 非法 fd **即使未在 `events` 订阅也会由内核在 `revents` 上报**。若仅判断 `revents & POLLIN`，遇纯 `POLLERR` 或 `POLLHUP` 会跳过不删导致 100% CPU 死循环。`fd < 0` 时内核自动忽略并清零 `revents`。
 
-### 命令与参数拆解表
+### `std::vector<pollfd>` 与 Swap-and-Pop 删除
+使用 `<vector>` 的 `data()` `size()` `push_back()` `back()` `pop_back()` 管理连续数组，断开时把尾元素换到当前槽位再 `pop_back()` 实现 `O(1)` 删除。**严禁用范围 `for` 遍历的同时 `push_back` 或删除**（扩容导致悬垂引用 UB）；改用下标 `while (i < pfds.size())`，删除时不 `++i` 以原地复查换过来的尾元素。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-06 && cd ~/cs-lab/net-06` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入目录。 | — |
-| `cat <<'EOF' > net06_pollserver.cpp` | 原样写入 `pollserver` 动态扩容源码（`'EOF'` 禁展开）。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net06_pollserver.cpp -o pollsrv` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o pollsrv` 输出名。 | — |
-| `./pollsrv` | 运行当前目录可执行文件，观察 `index [1]` 断开时队尾元素 Swap-and-Pop 填坑与同轮连续清理。 | — |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 其余复用接口与命令
+`fcntl(O_NONBLOCK)`、`socket` `send` `recv`、`pipe` `signal`、`std::atomic<bool>` `std::thread` `errno` 详见 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]]、[[NET-04_TCP可靠收发与UDP_talker_listener实战]] 与 [[NET-05_非阻塞IO_select与多人广播聊天室]]。
+```bash
+mkdir -p ~/cs-lab/net-06 && cd ~/cs-lab/net-06
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net06_pollserver.cpp -o pollsrv
+./pollsrv
+```
+`-pthread` 启用线程库，`./pollsrv` 观察 `index [1]` 断开时队尾 Swap-and-Pop 填坑与同轮连续清理。
 
 ---
 
@@ -527,7 +524,7 @@ int nready = poll(pfds.data(), pfds.size(), 5000);
 
 1. **基础自测**：如果某个客户端暂时不想接收它的数据，但又不想把它从 `pfds` 数组里删掉（比如为了保持它在数组里的固定槽位下标），利用 `poll()` 的什么特性可以零成本“静音”这个槽位？
 2. **面试追问 1**：客户端调用 `close()` 正常关闭连接（发送 `FIN` 包）时，服务端 `poll()` 返回的 `revents` 里到底是 `POLLIN` 还是 `POLLHUP`？如果我想在事件掩码里直接区分“有普通数据可读”和“对端关闭了写方向（发了 `FIN`）”，Linux 提供了什么扩展标志？
-3. **面试追问 2**：请对比 `select()`、`poll()` 和 `epoll()` 在 **数据结构**、**每次调用时的用户态/内核态拷贝开销**、以及 **唤醒后的活跃连接查找复杂度** 三个维度的演进脉络。
+3. **面试追问 2**：请对比 `select()`、`poll()` 和 `epoll()` 在 **数据结构**、**每次调用时的用户态 内核态拷贝开销**、以及 **唤醒后的活跃连接查找复杂度** 三个维度的演进脉络。
 
 > [!tip]- 💡 点击查看解析
 > 1. **利用负数 `fd`（或位取反 `~fd`）实现原地静音**：
@@ -546,6 +543,50 @@ int nready = poll(pfds.data(), pfds.size(), 5000);
 >    | **唤醒后查找活跃连接** | $O(\text{fdmax})$ 线性盲扫 | $O(N)$ 线性盲扫整个数组 | **$O(K)$**（只遍历实际就绪的 $K$ 个事件，与总连接数 $N$ 无关！） |
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [机制追问] `poll()` 的 `struct pollfd` 为什么要把 `events` 和 `revents` 分成两个字段？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`events` 表示“用户想监听什么事件”，`revents` 由内核填写“本次实际发生了什么事件”；二者分离后，每次循环无需像 `select()` 那样重新重建整份监听集合。
+> - **原理解释**：`poll()` 声明在 Linux `<poll.h>`（Windows 对应功能相似但有细微差异的 `WSAPoll()`）。这让用户态的 `std::vector<pollfd>` 只需在新增或删除连接时改动，大大减少了每轮事件循环的初始化代码与易错点。
+> - **常见误区**：检查就绪事件时错误地去按位与 `pfd.events & POLLIN` 而不是 `pfd.revents & POLLIN`，结果永远误判所有连接都可读。
+
+### 2. [基础必答] `poll(fds, nfds, timeout)` 的 `timeout` 参数取负数、`0`、正整数分别是什么行为？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：负数（如 `-1`）表示永久阻塞直到有事件或被信号打断；`0` 表示立即返回、不做阻塞（纯轮询）；正整数表示最多阻塞等待这么多**毫秒**。
+> - **原理解释**：注意 `poll()` 的超时单位是**毫秒**（`int timeout`），而 `select()` 是 `struct timeval`（秒 + 微秒）。如果 `poll()` 在超时前没有任何事件到达，会返回 `0`；如果返回 `-1` 则需判断是否为 `EINTR`（被信号打断）。
+> - **常见误区**：把 `poll()` 的 `timeout` 误当成秒来传，传了 `5` 以为是等 5 秒，结果实际只等了 5 毫秒。
+
+### 3. [易混辨析] `poll()` 相比 `select()` 解决了什么问题，又**没**解决什么性能瓶颈？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`poll()` 解决了 `FD_SETSIZE = 1024` 的硬限制以及 `fd_set` 被内核原地修改的麻烦；但它**没有**解决每次调用仍需拷贝整份数组到内核、内核与用户态都要 $O(N)$ 线性扫描全部 fd 的根本瓶颈。
+> - **原理解释**：当并发连接达到数万而同一时刻只有几十个活跃时，`poll()` 每一轮都要把几万个 `pollfd` 在用户态与内核态之间来回搬运并全部扫一遍，CPU 消耗随连接总数线性上涨。这正是 Linux 引入 `epoll` 的直接动因。
+> - **常见误区**：认为 `poll()` 底层已经用了红黑树或回调机制所以性能接近 `epoll`。
+
+### 4. [基础必答] 在基于数组/vector 的 `pollserver` 中，如何用 $O(1)$ 时间删掉一个已关闭的连接？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：使用**尾元素覆盖法（Swap-and-Pop）**：把数组最后一个 `pollfd` 拷到当前要删的下标位置，再把数组长度减 1（`pop_back()`）。
+> - **原理解释**：因为 `poll()` 并不要求数组里的描述符按顺序排列，所以没必要像普通数组删除那样把后面的元素整体前移一位（$O(N)$）。不过需要注意遍历循环时的索引修正：把尾元素换到当前位置 `i` 后，如果紧接着直接 `i++`，就会漏查刚刚换过来的那个尾元素，因此要先 `--i` 或在 `else` 分支再递增。
+> - **常见误区**：在 `for (size_t i = 0; i < pfds.size(); ++i)` 里用尾元素覆盖删掉 `pfds[i]` 却没有回退下标，导致被换过来的活跃连接错过本轮事件处理。
+
+### 5. [基础必答] `revents` 中常见的 `POLLERR` `POLLHUP` `POLLNVAL` 分别表示什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`POLLERR` 表示描述符发生错误；`POLLHUP` 表示对端挂断连接；`POLLNVAL` 表示传入的文件描述符无效（例如未打开或已经 `close` 过）。
+> - **原理解释**：这三个标志不需要用户放进 `events` 掩码里主动订阅——内核只要检测到对应情况就会自动在 `revents` 中把它们置位。处理 `revents` 时不能只写 `if (revents & POLLIN)`，也应一并检查错误与挂断事件，避免残留无效描述符持续空转唤醒。
+> - **常见误区**：因为没在 `events` 里写 `POLLERR` 就以为永远不会在 `revents` 里收到它。
 
 ## 六、本课通关打卡
 

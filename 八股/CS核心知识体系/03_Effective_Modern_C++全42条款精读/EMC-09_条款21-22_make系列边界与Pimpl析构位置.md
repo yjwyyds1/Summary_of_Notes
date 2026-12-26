@@ -39,10 +39,10 @@ tags:
 2. **Pimpl 的编译防火墙与析构死穴（Item 22）**：大型项目里只要改一个类头文件的私有成员，所有包含该头文件的 `.cpp` 都要全部重编。Pimpl 惯用法把私有成员全塞进 `.cpp` 里的 `struct Impl`，头文件只放一个前置声明加 `std::unique_ptr<Impl>`。但如果直接在头文件让编译器默认生成 `~Widget()`，`unique_ptr` 默认删除器看不到 `Impl` 的完整大小，立刻编译失败！
 
 > [!summary] ⚡ 核心结论
-> 1. **常规首选 `make_unique` / `make_shared`**：避免重复写类型名（DRY）、消除实参交错求值异常泄漏，且 `make_shared` 单次堆分配对 CPU 缓存更友好。
-> 2. **`make` 系列 4 大不适用边界**：① 需自定义删除器；② 需花括号列表初始化（除非先建 `auto il = {...}`）；③ 类重载了定制 `operator new`/`delete`；④ **超大对象 + 长寿 `weak_ptr`**。
+> 1. **常规首选 `make_unique` `make_shared`**：避免重复写类型名（DRY）、消除实参交错求值异常泄漏，且 `make_shared` 单次堆分配对 CPU 缓存更友好。
+> 2. **`make` 系列 4 大不适用边界**：① 需自定义删除器；② 需花括号列表初始化（除非先建 `auto il = {...}`）；③ 类重载了定制 `operator new` `delete`；④ **超大对象 + 长寿 `weak_ptr`**。
 > 3. **Pimpl + `unique_ptr` 析构必须落进 `.cpp`**：`.h` 中只声明 `~Widget();`，等 `.cpp` 定义完 `struct Widget::Impl` 后再写 `Widget::~Widget() = default;`。
-> 4. **移动操作同样要落进 `.cpp`**：声明析构会抑制编译器生成默认移动（Item 17），且移动构造/赋值也要求 `Impl` 完整，必须一并在 `.h` 声明、`.cpp` 中 `= default`。
+> 4. **移动操作同样要落进 `.cpp`**：声明析构会抑制编译器生成默认移动（Item 17），且移动构造 赋值也要求 `Impl` 完整，必须一并在 `.h` 声明、`.cpp` 中 `= default`。
 
 ---
 
@@ -52,7 +52,7 @@ tags:
 
 日常构造智能指针时，写 `auto sp = std::make_shared<Widget>(args...);` 只需写一次 `Widget`，且把函数调用参数完全封装进标准库函数内部，杜绝了半路抛异常导致的裸指针泄漏。
 
-然而，遇到以下 **4 种情况** 时，必须放弃 `make_unique` / `make_shared`，退回“独立语句先构造智能指针，再 `std::move` 传参”：
+然而，遇到以下 **4 种情况** 时，必须放弃 `make_unique` `make_shared`，退回“独立语句先构造智能指针，再 `std::move` 传参”：
 
 1. **需要自定义删除器**：`make_unique` 和 `make_shared` 根本没有接收自定义删除器的函数参数，只能写 `std::shared_ptr<Widget> sp(new Widget, customDel);`。
 2. **需要用花括号 `{...}` 初始化（如 `std::vector`）**：`make` 系列内部完美转发使用的是**圆括号 `()`**，所以 `std::make_shared<std::vector<int>>(5, 20)` 造出的是 5 个 `20`，而不是 `{5, 20}` 两个元素！若想用 `make` 系列传初始化列表，必须先建局部变量 `auto il = {5, 20};` 再传 `il`。
@@ -102,10 +102,10 @@ flowchart TD
 
 | 场景 | 推荐方案 | 底层关键原因 |
 | :--- | :--- | :--- |
-| **常规构造智能指针** | `std::make_unique` / `std::make_shared` | DRY 简洁、异常安全、单次堆分配减少 Cache Miss |
-| **自定义删除器 / 大对象 + 长 `weak_ptr`** | 独立语句 `shared_ptr<T> p(new T, del);` 再 `std::move` | `make` 不支持删除器；大对象需与控制块分离释放 |
-| **Pimpl 成员用 `unique_ptr<Impl>`** | `.h` 声明析构/移动，`.cpp` 中 `= default` | `default_delete<Impl>` 要求完整 `Impl`，且析构抑制默认移动 |
-| **Pimpl 类需要支持拷贝** | `.h` 声明拷贝构造/赋值，`.cpp` 手写深拷贝 | `unique_ptr` 不可拷，且需对已移动空的 `rhs.pImpl_` 判空 |
+| **常规构造智能指针** | `std::make_unique` `std::make_shared` | DRY 简洁、异常安全、单次堆分配减少 Cache Miss |
+| **自定义删除器 大对象 + 长 `weak_ptr`** | 独立语句 `shared_ptr<T> p(new T, del);` 再 `std::move` | `make` 不支持删除器；大对象需与控制块分离释放 |
+| **Pimpl 成员用 `unique_ptr<Impl>`** | `.h` 声明析构 移动，`.cpp` 中 `= default` | `default_delete<Impl>` 要求完整 `Impl`，且析构抑制默认移动 |
+| **Pimpl 类需要支持拷贝** | `.h` 声明拷贝构造 赋值，`.cpp` 手写深拷贝 | `unique_ptr` 不可拷，且需对已移动空的 `rhs.pImpl_` 判空 |
 
 > [!note]- 🔎 进阶拓展：Pimpl 的工程成本与适用边界
 > - **适用场景**：稳定大型动态库/SDK 的二进制接口（ABI 兼容性）、隔离包含上万行模板代码的重型第三方头文件（显著缩短大型项目增量编译时间）。
@@ -370,7 +370,7 @@ Widget::Widget(const Widget& rhs)
 3. **在 `Widget(const Widget& rhs)` 深拷贝中，如果不判空直接 `*rhs.pImpl_` 有什么隐患？**
 
 > [!tip]- 💡 点击查看解析
-> 1. **四大不适用场景**：① 需自定义删除器；② 需直接花括号列表初始化；③ 类定制了 `operator new`/`delete`；④ **超大对象 + 长期存活的 `weak_ptr`**——由于对象与控制块合并在单块堆内存中，即使所有 `shared_ptr` 都释放了，只要还有 `weak_ptr` 活着，整块超大内存都无法 `free`。
+> 1. **四大不适用场景**：① 需自定义删除器；② 需直接花括号列表初始化；③ 类定制了 `operator new` `delete`；④ **超大对象 + 长期存活的 `weak_ptr`**——由于对象与控制块合并在单块堆内存中，即使所有 `shared_ptr` 都释放了，只要还有 `weak_ptr` 活着，整块超大内存都无法 `free`。
 > 2. **删除器实例化时机不同**：`unique_ptr<Impl>` 的 `default_delete` 是类型的一部分，会在析构和移动赋值点检查 `sizeof(Impl) > 0`，所以必须放在 `.cpp` 完整定义之后；而 `shared_ptr<Impl>` 的删除器类型擦除后存进堆控制块，只在 `.cpp` 构造 `shared_ptr` 时实例化一次。
 > 3. **移动后状态空指针崩溃**：若 `rhs` 刚刚被 `std::move` 掏空，其 `rhs.pImpl_` 为 `nullptr`。直接解引用 `*rhs.pImpl_` 会导致段错误（SIGSEGV），必须先判空。
 

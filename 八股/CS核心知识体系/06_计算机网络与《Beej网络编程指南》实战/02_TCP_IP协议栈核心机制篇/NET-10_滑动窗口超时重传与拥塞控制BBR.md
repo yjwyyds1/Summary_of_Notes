@@ -59,7 +59,7 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **跑满管道的黄金公式（带宽时延积 BDP）**：$\text{BDP} = \text{Bandwidth} \times \text{RTT}$；只有当 $\min(\text{cwnd}, \text{rwnd}) \ge \text{BDP}$ 时，链路带宽才能被 100% 填满（需开启 `Window Scale` 突破 64KB 限制）。
 > 2. **快速重传 + SACK**：动态估算超时阈值 $RTO = SRTT + 4 \times RTTVAR$（Linux 下限 `200ms`）；靠 **3 次重复 ACK** 触发快速重传，靠 **SACK 选项**（单包最多带 3~4 个块区间）精准重传失联空洞。
-> 3. **Loss-Based（Reno / CUBIC）的软肋**：把“丢包”等同于“网络堵了”，必须一直加速直到把路由器缓冲区填满溢出丢包才降窗——既造成了极高的排队延迟（Bufferbloat），又会在 1% 随机无线丢包下错误自砍吞吐。
+> 3. **Loss-Based（Reno CUBIC）的软肋**：把“丢包”等同于“网络堵了”，必须一直加速直到把路由器缓冲区填满溢出丢包才降窗——既造成了极高的排队延迟（Bufferbloat），又会在 1% 随机无线丢包下错误自砍吞吐。
 > 4. **Model-Based（Google BBR）的革命**：不再拿丢包当唯一信号，而是周期性测量**瓶颈带宽 `BtlBw`** 与**最小物理传播延迟 `RTprop`**，把在途数据量精准控制在 $1 \times \text{BDP}$ 甜点处匀速巡航。
 
 ---
@@ -91,7 +91,7 @@ flowchart TD
 - 然而上一课我们看到，TCP 20 字节固定首部里的 `Window Size` 字段只有 **16 bits（最大仅能表示 `65535` 字节 = `64KB`）**！如果窗口被卡死在 `64KB`，千兆专线最多只能跑出 $64\text{KB} / 0.1\text{s} = 5.12\text{ Mbps}$。
 - 因此现代 Linux 在三次握手 `SYN` 包的 Options 里默认协商 **`Window Scale` 移位因子 $S$**（最大 $S=14$）：将首部 16 位窗口值左移 $S$ 位，使最大接收窗口从 `64KB` 一举扩展到 **$64\text{KB} \times 2^{14} = 1\text{ GB}$**！
 
-### 2.2 经典拥塞控制（TCP Reno / CUBIC）四阶段状态机
+### 2.2 经典拥塞控制（TCP Reno CUBIC）四阶段状态机
 
 在不知道网络这条黑盒管道到底有多宽时，经典算法采用 **AIMD（加性增、乘性减）** 试探策略：
 
@@ -135,39 +135,41 @@ flowchart TD
 >   | :--- | :--- | :--- |
 >   | `tcpi_snd_mss` | 当前连接协商出的最大分段大小（Bytes） | 以太网通常为 `1460`（含时间戳时 `1448`），本地回环 `lo` 为 `32768` |
 >   | `tcpi_snd_cwnd` | 当前发送拥塞窗口（**单位：MSS 个数**） | 真实允许在途字节上限 = `tcpi_snd_cwnd * tcpi_snd_mss` |
->   | `tcpi_rtt` / `tcpi_rttvar` | 平滑往返延迟 `SRTT` 与抖动方差（**单位：微秒 us**） | 零成本实时监控每条 RPC 连接的真实网络耗时，无需业务层打时间戳 |
+>   | `tcpi_rtt` `tcpi_rttvar` | 平滑往返延迟 `SRTT` 与抖动方差（**单位：微秒 us**） | 零成本实时监控每条 RPC 连接的真实网络耗时，无需业务层打时间戳 |
 >   | `tcpi_rto` | 当前计算出的超时重传阈值（微秒 us） | Linux 默认保底下限约 `200,000 us (200ms)`；若翻倍飙升说明发生连续超时退避 |
->   | `tcpi_total_retrans` | 自建链以来累计重传的 TCP 段总数 | 用于网关/连接池识别劣化链路并自动摘除重连 |
+>   | `tcpi_total_retrans` | 自建链以来累计重传的 TCP 段总数 | 用于网关 连接池识别劣化链路并自动摘除重连 |
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节覆盖主实验（Linux `TCP_INFO` / `TCP_CONGESTION` 内核态观测）与章末 `## 巩固自测与动手改写` 纯逻辑时钟背压/超时/重试模型。
+> [!note] 本节覆盖主实验（Linux `TCP_INFO` `TCP_CONGESTION` 内核态观测）与章末纯逻辑时钟背压重试模型。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `getsockopt(TCP_INFO)` 与 `struct tcp_info`
+```cpp
+#include <netinet/tcp.h> // Linux 专属；FreeBSD/macOS 字段不兼容
+#include <sys/socket.h>
+tcp_info info{};
+socklen_t len = sizeof(info); // 值-结果参数
+getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len); // 成功 0，失败 -1
+```
+把内核 `tcp_sock` 快照拷入用户态：`tcpi_snd_mss`（MSS）、`tcpi_snd_cwnd`（拥塞窗口，单位 MSS）、`tcpi_snd_ssthresh`、`tcpi_rtt` `tcpi_rto`（微秒）、`tcpi_total_retrans`。`ss -ti` 命令底层即调用此接口。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len)` + `struct tcp_info` | `<netinet/tcp.h>`、`<sys/socket.h>`（**Linux 专属**；FreeBSD/macOS 字段不兼容） | 把内核 `tcp_sock` 运行快照拷入用户态：`tcpi_snd_mss`(MSS)、`tcpi_snd_cwnd`(拥塞窗口，单位 MSS)、`tcpi_snd_ssthresh`(慢启动阈值)、`tcpi_rtt`/`tcpi_rto`(微秒)、`tcpi_total_retrans`(累计重传)。**成功 `0`，失败 `-1`**。 | `ss -ti` 命令底层即调用此接口！`len` 是值-结果参数，调用前须置为 `sizeof(info)`。 |
-| `getsockopt`/`setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, algo, &alen)` | `<netinet/tcp.h>`、`<sys/socket.h>`（**Linux 专属**） | 读取或按单条连接动态切换拥塞控制算法（如 `"cubic"` / `"bbr"`）。**成功 `0`，失败 `-1` 置 `errno`**（未加载模块报 `ENOENT`）。 | 启用 `bbr` 前需内核已加载 `tcp_bbr`（`sysctl net.ipv4.tcp_available_congestion_control` 核对）。 |
-| `TCP_NODELAY` | `<netinet/tcp.h>`（POSIX 扩展，本章理论/踩坑常联动） | 禁用 Nagle 算法，小包立即发出（低延迟 RPC 常用）。 | 与延迟 ACK 叠加会产生 40ms~200ms 卡顿，交互/交易链路常需开启。 |
-| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | 回环建连与连续推送 4MB 驱动 ACK 时钟；`send` 带 `MSG_NOSIGNAL`，`send`/`recv` 均遇 `EINTR` 重试。 | 4MB 发送也必须用 `while (sent < payload.size())` 循环防短写。 |
-| `std::strncpy(dst, src, n)` | `<cstring>`（C++11） | 回退填充 `"unknown"`；注意 `strncpy` 在源长 `>= n` 时**不会自动补 `'\0'`**。 | 本章 `algo[32]{}` 已零初始化且上限 `sizeof(algo) - 1`，确保末尾恒为 `'\0'`。 |
-| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` / `close` / `errno` | `<arpa/inet.h>` / `<netinet/in.h>` / `<unistd.h>` / `<cerrno>` | IPv4 回环、大端转换、关闭 fd 与 `EINTR` 判断。 | — |
-| `std::vector<char>` / `std::thread` | `<vector>` / `<thread>`（C++11） | 64KB 发送/接收缓冲区与接收线程（退出前 `join()`）。 | — |
-| `std::chrono::milliseconds` / `std::optional` / `std::nullopt` / `std::logic_error` | `<chrono>` / `<optional>` / `<stdexcept>`（**C++17**，章末模型） | 逻辑时长/刻度（`.count()` 取出整数毫秒）、可选退避延时（`std::nullopt` 表示不可重试）与状态异常。 | 生产真实超时计时必须用 `std::chrono::steady_clock`（单调时钟），绝不可用会受 NTP 跳变的 `system_clock`！ |
+### `TCP_CONGESTION` 与 `TCP_NODELAY`
+- `getsockopt` `setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, algo, &alen)`（`<netinet/tcp.h>`，**Linux 专属**）：按连接读取或切换拥塞控制算法（如 `"cubic"` `"bbr"`），未加载模块报 `ENOENT`。
+- `TCP_NODELAY`：禁用 Nagle 算法，小包立即发出（交互与交易链路常用，避免与延迟 ACK 叠加产生 40ms~200ms 卡顿）。
 
-### 命令与参数拆解表
-
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-10 && cd ~/cs-lab/net-10` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net10_tcp_info.cpp -o tcp_info` | `-std=c++20 -O2` 标准与优化；`-pthread` 线程库；`-Wall -Wextra` 严格警告；`-o tcp_info` 输出名。 | 仅限 Linux 编译（`<netinet/tcp.h>` 的 `TCP_INFO`/`TCP_CONGESTION` 为 Linux 扩展）。 |
-| `./tcp_info` | 运行程序，对比刚握手（`cwnd=10`）与推完 4MB 后（`cwnd` 增长、`rto` 下限 `204ms`）的内核快照。 | — |
-| `sysctl net.ipv4.tcp_available_congestion_control net.ipv4.tcp_congestion_control net.core.default_qdisc` | 不带 `-w` 为只读查询 `/proc/sys/` 下多个内核参数：可用算法列表、全局默认算法、默认队列调度器（BBR 需配合 `fq`）。 | 加载 BBR 模块用 `sudo modprobe tcp_bbr`。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 辅助工具与编译查询命令
+- `std::strncpy`（`<cstring>`）：源长 `>= n` 时不自动补 `'\0'`，本章 `algo[32]{}` 已零初始化并限制 `sizeof(algo) - 1`。
+- `std::chrono::milliseconds` `std::optional` `std::nullopt`（C++17，章末模型）：生产真实超时计时必须用单调时钟 `std::chrono::steady_clock`，不用 `system_clock`。
+- 其余 `socket` `send` `recv` `std::vector<char>` `std::thread` 详见 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]]。
+```bash
+mkdir -p ~/cs-lab/net-10 && cd ~/cs-lab/net-10
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net10_tcp_info.cpp -o tcp_info
+./tcp_info
+sysctl net.ipv4.tcp_available_congestion_control net.ipv4.tcp_congestion_control net.core.default_qdisc
+```
+仅限 Linux 编译。`sysctl` 不带 `-w` 为只读查询；加载 BBR 模块用 `sudo modprobe tcp_bbr`。
 
 ---
 
@@ -438,7 +440,7 @@ net.core.default_qdisc = fq_codel
 
 - **无符号加法溢出**：检查发送队列硬上限不能写 `bytes_ + n > hard`（大 `n` 会回绕变小），必须写成 `n > hard - bytes_`（前提 `bytes_ <= hard`）。
 - **用 `system_clock` 或每次 `EINTR` 重置相对 `timeout`**：墙上时钟可能被 NTP 回拨；被信号打断后若每次重置完整相对超时，总等待会远超预算。应以 `std::chrono::steady_clock` 保存绝对 deadline，每次重算剩余毫秒。
-- **把 TCP 段重传混同为应用层请求重试**：`send` 返回成功只说明本地接纳；断线无响应时远端可能已执行但回包丢失。非幂等写请求（如扣款/余额 `+1`）绝不能默认自动重发。
+- **把 TCP 段重传混同为应用层请求重试**：`send` 返回成功只说明本地接纳；断线无响应时远端可能已执行但回包丢失。非幂等写请求（如扣款 余额 `+1`）绝不能默认自动重发。
 
 ---
 
@@ -463,7 +465,7 @@ net.core.default_qdisc = fq_codel
 
 ## 六、本课通关打卡
 
-- [ ] 能画出发送方滑动窗口 4 区域与 `SND.UNA`/`SND.NXT` 游标关系，并会用 $\text{BDP} = \text{Bandwidth} \times \text{RTT}$ 计算千兆专线所需窗口大小
+- [ ] 能画出发送方滑动窗口 4 区域与 `SND.UNA` `SND.NXT` 游标关系，并会用 $\text{BDP} = \text{Bandwidth} \times \text{RTT}$ 计算千兆专线所需窗口大小
 - [ ] 已在本地分步编译运行 `net10_tcp_info.cpp`，通过 `TCP_INFO` 亲眼观测到 `cwnd` 从初始值 `10` 慢启动爬升以及 `rto >= 200ms` 的内核实据
 - [ ] 能清晰阐述 CUBIC（基于丢包，易致 Bufferbloat 与弱网降速）与 Google BBR（基于 `BtlBw` $\times$ `RTprop` 模型匀速巡航）的根本差异，以及 Nagle + Delayed ACK 40ms 毛刺的根治方案
 
@@ -471,7 +473,7 @@ net.core.default_qdisc = fq_codel
 
 ## 巩固自测与动手改写
 
-### 慢连接背压、双超时与有限重试教学机制模型（纯逻辑时钟，非真实网络/`sleep` 实测）
+### 慢连接背压、双超时与有限重试教学机制模型（纯逻辑时钟，非真实网络 `sleep` 实测）
 
 > [!warning] 实验边界说明
 > 下面的 `Outbox`、`Budget` 与 `retry_delay` 是**纯内存教学机制模型**（通过注入单调递增逻辑刻度验证边界，**没有创建真实 socket，没有 `sleep` 等待、真实网络重连、地址重解析或内核拥塞控制实测**），与上文 Linux `TCP_INFO` 实验互补。
@@ -486,13 +488,13 @@ net.core.default_qdisc = fq_codel
 
 #### 状态与边界验证表
 
-| 模块 | 输入操作 / 逻辑刻度 | 关键状态变化 | 验收结论 |
+| 模块 | 输入操作 逻辑刻度 | 关键状态变化 | 验收结论 |
 | :--- | :--- | :--- | :--- |
 | **`Outbox`** | `admit(3)` → `admit(3)` → `admit(1)` | `bytes_: 0 → 3 → 6` (`paused_=true`) → 拒绝 `1` | 达高水位 `6` 后即使未达硬限 `8` 也暂停接纳。 |
 | **`Outbox`** | `drained(4)` → `admit(7)` | `bytes_: 6 → 2` (`paused_=false`) → 拒绝 `7` | 降到低水位 `2` 恢复；`7 > 8 - 2` 触硬限被拒且保持 `2`。 |
-| **`Budget`** | `progress(10)` → 查 `49` / `50` | 空闲时长 `39ms` vs `40ms` | 按 `>=` 约定，`49` 未超时、`50` 恰好空闲超时。 |
+| **`Budget`** | `progress(10)` → 查 `49` `50` | 空闲时长 `39ms` vs `40ms` | 按 `>=` 约定，`49` 未超时、`50` 恰好空闲超时。 |
 | **`Budget`** | `progress(90)` → 查 `100` | 总时长 `100 - 0 = 100ms` | 零星进展不可延后总截止时间。 |
-| **`retry_delay`** | `attempt = 0, 1, 2, 3` / `idempotent = false` | `10, 20, 40` → `nullopt` / `nullopt` | 总退避 `70ms`，超限与非幂等均拒绝。 |
+| **`retry_delay`** | `attempt = 0, 1, 2, 3` `idempotent = false` | `10, 20, 40` → `nullopt` `nullopt` | 总退避 `70ms`，超限与非幂等均拒绝。 |
 
 ```cpp
 // C++17：字节水位、单调逻辑时钟、有限重试（教学机制模型，无 socket、无真实等待）。
@@ -651,6 +653,50 @@ int main() {
 | EX |  |  |  |
 
 > 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] TCP 的“流量控制”和“拥塞控制”有什么本质区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**流量控制**是端到端的，解决“**接收端**处理不过来、接收缓冲区快满了”的问题（靠接收窗口 `rwnd`）；**拥塞控制**是全局网络的，解决“**中间路由器/链路**扛不住、网络快堵死了”的问题（靠拥塞窗口 `cwnd`）。
+> - **原理解释**：接收端每次发 ACK 时都会在 TCP 首部里通告自己当前剩余的可用接收缓存 `rwnd`；而 `cwnd` 是发送端根据丢包或 RTT 变化自己动态估算的。二者最终共同约束发送端：**实际发送窗口 = `min(rwnd, cwnd)`**，谁更小就听谁的。
+> - **常见误区**：把滑动窗口直接等同于拥塞控制；其实滑动窗口机制首先服务于流量控制与流水线传输，`cwnd` 是叠加在其上的网络保护限制。
+
+### 2. [基础必答] 传统基于丢包的 TCP 拥塞控制包含哪四个阶段？`cwnd` 各自怎么变化？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：四个阶段是**慢启动（Slow Start）**、**拥塞避免（Congestion Avoidance）**、**快重传（Fast Retransmit）**、**快恢复（Fast Recovery）**。
+> - **原理解释**：① **慢启动**：初始 `cwnd` 较小（现代 Linux 常见 10 MSS），当 `cwnd < ssthresh` 时每经过一个 RTT 翻倍（指数增长）；② **拥塞避免**：达到 `ssthresh` 后转为每 RTT 加 1 MSS（线性试探）；③ **快重传**：收到 **3 个重复 ACK** 不等超时就立刻补发丢失报文段；④ **快恢复**：配合快重传把 `ssthresh` 减半并把 `cwnd` 调到新门限附近直接进入线性拥塞避免。而如果发生的是**超时重传（RTO）**，说明拥塞很严重，会直接把 `ssthresh = cwnd/2` 且把 `cwnd` 打回初始值重新慢启动。
+> - **常见误区**：字面理解“慢启动”以为增长速度很慢；它只是起点小，其实是指数级翻倍增长，真正慢的是“拥塞避免”的线性增长。
+
+### 3. [基础必答] 什么是“队头阻塞（Head-of-Line Blocking）”？TCP 层面为什么会出现？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为 TCP 承诺向应用层按严格序号**有序交付**字节流，一旦前面某个报文段丢包，即使后面的报文段已经完好到达内核接收缓冲区，也必须扣在那里干等丢包重传补齐，不能先交给应用程序。
+> - **原理解释**：这种“一个包丢了拖住后面所有无关数据”的现象就是 TCP 传输层队头阻塞。在弱网丢包场景下，即使 HTTP/2 在同一条 TCP 连接上复用了多个逻辑请求流，只要底层 TCP 丢一个包，所有流都会被一起卡住；这也是 HTTP/3 改用基于 UDP 的 QUIC（每个 Stream 独立有序）的原因。
+> - **常见误区**：以为只要把 HTTP/1.1 升级到 HTTP/2 就能彻底消除一切队头阻塞；HTTP/2 消除的是 HTTP 应用层队头阻塞，但**没法消除** TCP 传输层队头阻塞。
+
+### 4. [机制追问] TCP 的超时重传时间（RTO）为什么不能写死成一个固定常数？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为不同链路（同机房 <1ms 与跨洋 200ms）和不同网络负载下的往返时延（RTT）差异巨大；RTO 必须根据实时采样的 RTT 与抖动偏差动态自适应计算，并且每次重传失败还要指数退避加倍。
+> - **原理解释**：如果 RTO 设得太短，正常稍微慢一点的包就被误判丢包而大量重传，反而加剧网络拥塞；如果设得太长，真丢包时连接会白白卡死很久才恢复。经典 RFC 算法同时维护平滑往返时间 `SRTT` 和方差估算 `RTTVAR`，让 `RTO = SRTT + 4 * RTTVAR`，并配合 Karn 算法避免把重传包的 ACK 混进采样导致估算失真。
+> - **常见误区**：觉得只要把重传超时改小到 50ms 就能让跨城弱网应用变快；实际只会引发重传风暴。
+
+### 5. [易混辨析] 基于丢包的传统拥塞控制（如 CUBIC）和基于模型的 BBR 核心思路差在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：CUBIC 等传统算法把“**丢包**”当作网络拥塞的信号，倾向于把路由器缓冲区填满直到溢出丢包才降速；BBR 通过实时估算**最大瓶颈带宽（BtlBw）**和**最小往返延迟（RTprop）**，主动把发包速率控在刚好跑满管道又不堆积队列的最佳点。
+> - **原理解释**：在缓冲区很大（Bufferbloat）或存在随机无线丢包的链路上，传统算法要么推高排队延迟，要么因误判随机丢包把速度砍半；BBR 则能在高丢包率的长肥管道中保持更高吞吐和更低排队时延。注意在极小缓冲区竞争流场景下，BBR 的公平性仍需结合具体版本（如 BBRv1/v2/v3）评估。
+> - **常见误区**：以为开启 BBR 就能凭空突破物理带宽上限；它只能更高效地利用已有带宽并减少无效排队延迟。
 
 <!-- cs-navigation-start -->
 ---

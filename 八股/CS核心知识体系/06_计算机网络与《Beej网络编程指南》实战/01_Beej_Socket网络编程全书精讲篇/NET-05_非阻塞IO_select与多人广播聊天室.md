@@ -49,7 +49,7 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **非阻塞 I/O（`O_NONBLOCK`）**：当内核缓冲区无数据可读或无空间可写时，不阻塞线程，而是立即返回 `-1` 并置 `errno = EAGAIN`（或 `EWOULDBLOCK`）。
 > 2. **双位图备份铁律**：`select()` 返回时会**原地覆写传入的 `fd_set`**（把所有未就绪 bit 清零），因此工程中必须维护 `master`（全量长期登记表）和 `read_fds`（每轮拷贝出的临时工作表）两张位图。
-> 3. **为什么多路复用必须配非阻塞 fd**：防止在 `select()` 报告可读后、实际调用 `accept()`/`recv()` 前的微秒窗口内包被丢弃或连接被 `RST` 取消，导致单线程意外阻塞卡死全服。
+> 3. **为什么多路复用必须配非阻塞 fd**：防止在 `select()` 报告可读后、实际调用 `accept()` `recv()` 前的微秒窗口内包被丢弃或连接被 `RST` 取消，导致单线程意外阻塞卡死全服。
 > 4. **`select()` 的三大历史天花板**：① 单进程监控的描述符值硬上限为 `FD_SETSIZE = 1024`（大于等于 1024 会越界踩栈）；② 每次调用都要把位图在用户态与内核态之间来回拷贝；③ 返回后无论几个连接活跃，都必须从 `0` 线性扫描到 `fdmax`（$O(\text{fdmax})$）。
 
 ---
@@ -91,7 +91,7 @@ flowchart TD
     M -. "下一轮循环继续作为完整母本拷贝" .-> R1
 ```
 
-| 位图阶段 / 描述符下标 `fd` | `0` | `1` | `2` | `3 (lfd)` | `4 (Alice)` | `5` | `6 (Bob)` | `7 ... 1023` | 核心状态说明 |
+| 位图阶段 描述符下标 `fd` | `0` | `1` | `2` | `3 (lfd)` | `4 (Alice)` | `5` | `6 (Bob)` | `7 ... 1023` | 核心状态说明 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | **`master`（全量表）** | `0` | `0` | `0` | **`1`** | **`1`** | `0` | **`1`** | `0` | 永远保存所有在线 `fd`，绝不直接传给内核 |
 | **`read_fds`（传入前）** | `0` | `0` | `0` | **`1`** | **`1`** | `0` | **`1`** | `0` | 每轮开头执行 `read_fds = master` 备份生成 |
@@ -117,7 +117,7 @@ flowchart TD
 | :--- | :---: | :---: | :---: | :--- |
 | **阻塞 I/O + 多线程** | `1000` | `0%` | 受限于内存与调度 | 仅适合连接数很少（`< 50`）且单次计算极重的内部工具 |
 | **非阻塞 I/O + 忙轮询** | `1` | **`100%`（空转烧核）** | 无硬限，但延迟高 | 除硬件驱动极短自旋外，通用网络服务严禁使用 |
-| **`select()` 多路复用** | `1` | **`0%`（内核等待队列休眠）** | **硬上限 `1024`** | 跨平台极简小服务（`< 200` 连接）；大并发需升级 `poll`/`epoll` |
+| **`select()` 多路复用** | `1` | **`0%`（内核等待队列休眠）** | **硬上限 `1024`** | 跨平台极简小服务（`< 200` 连接）；大并发需升级 `poll` `epoll` |
 
 > [!note]- 🔎 进阶拓展：为什么已经用了 `select()` 还要把 `lfd` 和 `cfd` 设为 `O_NONBLOCK`？
 > 很多初学者甚至面试者都会问：“我明明是等 `select()` 告诉我某个 `fd` 可读了才去调 `accept()` 或 `recv()`，它怎么可能还会阻塞呢？”
@@ -131,35 +131,43 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、POSIX 非阻塞/`select` 接口与命令；`select` 的 `timeval` 语义与 `FD_SETSIZE` 限制在 Linux/POSIX 与 Windows 间有关键差异，已就地标注。
+> [!note] 本节只讲本章实际出现的头文件、POSIX 非阻塞 `select` 接口与命令；`select` 的 `timeval` 语义与 `FD_SETSIZE` 限制在 Linux POSIX 与 Windows 间有关键差异，已就地标注。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `select`（监听多个 fd 就绪事件）
+```cpp
+#include <sys/select.h> // POSIX；Windows 见 <winsock2.h>
+timeval tv{1, 0}; // 每轮循环必须重新赋值
+int n = select(fdmax + 1, &read_fds, nullptr, nullptr, &tv);
+```
+`nfds` 必须传 `fdmax + 1`（不是连接数）。**返回就绪事件总数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。**Linux 会原地修改 `timeout` 为剩余时间**，不重置会退化为 `{0,0}` 导致 100% CPU 忙轮询；Windows 下 `nfds` 被忽略且 `FD_SETSIZE` 默认仅 `64`。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `select(nfds, readfds, writefds, exceptfds, timeout)` | `<sys/select.h>`（POSIX；Windows `<winsock2.h>`） | 监听多个 fd 的读/写/异常就绪。**`nfds` 必须传 `fdmax + 1`**（不是连接数！）。**返回就绪事件总数；`0` 超时；`-1` 失败置 `errno`**（`EINTR` 应重试）。 | **Linux 会原地修改 `timeout` 为剩余时间**！`timeval` 必须每轮循环重新赋值，否则超时一次后变成 `{0,0}` 退化为 100% CPU 忙轮询。Windows 下 `nfds` 被忽略且 `FD_SETSIZE` 默认仅 `64`。 |
-| `FD_ZERO` / `FD_SET` / `FD_CLR` / `FD_ISSET` | `<sys/select.h>`（POSIX） | 操作固定大小位图 `fd_set`：清空 / 置位 / 清位 / 检测某 `fd` 是否就绪。无失败返回值。 | **`FD_SET` 无越界检查！** Linux `FD_SETSIZE=1024`，必须显式校验 `cfd < FD_SETSIZE` 防写穿栈内存；每轮传给 `select` 前都要从 `master` 复制一份 `read_fds`！ |
-| `fcntl(fd, cmd, ...)`（`F_GETFL` / `F_SETFL` / `O_NONBLOCK`） | `<fcntl.h>`（POSIX；Linux 专用，Windows 用 `ioctlsocket(FIONBIO)`） | 修改打开文件描述符状态标志。`F_GETFL` 读旧标志（失败 `-1`）；`F_SETFL` 写新标志（成功 `0`，失败 `-1`）。 | **必须 Read-Modify-Write**：先 `F_GETFL` 再 `flags \| O_NONBLOCK` 写回，直接 `F_SETFL(O_NONBLOCK)` 会抹掉原有标志位。 |
-| `socket` / `setsockopt`（`SO_REUSEADDR`） / `bind` / `listen` / `accept` / `connect` / `send` / `recv` | `<sys/socket.h>`（POSIX） | TCP 建连与收发。`send` 带 `MSG_NOSIGNAL` 防 `SIGPIPE`；非阻塞 `recv` 返回 `-1` 时区分 `EAGAIN`/`EWOULDBLOCK`/`EINTR`，`0` 为对端 EOF。 | 广播前先 `FD_CLR(fd, &master)` 再 `close(fd)`。Windows 下无 `MSG_NOSIGNAL`/`SIGPIPE`。 |
-| `htonl` / `htons` / `INADDR_LOOPBACK` / `sockaddr_in` | `<arpa/inet.h>`、`<netinet/in.h>`（POSIX） | IPv4 地址结构与字节序转换；`INADDR_LOOPBACK`（`0x7f000001`）是主机序常量，必须套 `htonl()`。 | 通用双栈代码优先用 `getaddrinfo` + `sockaddr_storage`。 |
-| `pipe` / `read` / `write` / `close` / `usleep` | `<unistd.h>`（POSIX） | `pipe` 做线程就绪同步；`close` 关 fd；`usleep(usec)` 微秒级休眠（POSIX.1-2008 已标记过时，现代 C++ 推荐 `std::this_thread::sleep_for`）。 | Windows 无 `pipe`/`usleep`。 |
-| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 全局忽略 `SIGPIPE`，防止写入已断开连接时进程被直接终止。 | 生产优先用 `sigaction()`。 |
-| `errno` / `EINTR` / `EAGAIN` / `EWOULDBLOCK` | `<cerrno>`（C++11） | 系统调用失败原因。Linux 上 `EAGAIN == EWOULDBLOCK`，跨平台建议两者都判。 | `EINTR` 可重试，`EAGAIN` 必须保留状态等下次 `select` 就绪（严禁死循环忙等）。 |
-| `std::atomic<bool>` | `<atomic>`（C++11） | 无锁原子标志 `g_stop`，供主线程通知事件循环线程安全退出（`.load()` / `.store()`）。 | 跨线程退出标志不可用普通 `bool`（数据竞争 UB）。 |
-| `std::max` / `std::thread` / `std::string` | `<algorithm>` / `<thread>` / `<string>`（C++11） | `std::max(fdmax, cfd)` 更新最大描述符编号；`std::thread` 启动服务端线程（退出前须 `join()`）。 | — |
+### `FD_ZERO` `FD_SET` `FD_CLR` `FD_ISSET`
+操作固定大小位图 `fd_set`（`<sys/select.h>`）：清空、置位、清位、检测就绪。**`FD_SET` 无越界检查**，Linux `FD_SETSIZE=1024`，必须显式校验 `cfd < FD_SETSIZE`；每轮调用 `select` 前都要从 `master` 复制一份 `read_fds`。
 
-### 命令与参数拆解表
+### `fcntl` 与 `O_NONBLOCK`（设置非阻塞模式）
+```cpp
+#include <fcntl.h> // POSIX；Windows 用 ioctlsocket(FIONBIO)
+int flags = fcntl(fd, F_GETFL, 0);
+fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+```
+`F_GETFL` 读旧标志（失败 `-1`），`F_SETFL` 写新标志（成功 `0`、失败 `-1`）。**必须 Read-Modify-Write**，直接 `F_SETFL(O_NONBLOCK)` 会抹掉原有标志位。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-05 && cd ~/cs-lab/net-05` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `cat <<'EOF' > net05_select_chat.cpp` | 原样写入源码，`'EOF'` 单引号禁 Shell 变量替换。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net05_select_chat.cpp -o chat` | `-std=c++20 -O2` 标准与优化；`-pthread` 启用多线程库；`-Wall -Wextra` 严格警告；`-o chat` 输出名。 | — |
-| `./chat` | 运行当前目录的 `chat`，验证单线程监控 `lfd` + 多客户端并广播消息。 | 需观察 `timeval` 归零故障时，按 3.3 节改一处重编译对比。 |
+### 错误码与并发辅助工具
+- `errno` `EINTR` `EAGAIN` `EWOULDBLOCK`（`<cerrno>`）：Linux 上 `EAGAIN == EWOULDBLOCK`，跨平台建议两者都判；`EINTR` 可重试，`EAGAIN` 必须保留状态等下次就绪。
+- `std::atomic<bool>`（`<atomic>`，C++11）：无锁原子标志 `g_stop`（`.load()` `.store()`），供主线程通知事件循环安全退出。
+- `std::max` `std::thread` `std::string`（`<algorithm>` `<thread>` `<string>`）：更新最大 fd 与启动服务端线程。
+- `usleep`（`<unistd.h>`，POSIX）已过时，现代 C++ 推荐 `std::this_thread::sleep_for`；Windows 无 `pipe` `usleep`。其余 `socket` `send` `recv` `pipe` `signal` 详见 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]] 与 [[NET-04_TCP可靠收发与UDP_talker_listener实战]]。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 编译与运行命令
+```bash
+mkdir -p ~/cs-lab/net-05 && cd ~/cs-lab/net-05
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net05_select_chat.cpp -o chat
+./chat
+```
+- `-pthread`：启用多线程库；`-std=c++20 -O2 -Wall -Wextra` 标准优化与警告。
+- `./chat`：验证单线程监控 `lfd` 与多客户端广播消息。
 
 ---
 
@@ -499,7 +507,7 @@ if (n <= 0) {
 
 > [!tip]- 💡 点击查看解析
 > 1. **为什么重定义 `FD_SETSIZE` 也是危险的伪招**：
->    - `fd_set` 在 `glibc` 编译时就已经按 `1024` 位（128 字节）固化在系统库和内核 ABI 边界中。仅仅在你的用户态 `.cpp` 文件前 `#define FD_SETSIZE 65536`，不仅会被许多标准头文件忽略，且一旦调用的第三方库（如 OpenSSL / c-ares）仍按 128 字节分配 `fd_set` 就会立刻引发内存越界踩踏。要突破 1024，正道只有换用下一课的 `poll()` 或 `epoll()`。
+>    - `fd_set` 在 `glibc` 编译时就已经按 `1024` 位（128 字节）固化在系统库和内核 ABI 边界中。仅仅在你的用户态 `.cpp` 文件前 `#define FD_SETSIZE 65536`，不仅会被许多标准头文件忽略，且一旦调用的第三方库（如 OpenSSL c-ares）仍按 128 字节分配 `fd_set` 就会立刻引发内存越界踩踏。要突破 1024，正道只有换用下一课的 `poll()` 或 `epoll()`。
 > 2. **慢客户端的应用层发送缓冲区（Output Buffer）与“按需关注可写事件”铁律**：
 >    - **为什么不能常驻监控 `write_fds`**：只要内核发送缓冲区没满，套接字就处于“可写”状态——而在 99.99% 的时间里，发送缓冲区都是空的！如果你把所有客户端平时都塞进 `write_fds`，`select()` 会因为“大家随时都可写”而在 **0 微秒内立即返回**，瞬间把 CPU 打满到 100% 空转！
 >    - **工业级标准做法**：为每个客户端连接在用户态维护一个 `std::deque<char> out_buf`。发消息时先尝试直接非阻塞 `send()`：
@@ -512,6 +520,50 @@ if (n <= 0) {
 >    3. **用户态 $O(\text{fdmax})$ 盲扫**：`select()` 只返回“总共有几个 fd 就绪”，却不告诉你具体是哪几个。哪怕 1000 个连接里只有 1 个发了消息，用户态也必须在 `for (int fd = 0; fd <= fdmax; ++fd)` 里白白检查 1000 次 `FD_ISSET`。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 阻塞 I/O 和非阻塞 I/O 有什么区别？在 Linux 上怎么把套接字设为非阻塞？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：阻塞 I/O 在数据未就绪或缓冲区已满时挂起当前线程等待；非阻塞 I/O 会立刻返回 `-1` 并把 `errno` 设为 `EAGAIN` 或 `EWOULDBLOCK`，不会阻塞线程。
+> - **原理解释**：Linux 下推荐用 `fcntl()`（`<fcntl.h>`）先 `int flags = fcntl(fd, F_GETFL, 0);` 再 `fcntl(fd, F_SETFL, flags | O_NONBLOCK);`，或在 `socket()` `accept4()` 时直接带 `SOCK_NONBLOCK` 标志省一次系统调用。Windows 下则用 `ioctlsocket(sock, FIONBIO, &mode)`。
+> - **常见误区**：直接写 `fcntl(fd, F_SETFL, O_NONBLOCK)` 而忘了先 `F_GETFL` 保留原有标志位，结果不小心清掉了套接字上的其他标志。
+
+### 2. [基础必答] 调用 `select()` 时，为什么每次循环都必须重新把 `master` 集合拷贝给临时 `read_fds`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：因为 `select()` 是**输入-输出型参数**——内核在返回时会直接原地修改传入的 `fd_set`，把**没有就绪**的描述符全部清零，只留下本次就绪的描述符。
+> - **原理解释**：`select()` 声明在 Linux `<sys/select.h>`。如果不维护一份总集合 `master` 并在每次循环前执行 `read_fds = master;`，下一轮 `select()` 就会把那些刚才没说话但仍在线的客户端彻底丢弃监控。同理，在 Linux 上超时参数 `struct timeval` 也可能被内核原地修改成剩余时间，每次循环前同样需要重新初始化。
+> - **常见误区**：忘记在 `select()` 返回前重新拷贝 `fd_set`，导致聊天室里“谁没发消息谁就从下一轮监控里永久失联”。
+
+### 3. [基础必答] `select()` 的五个参数分别是什么？`nfds` 为什么要传“最大 fd + 1”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：参数依次是 `nfds`、`readfds`、`writefds`、`exceptfds`、`timeout`；`nfds` 是内核需要扫描的描述符下标上限（范围是 `0` 到 `nfds - 1`），所以必须传 `max_fd + 1`。
+> - **原理解释**：文件描述符是从 `0` 开始的小整数，`fd_set` 本质是一个固定长度的位图数组。传 `max_fd + 1` 是为了告诉内核只需检查到最大活跃 fd 为止，不用每次把整张位图全扫完。注意 `exceptfds` 监控的不是常规断开错误，而是带外数据（OOB）等异常条件。
+> - **常见误区**：把 `nfds` 误传成“当前监听的连接总数”或者直接传 `max_fd`，导致编号最大的那个新连接永远不会被 `select()` 扫描到。
+
+### 4. [易混辨析] `EAGAIN` 和 `EWOULDBLOCK` 有什么区别？处理非阻塞返回值时该怎么写？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：在 Linux 上这两个宏的值完全相等（通常都是 `11`），但为了严格遵守 POSIX 可移植性，判断非阻塞“暂时无数据/缓冲区满”时应同时检查 `errno == EAGAIN || errno == EWOULDBLOCK`。
+> - **原理解释**：历史原因导致某些类 UNIX 系统给了它们不同的值。遇到这两个错误码并不表示连接坏了，而是“现在不能完成，稍后重试”，**绝不能**因此关闭套接字；只有返回其他致命错误码或 `recv() == 0` 才断开清理。
+> - **常见误区**：非阻塞读到 `EAGAIN` 时直接 `break` 并把 `fd` 给 `close()` 了，或者在死循环里不睡觉不进 `select` 疯狂重试把 CPU 烧到 100%。
+
+### 5. [机制追问] 相比“每个客户端开一个线程（Thread-per-Connection）”，I/O 多路复用解决了什么核心痛点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：I/O 多路复用允许**单个线程**同时监听成千上万个套接字，避免了为大量空闲连接分配线程栈内存与频繁上下文切换的巨大开销。
+> - **原理解释**：每条线程在 Linux 上默认占用数 MB 虚拟栈空间（通常 8MB，可调小但仍有开销），连接数上万后仅线程创建、调度和锁竞争就会拖垮系统，而绝大多数长连接在大部分时间里都是安静等待的。多路复用把“等待事件”集中交给内核，只在真正有数据到达时才由线程处理。
+> - **常见误区**：以为用了 I/O 多路复用之后就可以在事件回调里写耗时的数据库同步查询或大计算；单线程事件循环里任何阻塞操作都会卡住所有其他客户端。
 
 ## 六、本课通关打卡
 

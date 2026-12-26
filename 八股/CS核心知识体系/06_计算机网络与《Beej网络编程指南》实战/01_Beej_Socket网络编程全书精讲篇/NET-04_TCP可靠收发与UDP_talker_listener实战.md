@@ -24,13 +24,13 @@ tags:
 # NET-04：NET-04：TCP 可靠收发与 UDP talker/listener 实战
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你将看清 `send()`/`recv()` 与内核缓冲区的真实边界，避开 `SIGPIPE` 悄无声息杀进程和 UDP 截断丢包两大坑，并跑通无连接 UDP 收发与 `MSG_TRUNC` 探测实验。
+> 学完本课，你将看清 `send()` `recv()` 与内核缓冲区的真实边界，避开 `SIGPIPE` 悄无声息杀进程和 UDP 截断丢包两大坑，并跑通无连接 UDP 收发与 `MSG_TRUNC` 探测实验。
 > - **跨课关联**：[[NET-07_TCP短写sendall分帧与pack754序列化]] · [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
 > - **上一课**：[[NET-03_Socket全链路调用与SO_REUSEADDR复用]] ｜ **下一课**：[[NET-05_非阻塞IO_select与多人广播聊天室]]
 
 > [!note] 入门过渡与最低通关（四元组、`fd` 分工与局部推进）
 > 客户端 `127.0.0.1:51000` 和 `127.0.0.1:51001` 同时连向 `127.0.0.1:8080`，系统靠两端 IP+端口这**四个值**区分两条连接；进程内用文件描述符（如监听 `fd 3`、`accept` 返回会话 `fd 4` 与 `fd 5`）操作它们——端口出现在网络地址里，`fd` 只在本进程描述符表里有意义。关闭 `fd 4` 后，`fd 3` 仍继续接客、`fd 5` 仍继续通信。
-> - **最低通关**：能画出一个监听 `fd` 和两条独立会话，根据 `send`/`recv` 返回值正确续写偏移量，并判断“只收齐 2 字节长度头就 EOF”属于缺正文错误。
+> - **最低通关**：能画出一个监听 `fd` 和两条独立会话，根据 `send` `recv` 返回值正确续写偏移量，并判断“只收齐 2 字节长度头就 EOF”属于缺正文错误。
 > - **可暂缓**：三次握手报文细节与非阻塞多路复用细节可在后续章节展开。
 
 ---
@@ -52,7 +52,7 @@ tags:
 
 > [!summary] ⚡ 核心结论
 > 1. **`send()` 返回正数 ≠ 对端已收到**：仅代表数据从用户态拷贝进了**本机内核发送缓冲区（`SO_SNDBUF`）**；需要业务层确认落盘时，必须设计应用层 ACK。
-> 2. **TCP `recv()` 返回值三态铁律**：`> 0` 为本次拷出的字节数；`== 0` 代表收到对端 `FIN`（EOF，对端关闭了写方向）；`< 0` 需查 `errno` 区分 `EINTR`/`EAGAIN`（可重试）与致命断链。
+> 2. **TCP `recv()` 返回值三态铁律**：`> 0` 为本次拷出的字节数；`== 0` 代表收到对端 `FIN`（EOF，对端关闭了写方向）；`< 0` 需查 `errno` 区分 `EINTR` `EAGAIN`（可重试）与致命断链。
 > 3. **`SIGPIPE` 必须双保险防御**：向已收到 `RST` 的连接再次 `send()` 会触发默认杀进程的 `SIGPIPE` 信号，工程上必须同时配置 `signal(SIGPIPE, SIG_IGN)` 与 `MSG_NOSIGNAL`。
 > 4. **UDP 保留报文边界但会静默截断**：`recvfrom()` 缓冲区小于数据报时，超出字节永久丢失（传入 `MSG_TRUNC` 标志可让返回值报告原始完整包长）；单包载荷建议控制在 `<= 1472B`（公网/QUIC 建议 `<= 1200B`）以免触发 IP 分片。
 
@@ -108,61 +108,64 @@ UDP（User Datagram Protocol，RFC 768）没有连接建立、没有滑动窗口
 
 ### 2.3 核心对比：TCP 收发 vs UDP 收发
 
-| 对比维度 | TCP (`send` / `recv`) | UDP (`sendto` / `recvfrom`) |
+| 对比维度 | TCP (`send` `recv`) | UDP (`sendto` `recvfrom`) |
 | :--- | :--- | :--- |
 | **消息边界** | **无边界字节流**（发 3 次可能被对端 1 次读出，需自行分帧） | **严格保留报文边界**（发 1 包对端必收 1 包，绝不粘连） |
-| **读函数返回 `0` 的含义** | **对端已关闭写方向（收到 `FIN` / EOF）**，必须关闭或停止读 | **收到一个合法的 `0` 字节空 UDP 数据报**（连接仍完全正常！） |
+| **读函数返回 `0` 的含义** | **对端已关闭写方向（收到 `FIN` EOF）**，必须关闭或停止读 | **收到一个合法的 `0` 字节空 UDP 数据报**（连接仍完全正常！） |
 | **接收缓冲区太小 (`cap < 包长`)** | 先读出 `cap` 字节，剩余字节安全留在内核供下次 `recv` 继续读 | 先拷出 `cap` 字节，**剩余字节被内核当场永久丢弃（Truncated）** |
 | **如何探测 UDP 是否发生了截断** | 不涉及截断 | 调用 `recvfrom(..., MSG_TRUNC)`，返回值会变成**截断前的真实原包总长** |
 
 > [!note]- 🔎 进阶拓展：给无连接的 UDP 调用 `connect()` 有什么奇效？
 > 很多同学不知道，对 UDP 套接字（`SOCK_DGRAM`）调用 `connect()` 是完全合法且在高性能 DNS/QUIC 客户端中极其常用的技巧！
 > 1. **它不会发送任何网络握手包**：只是在本机内核的 `struct sock` 里把对端的 `IP:Port` 登记为“默认通信目标”。
-> 2. **收益一（收发提速）**：未 `connect` 的 UDP 每次调用 `sendto()`，内核都要走一遍“临时连接路由查找 $\rightarrow$ 发包 $\rightarrow$ 解除路由关联”三步；`connect()` 后路由缓存常驻，可直接用 `send()` / `recv()` 收发。
+> 2. **收益一（收发提速）**：未 `connect` 的 UDP 每次调用 `sendto()`，内核都要走一遍“临时连接路由查找 $\rightarrow$ 发包 $\rightarrow$ 解除路由关联”三步；`connect()` 后路由缓存常驻，可直接用 `send()` `recv()` 收发。
 > 3. **收益二（捕获异步 ICMP 端口不可达错误）**：如果对端 `19090` 端口根本没启动服务，未 `connect` 的 UDP 调用 `sendto()` 后对端操作系统会回一个 `ICMP Port Unreachable` 差错报文，但内核不知道该把这个异步错误转交给谁，后续 `recvfrom()` 会傻傻永久死等；而调用过 `connect()` 的 UDP 套接字，内核会把该 ICMP 报文精准转化为 `errno = ECONNREFUSED` 让你的下一次 `recv()` 立刻报错返回！
 
-### 2.4 非阻塞 `connect` 与 `send`/`recv` 状态决策边界
+### 2.4 非阻塞 `connect` 与 `send` `recv` 状态决策边界
 
 - **非阻塞 `connect` 报 `EINPROGRESS` 后不可直接发数据**：描述符变为“可写”只表示连接动作有了结果（可能是成功，也可能是失败），必须先调用 `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)` 确认 `SO_ERROR == 0` 才算连接成功。
 - **返回值分流（针对请求长度 `> 0` 的 TCP 调用）**：
   - `send > 0`：仅说明本机内核接纳了 `n` 字节，只能推进 `offset += n`（既不能从头重发，也不能按请求长度盲目推进）。
   - `recv > 0`：仅把本次 `n` 字节喂给应用层分帧器。
   - `recv == 0`：对端有序 EOF，仍须交给分帧器检查是否残留半帧。
-  - 返回 `-1`：保存 `errno` 区分 `EINTR`（信号打断，偏移不动，按策略重试）、`EAGAIN/EWOULDBLOCK`（暂不可读写，保留偏移等待下次事件，不可忙等）与 `ECONNRESET/EPIPE`（连接破坏/写已关端）。
+  - 返回 `-1`：保存 `errno` 区分 `EINTR`（信号打断，偏移不动，按策略重试）、`EAGAIN/EWOULDBLOCK`（暂不可读写，保留偏移等待下次事件，不可忙等）与 `ECONNRESET/EPIPE`（连接破坏 写已关端）。
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节覆盖主实验（UDP `talker`/`listener` + `MSG_TRUNC`）及章末 `## 巩固自测与动手改写` 纯内存 TCP 状态模型用到的全部头文件、API 与命令。
+> [!note] 本节覆盖主实验（UDP `talker` `listener` 与 `MSG_TRUNC`）及章末纯内存 TCP 状态模型用到的关键接口与命令。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `sendto` 与 `recvfrom`（UDP 数据报收发）
+```cpp
+#include <sys/socket.h> // POSIX
+ssize_t sent = sendto(fd, buf, len, 0, dest, dest_len);
+ssize_t raw_len = recvfrom(fd, buf, cap, MSG_TRUNC,
+                           reinterpret_cast<sockaddr*>(&src), &src_len);
+```
+- `sendto` 无连接发送一个完整数据报，失败返回 `-1` 置 `errno`（超长报 `EMSGSIZE`）；首次发送由内核分配临时源端口，勿对未 `connect` 的 UDP 用 `send()`。
+- `recvfrom` 回填发件人地址到 `sockaddr_storage`（`src_len` 为值-结果参数）。**传 `MSG_TRUNC` 时返回截断前真实包长**（仍只拷入最多 `cap` 字节）；未传时超长尾部会被静默丢弃。读数据时务必取 `std::min(raw_len, cap)` 防越界。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `sendto(fd, buf, len, flags, dest, addrlen)` | `<sys/socket.h>`（POSIX） | 无连接 UDP 发送一个完整数据报。**返回已提交字节数；失败 `-1` 置 `errno`**（超长报 `EMSGSIZE`）。 | Talker 首次 `sendto()` 由内核自动分配临时源端口；勿对未 `connect` 的 UDP 用 `send()`。 |
-| `recvfrom(fd, buf, len, flags, src, addrlen)` | `<sys/socket.h>`（POSIX） | 接收 UDP 数据报并回填发件人地址到 `src`（须用 `sockaddr_storage`，`addrlen` 为值-结果参数）。**传 `MSG_TRUNC` 时返回截断前真实包长**（仍只拷入最多 `len` 字节）。失败 `-1`。 | 缓冲区小且未传 `MSG_TRUNC` 时，超长尾部被内核静默丢弃！若 `raw_len > cap`，只读 `std::min(raw_len, cap)` 字节防越界。 |
-| `send` / `recv` / `shutdown` | `<sys/socket.h>`（POSIX，本章原理与自测提及） | TCP 有连接收发（`MSG_NOSIGNAL` 防 `SIGPIPE`；`recv==0` 表示对端 EOF，`recv==-1` 区分 `EINTR`/`EAGAIN`/`ECONNRESET`）。`shutdown(fd, SHUT_WR)` 仅关写端发 `FIN`（半关闭，仍可 `recv`）。 | `close()` 同时关读写并递减 fd 引用计数；`shutdown()` 在共享 fd 时也会立刻影响对端看到 `FIN`。 |
-| `socket` / `bind` / `setsockopt`（`SO_REUSEADDR`） | `<sys/socket.h>`（POSIX） | 创建 `SOCK_DGRAM` UDP 套接字、复用选项与绑定端口；失败返回 `-1` 置 `errno`。 | 建议在 `bind()` 失败分支及时 `close(fd)`。 |
-| `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)` | `<sys/socket.h>`（POSIX，本章非阻塞建连要点提及） | 非阻塞 `connect()` 返回 `-1 (EINPROGRESS)` 后，等可写再用此调用读取异步建连真实结果（`0`=成功，否则为 `errno` 错误码）。 | 可写不等于连接成功，未查 `SO_ERROR` 直接发数据会掩盖 `ECONNREFUSED`。 |
-| `pipe(pfd)` / `read` / `write` / `close` | `<unistd.h>`（POSIX） | `pipe(pfd)` 创建匿名管道（`pfd[0]` 读端、`pfd[1]` 写端），本章用作线程就绪屏障避免 UDP 早发丢包；失败 `-1`。 | Windows 无 `pipe()`（对应 `_pipe` 或条件变量）。多线程同步通常也可改用 `std::promise`/`std::condition_variable`。 |
-| `signal(SIGPIPE, SIG_IGN)` | `<csignal>`（POSIX/C++） | 忽略 `SIGPIPE` 信号，防止向对端已关闭的 TCP 连接写入时进程被默认直接杀死（改为 `send` 返回 `-1` + `EPIPE`）。 | 生产级推荐用 `sigaction()` 替代行为跨平台不统一的 `signal()`；Windows 无 `SIGPIPE`。 |
-| `getaddrinfo` / `freeaddrinfo` / `std::unique_ptr` | `<netdb.h>`（POSIX）、`<memory>`（C++11） | 解析 `SOCK_DGRAM` 地址；成功返回 `0`，失败返回 `EAI_*`（用 `gai_strerror` 解释）。 | 配 `std::unique_ptr<addrinfo, decltype(&freeaddrinfo)>` 自动释放。 |
-| `inet_ntop` / `ntohs` / `perror`（及 `<cstring>` 引入） | `<arpa/inet.h>`（POSIX）、`<cstdio>` / `<cstring>` | 二进制 IPv4 转文本并转换临时端口到主机序；`inet_ntop` 失败返回 `nullptr`。 | `INET_ADDRSTRLEN`(16) 仅够 IPv4，双栈用 `INET6_ADDRSTRLEN`(46)；代码中包含 `<cstring>` 供 C 字符串/内存操作按需使用。 |
-| `std::thread` | `<thread>`（C++11） | 启动并发线程执行 `run_listener`，退出前必须调用 `join()`（或 `detach()`），否则析构直接 `std::terminate()`。 | Linux 下 `g++` 链接须加 `-pthread`（GCC 11+ 对部分环境自动但显式写更稳）。 |
-| `std::min` | `<algorithm>`（C++98） | 取两值较小者（本章确保 `copied = std::min(raw_len, cap)` 不越界写出 `'\0'`）。 | 两侧实参类型必须完全一致，否则模板推导失败。 |
-| `std::vector` / `std::string` / `std::runtime_error` / `std::logic_error` / `std::length_error` | `<vector>` / `<string>` / `<stdexcept>`（C++11） | 章末教学模型用到：`vector`（动态数组）、`string::append(src, pos, count)` / `substr(pos)`、`runtime_error` / `logic_error` / `length_error` 异常分层。 | `string(ptr, len)` 构造含 `'\0'` 的二进制串（如 `std::string("\0\4P", 3)`），不可省略长度参数！ |
+### `send` `recv` `shutdown` 与 `getsockopt(SO_ERROR)`
+来自 `<sys/socket.h>`（POSIX）：TCP 收发中 `recv == 0` 表示对端 EOF，`recv == -1` 需区分 `EINTR` `EAGAIN` `ECONNRESET`；`shutdown(fd, SHUT_WR)` 只关写端发 `FIN`（半关闭，仍可 `recv`）。非阻塞 `connect()` 返回 `-1`（`EINPROGRESS`）后，等可写再用 `getsockopt(fd, SOL_SOCKET, SO_ERROR, ...)` 查真实结果（`0` 为成功，否则为 `errno`）。
 
-### 命令与参数拆解表
+### `pipe` `read` `write` `signal(SIGPIPE, SIG_IGN)`
+`pipe(pfd)`（`<unistd.h>`，POSIX）创建匿名管道（`pfd[0]` 读端、`pfd[1]` 写端），本章用作线程就绪屏障避免 UDP 早发丢包；Windows 无 `pipe()`（对应 `_pipe` 或 `std::condition_variable`）。`signal(SIGPIPE, SIG_IGN)`（`<csignal>`）防止向已关闭 TCP 连接写入时进程被杀（改为 `send` 返回 `-1` + `EPIPE`）；生产级推荐 `sigaction()`。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-04 && cd ~/cs-lab/net-04` | `-p` 递归创建且存在不报错；`&&` 成功后切入目录。 | — |
-| `cat <<'EOF' > net04_udp_demo.cpp` | 原样写入 UDP 自闭环实验源码（`'EOF'` 禁变量展开）。 | — |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra net04_udp_demo.cpp -o udp_demo` | `-pthread` 同时定义线程宏并链接 `libpthread`（`std::thread` 必需）；`-std=c++20 -O2 -Wall -Wextra` 标准/优化/警告；`-o udp_demo` 输出名。 | 编译章末 C++17 纯内存模型时把 `-std=c++20` 改为 `-std=c++17` 且可省略 `-pthread`。 |
-| `./udp_demo` | 运行当前目录下的可执行文件，观察 Round 1 全量收包 vs Round 2 截断丢弃（`MSG_TRUNC` 抓真实包长 `22B`）。 | — |
+### 线程与标准库辅助工具
+- `std::thread`（`<thread>`，C++11）：启动并发线程，退出前必须 `join()` 或 `detach()`，否则析构触发 `std::terminate()`。
+- `std::min`（`<algorithm>`）：两侧实参类型必须完全一致。
+- `std::vector` `std::string` `std::runtime_error` `std::logic_error` `std::length_error`（`<vector>` `<string>` `<stdexcept>`）：章末教学模型使用；构造含 `'\0'` 的二进制串务必传长度参数 `std::string("\0\4P", 3)`。
+- `socket` `bind` `setsockopt` `getaddrinfo` `freeaddrinfo` `inet_ntop` `ntohs` `perror` 详见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]] 与 [[NET-03_Socket全链路调用与SO_REUSEADDR复用]]。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 编译与运行命令
+```bash
+mkdir -p ~/cs-lab/net-04 && cd ~/cs-lab/net-04
+g++ -std=c++20 -O2 -pthread -Wall -Wextra net04_udp_demo.cpp -o udp_demo
+./udp_demo
+```
+- `-pthread`：同时定义线程宏并链接 `libpthread`（`std::thread` 必需）。编译章末 C++17 纯内存模型时改为 `-std=c++17` 且可省略 `-pthread`。
+- `./udp_demo`：运行观察 Round 1 全量收包 vs Round 2 截断丢弃（`MSG_TRUNC` 抓真实包长 `22B`）。
 
 ---
 
@@ -172,7 +175,7 @@ UDP（User Datagram Protocol，RFC 768）没有连接建立、没有滑动窗口
 
 ### 3.1 核心模块拆解（先搞懂 3 个关键设计点）
 
-#### 模块 A：为什么多线程/多进程测试 UDP 必须用 `pipe` 做“就绪屏障”？
+#### 模块 A：为什么多线程 多进程测试 UDP 必须用 `pipe` 做“就绪屏障”？
 
 ```cpp
     // Listener 线程在完成 bind(19090) 之后，立刻向匿名管道写 1 字节 'R' (Ready)
@@ -485,7 +488,7 @@ if (n > 0) {
 >    - **为什么内核 `SO_KEEPALIVE` 救不了业务层**：
 >      1. **默认周期太长**：Linux 默认要空闲整整 **2 小时（7200 秒）** 才发第一个探测包，再连续探测 9 次（每次间隔 75 秒），总共要 **2 小时 11 分钟** 才能判定死链。
 >      2. **无法感知业务进程死锁（最致命）**：`SO_KEEPALIVE` 探测包是由**操作系统内核协议栈**自动收发回复的。哪怕对端的 C++/Java 业务进程已经发生了死锁或 GC 卡死 10 分钟无法处理任何请求，只要对端 Linux 内核还没死，内核就会照常秒回 Keepalive ACK，欺骗你连接一切正常！
->      3. **穿透中间层能力差**：一旦中间经过四层/七层反向代理（Nginx/Envoy）或复杂 NAT，内核层的 Keepalive 只在单跳 TCP 生效，只有业务层的 `PING / PONG` 报文才能端到端验证对端工作线程真正存活。
+>      3. **穿透中间层能力差**：一旦中间经过四层 七层反向代理（Nginx/Envoy）或复杂 NAT，内核层的 Keepalive 只在单跳 TCP 生效，只有业务层的 `PING / PONG` 报文才能端到端验证对端工作线程真正存活。
 
 ---
 
@@ -502,7 +505,7 @@ if (n > 0) {
 ### TCP 收发与半关闭教学机制模型（纯确定性脚本，非真实 socket 实测）
 
 > [!warning] 实验边界说明
-> 下面的 `Kind` 枚举和 `send_script`/`receive_script` 是**纯内存确定性教学机制模型**（不创建真实 socket，枚举**不是**系统 `errno`，脚本里的 `continue` 也不代表生产环境应忙等 `EAGAIN`），用于在脱离 Linux 环境时也能推演短写、信号中断、半关闭与截断 EOF 的状态变化。
+> 下面的 `Kind` 枚举和 `send_script` `receive_script` 是**纯内存确定性教学机制模型**（不创建真实 socket，枚举**不是**系统 `errno`，脚本里的 `continue` 也不代表生产环境应忙等 `EAGAIN`），用于在脱离 Linux 环境时也能推演短写、信号中断、半关闭与截断 EOF 的状态变化。
 
 **预测**：发送 `PING` 依次发生“写入 1 字节 → 被信号打断 → 暂不可写 → 写入 1 字节”。下一次应给系统哪一段？如果从头重发会出什么问题？
 
@@ -514,13 +517,13 @@ if (n > 0) {
 
 #### 执行轨迹表
 
-| 步骤 / 场景 | 脚本动作 | 本地偏移 / `buffer` | 结果与含义 |
+| 步骤 场景 | 脚本动作 | 本地偏移 `buffer` | 结果与含义 |
 | :--- | :--- | :--- | :--- |
 | `send_script` 第 1 步 | `progress(quota=2)` | `offset: 0 -> 2` (`"PI"`) | 发送缓冲区只接纳 2 字节，不能认为整条 `"PING"` 已发完。 |
 | `send_script` 第 2、3 步 | `interrupted` -> `would_block` | `offset` 维持 `2` | 失败调用不推进偏移；真实非阻塞代码遇 `EAGAIN` 需等可写事件。 |
 | `send_script` 第 4 步 | `progress(quota=99)` | `offset: 2 -> 4` (`"PING"`) | 仅补发剩余 2 字节；完成后模拟 `shutdown(SHUT_WR)`。 |
 | `receive_script` 正常 | `"\0\4P"` -> `would_block` -> `interrupted` -> `"ONG"` -> `eof` | `buffer` 凑满 `2+4=6` 字节 | 写半关闭后仍可收 `"PONG"`；EOF 校验头长 `4` 与正文 `4` 匹配。 |
-| `receive_script` 异常 | 半帧 EOF / `reset` | 缺 `"ONG"` / 遇 `reset` | 均抛错拒绝，不把截断或重置混同为空消息。 |
+| `receive_script` 异常 | 半帧 EOF `reset` | 缺 `"ONG"` 遇 `reset` | 均抛错拒绝，不把截断或重置混同为空消息。 |
 
 ```cpp
 // C++17：确定性脚本模拟短收发、EINTR、EAGAIN、EOF 和 reset（教学机制模型，无真实 socket）。
@@ -666,10 +669,10 @@ int main() {
 ### 动手改写练习（EX）
 
 > [!question] 改写任务
-> 在上面内嵌的脚本模型中，把 `PING` 的发送脚本改为 `1`、`1`、`2` 字节三次进展并夹入 `EINTR`/`EAGAIN`，验证无重复无遗漏；新增“完整两字节头 `\0\4` 但缺全部正文”的 EOF 拒绝案例，保留半关闭后读响应 `PONG`。
+> 在上面内嵌的脚本模型中，把 `PING` 的发送脚本改为 `1`、`1`、`2` 字节三次进展并夹入 `EINTR` `EAGAIN`，验证无重复无遗漏；新增“完整两字节头 `\0\4` 但缺全部正文”的 EOF 拒绝案例，保留半关闭后读响应 `PONG`。
 
 > [!hint]- 卡住时先看提示
-> 思路：把模拟发送序列改成 `1`、`1`、`2` 字节并插入 `interrupted`/`would_block`，确认只有成功进展才推进已发送偏移；对“头完整但正文 0 字节就 EOF”单独加一条抛错断言。
+> 思路：把模拟发送序列改成 `1`、`1`、`2` 字节并插入 `interrupted` `would_block`，确认只有成功进展才推进已发送偏移；对“头完整但正文 0 字节就 EOF”单独加一条抛错断言。
 
 > [!tip]- 参考方法与验收
 > `send_steps` 改为 `progress` 配额 `1`、`interrupted`、`progress` 配额 `1`、`would_block`、`progress` 配额 `2`，检查 `send_script` 返回恰为 `"PING"`。新增 `receive_script({{Kind::progress, std::string("\0\4", 2), 0}, {Kind::eof, "", 0}})` 并要求抛 `std::runtime_error`；它声明 `4` 字节但没有正文，不能返回空成功。原 `write_half_closed` 与 `PONG` 检查保持。脚本有限，`EAGAIN` 只消费一个预设步骤；接真实 socket 时必须保存偏移并等待事件，而不是立即循环重试。
@@ -687,6 +690,50 @@ int main() {
 | EX |  |  |  |
 
 > 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] `close()` 和 `shutdown()` 关闭 TCP 连接有什么本质区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`close()` 会把套接字描述符的内核引用计数减 1，只有归零时才真正发起四次挥手并同时关闭读写；`shutdown(fd, how)` 无视引用计数，直接按 `SHUT_RD` `SHUT_WR` `SHUT_RDWR` 关闭指定方向并触发 `FIN`（关闭写方向时）。
+> - **原理解释**：`close()` 在 Linux 下位于 `<unistd.h>`（Windows 为 `closesocket`），`shutdown()` 在 `<sys/socket.h>`。在多进程 `fork()` 共享同一个套接字时，父进程调用 `close()` 只是自己放手，连接不会断开；而如果调用 `shutdown(fd, SHUT_WR)`，则会立刻向对端发出 `FIN`，且自己仍然可以继续 `recv()` 读取对方发回的剩余响应（即半关闭 Half-Close）。
+> - **常见误区**：调用 `shutdown(fd, SHUT_RDWR)` 后就不再调用 `close(fd)`；注意 `shutdown()` **不会释放文件描述符本身**，漏调 `close()` 会造成 fd 泄漏。
+
+### 2. [基础必答] TCP 中 `recv()` 的返回值 `>0` `0` `-1` 分别代表什么意思？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`>0` 表示本次实际读到的字节数；`0` 表示对端已经正常关闭了写方向（发来了 `FIN`，即 EOF）；`-1` 表示出错或非阻塞下暂时无数据。
+> - **原理解释**：返回 `-1` 时必须检查 `errno`（Windows 下为 `WSAGetLastError()`）：若为 `EINTR` 表示被信号打断，可安全重试；若为 `EAGAIN` 或 `EWOULDBLOCK` 表示非阻塞套接字当前接收缓冲区为空，应回到事件循环等待下次可读事件；其他错误（如 `ECONNRESET`）则说明连接异常断开需要清理。
+> - **常见误区**：把 `recv()` 返回 `0` 当成“暂时没数据，再循环读一次”，导致程序陷入 100% CPU 死循环。
+
+### 3. [基础必答] 为什么 `send(fd, buf, len, 0)` 返回的字节数可能小于 `len`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：这叫**短写（Partial Write）**：内核发送缓冲区剩余空间不够一次装下全部 `len` 字节，或者写入过程中被信号打断，此时 `send()` 会先拷入能放下的部分并返回实际写入字节数。
+> - **原理解释**：阻塞套接字下短写同样可能发生（例如对端窗口小、信号中断）；非阻塞套接字下更是常态。因此发送完整消息必须循环推进指针偏移量与剩余长度，或在事件驱动框架中把未发完的尾数据放进该连接的用户态发送缓冲区，监听可写事件续写。
+> - **常见误区**：只判断 `if (send(...) < 0)` 就认为整条报文已经全部发出去了，高并发下偶发数据残缺导致协议错位。
+
+### 4. [基础必答] 什么是 TCP 的“全双工”和“半关闭（Half-Close）”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：全双工是指连接的两端可以**同时**独立地发送和接收数据；半关闭是指其中一端关闭了自己的发送方向（发了 `FIN`），不再发数据，但仍能正常接收另一端发来的数据。
+> - **原理解释**：正因为 TCP 两个方向彼此独立，四次挥手中服务端收到客户端的 `FIN` 并回 `ACK` 后，服务端还可以继续发送未完的数据，等发完再发自己的 `FIN`。典型场景如客户端上传完请求文件后调用 `shutdown(fd, SHUT_WR)` 通知服务端“EOF 已到”，随后继续 `recv()` 等待服务端返回校验结果。
+> - **常见误区**：以为只要收到对方的 `FIN` 就意味着这条连接再也不能 `send()` 数据了；实际只是不能再从对方那里读到新数据而已。
+
+### 5. [机制追问] Linux 下向已经收到 `RST` 或对端已关闭的 TCP 套接字继续 `send()` 会发生什么？怎么防范进程被直接杀掉？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：内核会向进程发送 `SIGPIPE` 信号，其默认动作是**直接终止整个进程**；防范方式是在 `send()` 中传入 `MSG_NOSIGNAL` 标志，或在进程启动时忽略 `SIGPIPE`（`signal(SIGPIPE, SIG_IGN)`）。
+> - **原理解释**：通常第一次向已 `close()` 的对端发数据可能触发对端回复 `RST`，第二次再 `send()` 时内核就会触发 `SIGPIPE`。开启 `MSG_NOSIGNAL`（Linux）或忽略 `SIGPIPE` 后，`send()` 会改为正常返回 `-1` 并置 `errno = EPIPE`，应用程序只需像普通连接错误一样关闭该 `conn_fd` 即可，避免服务端整体崩溃。
+> - **常见误区**：在单次本机测试里没遇到过就忽略 `SIGPIPE`，一上线遇到客户端弱网秒退就导致整个后端进程莫名消失。
 
 <!-- cs-navigation-start -->
 ---

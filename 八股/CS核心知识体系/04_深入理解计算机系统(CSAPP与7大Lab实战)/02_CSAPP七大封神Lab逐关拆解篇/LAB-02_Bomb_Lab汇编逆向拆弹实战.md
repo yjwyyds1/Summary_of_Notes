@@ -88,7 +88,7 @@ jmpq   *0x402470(,%rax,8)    ; 跳转到 *(0x402470 + x * 8) 处的 case 代码
 | 关卡 | 汇编关键锚点（看到它立刻定性） | 对应 C 结构 | 破局核心动作 |
 | :--- | :--- | :--- | :--- |
 | **`phase_1`** | `mov $0x402400, %esi; call strings_not_equal` | 字符串比对 | GDB 中执行 `x/s 0x402400` 直接读出明文答案 |
-| **`phase_2`** | `call read_six_numbers` + 回跳循环 `add` / `imul` | `for` 递推 | 看清第 1 个数初值与循环体里的递推公式（如翻倍 `2*a[i-1]`） |
+| **`phase_2`** | `call read_six_numbers` + 回跳循环 `add` `imul` | `for` 递推 | 看清第 1 个数初值与循环体里的递推公式（如翻倍 `2*a[i-1]`） |
 | **`phase_3`** | `ja explode` + `jmpq *table(,%rax,8)` | `switch` 跳表 | `x/8gx table` 任选一个 case 地址反汇编读第 2 个数 |
 | **`phase_4`** | `func4(x, 0, 14)` 内含 `shr $31` 除 2 与自身递归 | 二分递归 | 抄出 `func4` 逻辑写 5 行 C++ 循环枚举 `0..14` 找返回值 `0` |
 | **`phase_5`** | `and $0xf, %edx` + `mov table(%rdx), %al` | 低 4 位查表 | `x/s table` 拿 16 字节字典，找出目标串下标拼回 `0x60 + idx` |
@@ -234,7 +234,7 @@ objdump -d -C exp1_func4 | grep -A 30 "<func4"
 (gdb) info reg
 ```
 
-- **命令解释**：打印所有通用寄存器当前值（x86-64 下前 6 个整数/指针参数依次在 `%rdi, %rsi, %rdx, %rcx, %r8, %r9`）。
+- **命令解释**：打印所有通用寄存器当前值（x86-64 下前 6 个整数 指针参数依次在 `%rdi, %rsi, %rdx, %rcx, %r8, %r9`）。
 
 ```gdb
 (gdb) x/s 0x402400
@@ -316,7 +316,7 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_phase5_6.cpp -o exp2_phase5_6
 
 ## 四、高频踩坑逐个排雷
 
-### 4.1 踩坑 1：把 AT&T 汇编的 `cmp` 方向看反，或误解 `ja` / `jg`
+### 4.1 踩坑 1：把 AT&T 汇编的 `cmp` 方向看反，或误解 `ja` `jg`
 
 AT&T 汇编与 Intel 汇编操作数顺序完全相反：`cmp A, B` 计算的是 **`B - A`**！此外 `a/b`（above/below）是无符号比较，`g/l`（greater/less）是有符号比较。
 

@@ -412,15 +412,15 @@ Valgrind trace 中的 `I` 行代表指令读取，不能计入数据缓存；`M`
 ## 五、自测与面试追问
 
 1. **理论物理极限**：`32×32` `int` 矩阵在 32B Cache Line 下的理论最低冷启动缺失（Compulsory Miss）是多少次？如何选真实 GEMM 的分块大小 $B$？
-2. **数据结构升级**：如果把 Part A 扩展成支持百万级容量的软件 LRU（如 Redis / Memcached），如何做到 $O(1)$？
-3. **高频面试追问**：硬件缓存的 3C 未命中模型（Compulsory / Capacity / Conflict Miss）分别是什么？各自如何优化？
+2. **数据结构升级**：如果把 Part A 扩展成支持百万级容量的软件 LRU（如 Redis Memcached），如何做到 $O(1)$？
+3. **高频面试追问**：硬件缓存的 3C 未命中模型（Compulsory Capacity Conflict Miss）分别是什么？各自如何优化？
 ---
 
 > [!tip]- 💡 点击查看解析
 > 1. **理论下界 = 256 次**：`A` 和 `B` 共占 `8192B`，每行 32B，共 `256` 条互不重叠缓存行。由于写分配（Write-Allocate）机制首次写 `B` 必先加载整行，因此物理极限就是 `256` 次；我们的 `287` 次仅多出 `31` 次。
 >    - **GEMM 分块大小准则**：需保证 `A`、`B`、`C` 三个子块同时留在 L1 内，满足 $3 B^2 \times \text{sizeof(elem)} \le 0.5 \sim 0.75 \times \text{L1\_Size}$（32KB L1D 下 `double` 通常取 $B \approx 32$，`float` 取 $B \approx 48$）。
 > 2. 硬件路数 $E$ 很小（4–16 路）时数组线性扫描更快；软件百万级 LRU 需用 **哈希表（`unordered_map<Key, ListIter>`）+ 双向链表（`std::list` 或侵入式链表）**。
->    - 命中时通过哈希表 $O(1)$ 定位并用 `splice` 挪到表头，满时 $O(1)$ 淘汰表尾；高并发下可按 Key 哈希分片锁，或改用 Clock / S3-FIFO 减少锁竞争。
+>    - 命中时通过哈希表 $O(1)$ 定位并用 `splice` 挪到表头，满时 $O(1)$ 淘汰表尾；高并发下可按 Key 哈希分片锁，或改用 Clock S3-FIFO 减少锁竞争。
 > 3. **Compulsory（冷启动缺失）**：首次访问必发，靠适当增大 Cache Line 或软件预取 `_mm_prefetch` 掩盖延迟。
 >    - **Capacity（容量缺失）**：工作集超过缓存容量，靠**循环分块（Blocking）**与结构体热冷分离（SoA）缩小工作集。
 >    - **Conflict（冲突缺失）**：多地址同落一个 Set 互踢，靠提高组相联度、数组尾部加 Padding 错开 2 的幂步长，或寄存器暂存消除。

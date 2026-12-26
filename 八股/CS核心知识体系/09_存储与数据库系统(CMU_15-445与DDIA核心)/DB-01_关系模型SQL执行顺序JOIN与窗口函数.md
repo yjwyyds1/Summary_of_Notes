@@ -41,7 +41,7 @@ tags:
 2. **不懂物理 JOIN 算子导致线上慢查询雪崩**：两张 50 万行的无索引表做关联，朴素嵌套循环需要做 $2.5 \times 10^{11}$ 次比对把 CPU 跑死，而改用 **Hash Join** 只需在内存中扫一遍大表，几十毫秒即可返回。
 3. **聚合折叠丢失明细行**：`GROUP BY` 会强行把同一部门的多名员工压成 1 行汇总值；想同时保留每名员工的明细并算出“部门内薪资排名”或“逐笔账户流水余额”，不用**窗口函数**就只能写极慢的自连接子查询。
 
-当然关系模型也有**明确适用边界**（详见 DDIA 第 2 章）：对于字段高度动态嵌套的无模式文档（适合文档数据库）或需要连续跳 6~10 层的社交/反欺诈关系网遍历（多表 `JOIN` 爆炸，适合专用图数据库），不应强行拆成几十张范式化关系表。
+当然关系模型也有**明确适用边界**（详见 DDIA 第 2 章）：对于字段高度动态嵌套的无模式文档（适合文档数据库）或需要连续跳 6~10 层的社交 反欺诈关系网遍历（多表 `JOIN` 爆炸，适合专用图数据库），不应强行拆成几十张范式化关系表。
 
 > [!summary] ⚡ 核心结论
 > 1. **SQL 9 步逻辑执行顺序**：`FROM / ON / JOIN` $\to$ `WHERE` $\to$ `GROUP BY` $\to$ `HAVING` $\to$ `WINDOW` $\to$ `SELECT` $\to$ `DISTINCT` $\to$ `ORDER BY` $\to$ `LIMIT`。
@@ -113,7 +113,7 @@ flowchart TD
 | **Block Nested Loop** | $M + \lceil M/(B-2) \rceil \cdot N$ | 任意条件（含 `!=`, `<`） | 无法用索引且非等值的兜底 | 两张大表关联时复杂度退化为 $O(M \cdot N)$ |
 | **Index Nested Loop** | $M + \|R\| \cdot C_{\text{idx}}$ | 索引支持的比较符 | 外表极小 + 内表连接键有索引 | 外表行数大时引发海量随机磁盘 I/O |
 | **Sort-Merge Join** | 排序 + $(M + N)$ | 等值或范围不等式 | 输入天然有序（走 B+ 树索引）或需排序输出 | 某键值大量重复时需反复回退指针重扫 |
-| **Grace Hash Join** | $3(M + N)$（内存够则 $M+N$） | **严格仅限等值连接 `=`** | 无索引大表关联 / OLAP 分析查询 | 极端数据倾斜（Skew）导致单桶超内存需递归分区 |
+| **Grace Hash Join** | $3(M + N)$（内存够则 $M+N$） | **严格仅限等值连接 `=`** | 无索引大表关联 OLAP 分析查询 | 极端数据倾斜（Skew）导致单桶超内存需递归分区 |
 
 ### 2.3 窗口函数：排名三剑客与 `ROWS` vs `RANGE` 帧边界陷阱
 
@@ -134,7 +134,7 @@ flowchart TD
 
 结论非常明确：只要做**逐笔流水累加、滑动均值（如近 7 行均值 `ROWS BETWEEN 6 PRECEDING AND CURRENT ROW`）**，永远手工显式写上 `ROWS`，严禁依赖默认 `RANGE`！
 
-> [!note]- 🔎 进阶拓展：PostgreSQL `EXPLAIN ANALYZE` 算子树解读与火山/向量化执行引擎
+> [!note]- 🔎 进阶拓展：PostgreSQL `EXPLAIN ANALYZE` 算子树解读与火山 向量化执行引擎
 > 1. **自底向上阅读真实物理执行计划**（以 PostgreSQL 16 执行带过滤、连接与窗口排名的 SQL 为例）：
 >    ```text
 >    WindowAgg  (actual time=12.4..15.8 rows=40000 loops=1)
@@ -144,45 +144,52 @@ flowchart TD
 >                -> Hash  (Buckets: 1024  Batches: 1  Memory Usage: 12kB) -- Batches=1 说明纯内存完成，未触发落盘！
 >                     -> Seq Scan on departments d
 >    ```
->    若看到 `Batches: 8`，就说明 `work_mem` 内存不足，PostgreSQL 已自动退化为落盘分区的 Hybrid / Grace Hash Join！
+>    若看到 `Batches: 8`，就说明 `work_mem` 内存不足，PostgreSQL 已自动退化为落盘分区的 Hybrid Grace Hash Join！
 > 2. **火山模型（Volcano Model）vs 向量化执行（Vectorized Execution）**：
->    - 传统行存 OLTP（MySQL / PostgreSQL）采用**火山迭代器模型**，每个物理算子实现虚函数 `Next()`，上层每调一次 `Next()` 下层只吐出 **1 行元组**——逻辑极度解耦，但百万行查询会产生数百万次虚函数调用与分支预测失败，CPU 指令缓存（I-Cache）压力极大。
->    - 现代列存 OLAP 引擎（ClickHouse / DuckDB / Velox）改为**向量化模型**：每次 `Next()` 吐出 **1024 ~ 4096 行紧致列数组（Vector Batch）**，算子内部变成无分支紧凑循环，直接触发 CPU AVX-512 SIMD 单指令多数据流并行加速！
+>    - 传统行存 OLTP（MySQL PostgreSQL）采用**火山迭代器模型**，每个物理算子实现虚函数 `Next()`，上层每调一次 `Next()` 下层只吐出 **1 行元组**——逻辑极度解耦，但百万行查询会产生数百万次虚函数调用与分支预测失败，CPU 指令缓存（I-Cache）压力极大。
+>    - 现代列存 OLAP 引擎（ClickHouse DuckDB Velox）改为**向量化模型**：每次 `Next()` 吐出 **1024 ~ 4096 行紧致列数组（Vector Batch）**，算子内部变成无分支紧凑循环，直接触发 CPU AVX-512 SIMD 单指令多数据流并行加速！
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数
 
-> [!note] 本章两个 C++ 实验均为**纯标准库、跨平台**内存算子模拟（无真实数据库连接）；SQL 踩坑对比块中的关键字与子句一并在下方拆解。
+> [!note] 本章两个 C++ 实验均为纯标准库、跨平台内存算子模拟（无真实数据库连接）。通用容器与算法基础见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `std::unordered_map`（Build 与 Probe 差异）
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::unordered_map<K, V>`（`reserve`/`[]`/`find`/`end`） | `<unordered_map>`（C++11） | Hash Join Build 阶段哈希表（`dept_id -> const Dept*`）。`reserve(n)` 预留桶空间防扩容 rehash；`find(k)` 返回迭代器，未命中等于 `end()`。 | **Build 写表用 `hash_table[k] = &d`，Probe 查表必须用 `find()`**（用 `[]` 会给不存在的 `dept_id=99` 静默插入空指针！）；注意 `hash_table` 存的是 `&d` 裸指针，建表后 `depts` 不可 `push_back` 扩容，否则指针悬垂。 |
-| `std::vector<T>`（`size`/`begin`/`end`） | `<vector>`（C++11） | 连续动态数组，存储 `depts`、`emps`、`rows` 表行批次。 | `push_back` / `emplace_back` 均摊 `O(1)` 尾插；预知大小先 `reserve()` 避免多次搬移。 |
-| `std::sort(first, last, comp)` | `<algorithm>`（C++98） | Window Sort 阶段按复合键排序（平均 `O(N log N)`，非稳定排序）。`comp(a, b)` 须满足**严格弱序**（`a == b` 时返回 `false`）。 | 多列并列时要保持原相对顺序请用 `std::stable_sort`；比较器写 `<=` / `>=` 是 UB！ |
-| `std::string` / `std::cout` | `<string>` / `<iostream>`（C++11） | 存储部门/员工姓名并按制表符 `"\t"` 输出对照表。 | — |
-| `if (auto it = ...; it != ...)` | 语言特性（**C++17**） | 带初始化语句的 `if`，把迭代器 `it` 的作用域严格限制在该 `if`/`else` 块内，防变量名污染。 | 本章以 `-std=c++20` 编译，同样完全支持 C++17 的此语法。 |
+Hash Join 的 Build 阶段用 `hash_table[k] = &d` 写入，Probe 阶段**必须用 `find()`**：
 
-### 命令与 SQL 关键语法拆解表
+```cpp
+if (auto it = hash_table.find(e.dept_id); it != hash_table.end()) { // C++17 带初始化语句的 if
+    // 命中部门
+}
+```
 
-| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/db-01 && cd ~/cs-lab/db-01` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin> && ./<bin>` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o` 指定可执行文件名；`&& ./<bin>` 编译成功即运行。 | 两个实验亦完全兼容 `-std=c++17`。 |
-| `LEFT JOIN ... ON ...` vs `WHERE ...` | `ON` 在补 `NULL` 前筛右表；`WHERE` 在补完 `NULL` 后筛整行。 | 把右表条件错写进 `WHERE` 会把未匹配左表行杀光，使 `LEFT JOIN` 静默退化为 `INNER JOIN`。 |
-| `WITH cte AS (...)` | 公用表表达式（CTE），把含窗口函数的内层查询包起来，供外层 `WHERE rn <= 3` 过滤。 | 不可在同层 `WHERE` 里引用 `ROW_NUMBER()`/`SUM() OVER (...)` 别名（`WHERE` 早于 `WINDOW` 执行）。 |
-| `ROW_NUMBER()` / `RANK()` / `DENSE_RANK()` + `OVER (PARTITION BY ... ORDER BY ... ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` | 窗口函数：`ROW_NUMBER` 连续不并列；`RANK` 并列跳号（1,1,3）；`DENSE_RANK` 并列不跳号（1,1,2）。显式 `ROWS` 帧按物理行累加。 | **省略帧子句且带 `ORDER BY` 时，SQL 默认是 `RANGE`**，会把同值并列行（同时间戳流水）在第 1 行提前合并累加！ |
-| `NOT EXISTS (SELECT 1 ...)` vs `NOT IN (subquery)` | `EXISTS` 仅返回纯布尔 `TRUE`/`FALSE`；`NOT IN` 受 SQL 三值逻辑（`TRUE`/`FALSE`/`UNKNOWN`）影响。 | 子查询结果只要混入 **1 个 `NULL`**，整个 `NOT IN` 永远返回 `0` 行！生产一律优先 `NOT EXISTS`。 |
+- 头文件：`<unordered_map>`（C++11）；`if (init; cond)` 为 **C++17** 语法。
+- 易错点：Probe 阶段若错用 `operator[]`，会给不存在的 `dept_id=99` 静默插入空指针；`hash_table` 存的是 `&d` 裸指针，建表后 `depts` 不可 `push_back` 扩容，否则指针悬垂。
+- 其余 `std::vector`、`std::sort`（比较器须满足严格弱序，写 `<=` `>=` 是 UB；并列保序用 `std::stable_sort`）、`std::string` `std::cout` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 本章关键 SQL 子句与陷阱
+
+- **`LEFT JOIN ... ON` vs `WHERE`**：`ON` 在补 `NULL` 前筛右表，`WHERE` 在补完 `NULL` 后筛整行。把右表条件错写进 `WHERE` 会把未匹配左表行过滤掉，导致 `LEFT JOIN` 静默退化为 `INNER JOIN`。
+- **`WITH cte AS (...)`**：因为 `WHERE` 早于 `WINDOW` 执行，不能在同层 `WHERE` 中引用 `ROW_NUMBER()` 别名，需用 CTE 包一层再在外层 `WHERE rn <= 3`。
+- **窗口函数与帧子句**：`ROW_NUMBER()` 连续不并列；`RANK()` 并列跳号（1,1,3）；`DENSE_RANK()` 并列不跳号（1,1,2）。显式写 `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` 按物理行累加；省略帧子句且带 `ORDER BY` 时默认是 `RANGE`，会把同值并列行提前合并累加。
+- **`NOT EXISTS` vs `NOT IN`**：`NOT IN` 受三值逻辑影响，子查询只要混入 1 个 `NULL`，整条查询永远返回 0 行；生产一律优先 `NOT EXISTS (SELECT 1 ...)`。
+
+### 本章编译与运行命令
+
+```bash
+mkdir -p ~/cs-lab/db-01 && cd ~/cs-lab/db-01
+g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin> && ./<bin>
+```
+
+- 两个实验同样兼容 `-std=c++17`；`-Wall -Wextra` 用于开启严格告警。
 
 ---
 
 ## 三、动手实践：分步拆解与可运行实验
 
-光背 SQL 概念很容易忘，本节我们用 C++20 亲手实现数据库内核里的两个核心物理算子——**实验 1 实现带谓词下推的内存 Hash Join 算子**，**实验 2 实现 WindowAgg 算子并同屏对比 `RANK`/`DENSE_RANK` 与 `ROWS`/`RANGE` 帧差异**。
+光背 SQL 概念很容易忘，本节我们用 C++20 亲手实现数据库内核里的两个核心物理算子——**实验 1 实现带谓词下推的内存 Hash Join 算子**，**实验 2 实现 WindowAgg 算子并同屏对比 `RANK` `DENSE_RANK` 与 `ROWS` `RANGE` 帧差异**。
 
 ### 步骤 0：创建本课实验目录
 
@@ -196,7 +203,7 @@ mkdir -p ~/cs-lab/db-01 && cd ~/cs-lab/db-01
 
 ---
 
-### 实验 1：手写内存 Hash Join（Build / Probe）与谓词下推验证
+### 实验 1：手写内存 Hash Join（Build Probe）与谓词下推验证
 
 本实验模拟 SQL：`SELECT d.name, e.name, e.salary FROM depts d JOIN emps e ON d.dept_id = e.dept_id WHERE e.salary > 15000;`。同时对比“先做 `WHERE` 过滤再探测哈希表（谓词下推）”与“不提前过滤”的哈希探测次数。将以下代码保存为 `exp1_hash_join.cpp`：
 
@@ -265,7 +272,7 @@ AI	Eve	35000
 
 ---
 
-### 实验 2：手写 WindowAgg 算子对比 `RANK`/`DENSE_RANK` 与 `ROWS`/`RANGE` 帧
+### 实验 2：手写 WindowAgg 算子对比 `RANK` `DENSE_RANK` 与 `ROWS` `RANGE` 帧
 
 本实验直接复现 2.3 节的并列薪资场景（`Infra` 部门含 `Alice 28000`、`Cathy 28000`、`Bob 22000`），在一次排序扫描中同时算出 `RANK`、`DENSE_RANK`、`ROWS` 物理累加和与 `RANGE` 默认值域累加和。将以下代码保存为 `exp2_window_frame.cpp`：
 
@@ -420,7 +427,7 @@ WHERE NOT EXISTS (
 
 > [!tip]- 💡 点击查看解析
 > 1. **`HAVING` 别名作用域与 `GROUP BY + WINDOW` 交互**：
->    - **标准 SQL 中 `HAVING` 不能用 `SELECT` 别名**（因为 `HAVING` 在第 4 步，`SELECT` 在第 6 步；虽然 MySQL 方言做了非标扩展允许部分场景使用，但 PostgreSQL / Oracle / SQL Server 均会严格报错，工程上严禁在 `HAVING` 中引用别名）。
+>    - **标准 SQL 中 `HAVING` 不能用 `SELECT` 别名**（因为 `HAVING` 在第 4 步，`SELECT` 在第 6 步；虽然 MySQL 方言做了非标扩展允许部分场景使用，但 PostgreSQL Oracle SQL Server 均会严格报错，工程上严禁在 `HAVING` 中引用别名）。
 >    - **`WINDOW` 完全可以与 `GROUP BY` 共存**：因为 `GROUP BY` 在第 3 步，`WINDOW` 在第 5 步，所以窗口函数看到的是**已经按组折叠后的汇总行**！例如先 `GROUP BY dept_id` 算出各部门总营收 `SUM(rev)`，再在同层 `SELECT` 直接写 `RANK() OVER (ORDER BY SUM(rev) DESC)` 给各部门总营收排名，一气呵成无需套子查询。
 > 2. **Grace Hash Join 应对分区溢出与数据倾斜（Skew）**：
 >    - 若只是桶数量 $K$ 设少了导致单桶略超内存，引擎会对超标的那一对桶 $(R_k, S_k)$ 换用新哈希函数做**递归二次分区（Recursive Partitioning）**，直到子桶能装入内存。
@@ -430,6 +437,50 @@ WHERE NOT EXISTS (
 >    - 8.0.18 引入内存 + 落盘分片自适应的 **Hash Join** 后，把缓冲区内的线性查找变成了 $O(1)$ 哈希探测，无索引大表等值连接提速常常达到数十倍至上百倍。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] SQL 的书写顺序和数据库引擎的逻辑执行顺序有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：我们写 SQL 从 `SELECT` 开头，但数据库逻辑上先执行 **`FROM` 与 `JOIN` → `WHERE` → `GROUP BY` → `HAVING` → 窗口函数 → `SELECT` → `DISTINCT` → `ORDER BY` → `LIMIT`**。
+> - **原理解释**：因此 `WHERE` 阶段还没有产出 `SELECT` 中定义的列别名，在 `WHERE` 里直接引用 `SELECT` 别名会报“列不存在”；而 `ORDER BY` 在 `SELECT` 之后执行，所以通常可以使用 `SELECT` 别名排序。
+> - **常见误区**：以为 SQL 就像 C++ 代码一样从第一行逐行执行到最后一行，结果在 `WHERE` 子句里直接写 `WHERE total_price > 100`（而 `total_price` 是在 `SELECT` 里刚算出来的别名）。
+
+### 2. [易混辨析] `WHERE` 和 `HAVING` 都是过滤条件，它们的核心区别是什么？性能上有什么注意？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`WHERE` 在**分组前**过滤原始行（不能用 `SUM` `COUNT` 等聚合函数）；`HAVING` 在**分组聚合后**过滤分组结果（可以用聚合函数）。
+> - **原理解释**：能够放进 `WHERE` 的普通列条件（如 `WHERE status = 'paid'`）一定要尽早写在 `WHERE` 里，这样可以利用索引并大幅减少后续参与 `GROUP BY` 哈希或排序的数据量；如果硬挪到 `HAVING` 里，就得先把无效行全部聚完再扔掉。
+> - **常见误区**：误以为 `HAVING` 只能和 `GROUP BY` 一起出现，或把本可以在 `WHERE` 中提前过滤的条件塞进 `HAVING` 导致全表扫描变慢。
+
+### 3. [基础必答] `INNER JOIN`、`LEFT JOIN`、`RIGHT JOIN`、`FULL OUTER JOIN` 的结果差异是什么？`LEFT JOIN` 里把右表条件写在 `ON` 和 `WHERE` 有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`INNER JOIN` 只保留两表匹配行；`LEFT JOIN` 保留左表全部行（右表无匹配填 `NULL`）；把右表过滤条件放进 **`WHERE`** 会滤掉 `NULL` 行，导致 `LEFT JOIN` 实质退化成 `INNER JOIN`。
+> - **原理解释**：`ON` 决定连接时哪些右表行算“匹配成功”，即使某左表行没有任何匹配，它依然会以右表全 `NULL` 的形式被保留下来；而 `WHERE` 在连接**之后**执行，此时 `WHERE right_tbl.flag = 1` 会把 `right_tbl.flag IS NULL` 的行全部过滤掉。
+> - **常见误区**：想查“所有用户及其已支付订单（没下单的用户也要保留）”，却把 `AND orders.status = 'paid'` 写进了 `WHERE` 子句，结果没下单的用户全丢了。
+
+### 4. [易混辨析] 窗口函数中的 `ROW_NUMBER()`、`RANK()`、`DENSE_RANK()` 在遇到并列排名时返回值有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：对分数 `[100, 90, 90, 80]` 降序排名：`ROW_NUMBER()` 得 **`1, 2, 3, 4`**；`RANK()` 得 **`1, 2, 2, 4`**（跳号）；`DENSE_RANK()` 得 **`1, 2, 2, 3`**（不跳号）。
+> - **原理解释**：三者都不像 `GROUP BY` 那样把多行折叠成一行，而是给每一行附加计算结果。`ROW_NUMBER()` 强制给出唯一连续序号（常用于每组取 Top 1）；`RANK()` 适合奥赛排名等并列后空出名次的场景；`DENSE_RANK()` 适合求“第二高薪水”等去重名次场景。
+> - **常见误区**：需要取“第 2 高薪水（允许并列）”时直接用 `ROW_NUMBER()` 截断 `rn = 2`，结果遇到两个最高薪时把最高薪误当成第二高。
+
+### 5. [机制追问] 在 SQL 里，`NULL` 为什么不能用 `= NULL` 或 `!= NULL` 判断？`COUNT(*)` 和 `COUNT(col)` 有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：SQL 采用**三值逻辑（`TRUE` `FALSE` `UNKNOWN`）**，`NULL` 代表“未知”，任何值和 `NULL` 做 `=` `!=` 比较都得到 `UNKNOWN`（等同假），必须用 **`IS NULL` 或 `IS NOT NULL`**；`COUNT(*)` 统计**总行数（含 `NULL`）**，`COUNT(col)` 只统计该列**非 `NULL` 的行数**。
+> - **原理解释**：同样的陷阱也出现在 `NOT IN (子查询)` 中：只要子查询返回的结果集里包含哪怕一个 `NULL`，`x NOT IN (1, 2, NULL)` 就会变成 `x != 1 AND x != 2 AND x != NULL`，整体永远无法为 `TRUE`，导致返回空集！此时应优先改用 `NOT EXISTS`。
+> - **常见误区**：在业务逻辑里写 `WHERE deleted_at != '2026-01-01'` 期望选出未删除（`NULL`）的行，结果 `NULL` 行全部被丢弃。
 
 ## 六、本课通关打卡
 

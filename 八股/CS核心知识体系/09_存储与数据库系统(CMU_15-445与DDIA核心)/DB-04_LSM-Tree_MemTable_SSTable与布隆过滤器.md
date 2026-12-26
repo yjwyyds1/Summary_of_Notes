@@ -25,7 +25,7 @@ tags:
 # DB-04：LSM-Tree、MemTable、SSTable、Compaction 与布隆过滤器
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你能讲透 RocksDB / LevelDB / TiKV 存储心脏 **LSM-Tree** 从写入、刷盘、多层归并到点查过滤的完整因果链，并亲手实现包含**双哈希布隆过滤器**与**墓碑归并**的迷你 LSM 引擎。
+> 学完本课，你能讲透 RocksDB LevelDB TiKV 存储心脏 **LSM-Tree** 从写入、刷盘、多层归并到点查过滤的完整因果链，并亲手实现包含**双哈希布隆过滤器**与**墓碑归并**的迷你 LSM 引擎。
 > - **上一课**：[[DB-03_B+树分裂合并聚簇索引与最左前缀]] ｜ **下一课**：[[DB-05_事务ACID隔离级别与MVCC_ReadView]]
 > - **跨学科联动**：[[ALGO-05_哈希表冲突负载因子与手写LRU_Cache]]（哈希映射与内存缓冲）
 
@@ -92,7 +92,7 @@ flowchart TD
 
 为什么在单个几十 MB 的 SSTable 里查一个 Key 只需要 **0 次或 1 次** 4KB 磁盘读取？这归功于 SSTable 的尾部自描述布局：
 
-- **`Data Block 0..N`（数据区）**：按 4KB 切块的有序键值对，按块独立进行 ZSTD / Snappy 压缩，按需从磁盘加载。
+- **`Data Block 0..N`（数据区）**：按 4KB 切块的有序键值对，按块独立进行 ZSTD Snappy 压缩，按需从磁盘加载。
 - **`Filter Block`（过滤区，常驻内存）**：存放该文件所有 Key 构建出的布隆过滤器位图，体积不到原数据的 1%。
 - **`Index Block`（稀疏索引区，常驻内存）**：每个 Data Block 只抽一条“最大 Key + 文件字节偏移量”，二分查找瞬间定位目标 4KB 块。
 - **`Footer`（定长文件尾，48 Bytes）**：固定在文件末尾，记录 Index Block 和 Meta Block 的偏移地址，打开文件时先读它即可解析全局。
@@ -111,7 +111,7 @@ flowchart TD
 
 ### 2.4 B+ 树 vs LSM-Tree 两种归并流派对比
 
-| 评估维度 | B+ 树（InnoDB） | Leveled LSM（RocksDB / LevelDB） | Size-Tiered LSM（Cassandra / HBase） |
+| 评估维度 | B+ 树（InnoDB） | Leveled LSM（RocksDB LevelDB） | Size-Tiered LSM（Cassandra HBase） |
 | :--- | :--- | :--- | :--- |
 | **前台随机写吞吐** | 较低（16KB 随机覆写 + 页分裂） | **极高**（顺序 WAL + 内存跳表） | **最高**（同尺寸凑满才触发合并） |
 | **点查读放大** | **极稳**（3~4 层树高直达页） | 较低（L1+ 每层至多 1 文件 + Bloom） | 较高（同层存在多个重叠大文件） |
@@ -122,36 +122,41 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：布隆过滤器极值公式、Write Stall 抖动与键值分离（Titan）
 > - **最优哈希数数学推导**：设每个 Key 分摊 $b = m/n$ 比特（RocksDB 标准推荐 `b = 10`），令假阳性率对 $k$ 求导得最优哈希次数 $k_{\text{opt}} = b \ln 2 \approx 6.93 \rightarrow 7$，此时误判率 $p \approx (1 - e^{-\ln 2})^7 \approx 0.82\%$，每 Key 仅占 1.25 字节！
 > - **Write Stall（写停顿）**：当前台写入长期快于后台 Flush/Compaction（例如 L0 文件数堆积到 `level0_slowdown_writes_trigger = 20` 或 `stop_trigger = 36`），RocksDB 会主动限速甚至挂起前台写线程，避免 L0 爆炸拖死所有读请求。
-> - **WiscKey / Titan 键值分离**：若 Value 是 64KB 的大 JSON，每次 Compaction 把 Value 跟着 Key 反复读写十几次会迅速写穿 SSD。键值分离把大 Value 顺序存入独立的 **Blob File**，LSM-Tree 里只存几十字节的 `Key -> (blob_file_id, offset)` 索引，可将写放大直接砍掉 80% 以上。
+> - **WiscKey Titan 键值分离**：若 Value 是 64KB 的大 JSON，每次 Compaction 把 Value 跟着 Key 反复读写十几次会迅速写穿 SSD。键值分离把大 Value 顺序存入独立的 **Blob File**，LSM-Tree 里只存几十字节的 `Key -> (blob_file_id, offset)` 索引，可将写放大直接砍掉 80% 以上。
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数
 
-> [!note] 本章 `MiniLSM` 实验为**纯标准库、跨平台**内存引擎（位压缩布隆过滤器 + MemTable + SSTable + Compaction）；注意 `std::erase_if(std::map, ...)` 需要 **C++20**。
+> [!note] 本章 `MiniLSM` 实验为纯标准库内存引擎。通用 `std::map` `std::vector` `std::move` `assert` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-### 头文件与 API 速查表
+### `std::erase_if`（C++20）
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::map<K, V>`（`[]`/`find`/`end`/`clear`/`size`） | `<map>`（C++11） | 有序红黑树（天然等价 MemTable 与有序 SSTable 模拟）。`find(k)` 返回迭代器，未命中等于 `end()`。 | 查询务必用 `find()` 而非 `operator[]`（后者会插入默认空 `Entry`）；`if (auto it = ...; it != ...)` 为 C++17 语法。 |
-| `std::erase_if(map, pred)` | `<map>`（**C++20**） | 按谓词原地删除满足条件的键值对（本章 Compaction 底层清理全部墓碑）。返回删除条数。 | **C++17 无 `std::erase_if`**，需手写 `for (auto it = m.begin(); it != m.end(); )` 配合 `it = m.erase(it)` 安全删除。 |
-| `std::vector<T>`（`rbegin`/`rend`/`emplace_back`/`clear`/`size`） | `<vector>`（C++11） | 位图 `bits_`（`(m_bits + 7) / 8` 字节）与 `sstables_` 列表。`rbegin()`/`rend()` 反向迭代器保证点查从最新 SSTable 开始。 | `emplace_back(id, std::move(memtable_))` 直接原地构造 `SSTable`，避免复制整个 `map`。 |
-| `std::optional<std::string>` / `std::nullopt` | `<optional>`（**C++17**） | 区分“查到空字符串 value”与“键不存在/已被墓碑删除”（返回 `std::nullopt`）。 | 遇 `tombstone == true` 必须**立刻 `return std::nullopt`**，绝不能 `continue`（否则老 SSTable 旧值诈尸）。 |
-| `std::string_view` / `std::string` | `<string_view>`（**C++17**）、`<string>`（C++11） | `Fnv1a`/`MayContain`/`PrintStats` 零拷贝接收键或阶段标签；`std::string` 持有键值数据。 | 遍历字节哈希时务必用 `unsigned char c : s` 防负值符号扩展。 |
-| `std::move` | `<utility>`（被 `<map>`/`<vector>` 间接引入，建议显式包含） | Flush 与 Compaction 时零拷贝转移 `memtable_` / `merged` 内部树节点。 | `std::move(memtable_)` 后紧接 `memtable_.clear()` 保证对象回到确定空态。 |
-| `uint8_t` / `uint64_t` | `<cstdint>`（C++11） | 位压缩字节与 64 位 FNV-1a 哈希运算（无符号回绕定义良好）。 | `pos >> 3` = `pos / 8`，`pos & 7` = `pos % 8`；`h2 \| 1ULL` 保证步长为奇数。 |
-| `assert(expr)` | `<cassert>`（C++98） | 构造 `BloomFilter` 时断言 `m_bits > 0 && k_hashes > 0`。 | Release 开启 `-DNDEBUG` 时 `assert` 被移除。 |
+在 Compaction 阶段按谓词原地清理全部墓碑记录：
 
-### 命令与参数拆解表
+```cpp
+#include <map>
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/db-04 && cd ~/cs-lab/db-04` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra db04_lsm.cpp -o db04_lsm` | **`-std=c++20` 必需**（因代码调用了 C++20 `std::erase_if`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o db04_lsm` 输出名。 | 若环境仅支持 C++17，需把 `std::erase_if` 改写为经典迭代器 `it = merged.erase(it)` 循环。 |
-| `./db04_lsm` | 运行迷你 LSM 引擎，核对 `BloomSkips=2`（空查零读盘）与 `TotalEntries: 6 -> 3`。 | 可按 3.4 节注释布隆检查或墓碑截断验证读放大与诈尸反例。 |
+std::erase_if(merged, [](const auto& kv) { return kv.second.tombstone; }); // C++20
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- 版本差异：**C++17 无 `std::erase_if`**，需改写为 `for (auto it = merged.begin(); it != merged.end(); ) { if (it->second.tombstone) it = merged.erase(it); else ++it; }`。
+
+### `std::optional` 与 `std::string_view`（C++17）
+
+- `std::optional<std::string>`（`<optional>` C++17）：区分“查到空字符串”与“键不存在或已被墓碑删除”（`std::nullopt`）。遇 `tombstone == true` 必须立刻 `return std::nullopt`，绝不能 `continue`，否则老 SSTable 旧值会“诈尸”。
+- `std::string_view`（`<string_view>` C++17）：零拷贝接收键或阶段标签；计算 FNV-1a 字节哈希时遍历 `unsigned char c : s` 防止负值符号扩展。
+- 位运算与容器：`std::vector::rbegin()` `rend()` 保证点查从最新 SSTable 开始；位图 `bits_` 用 `pos >> 3` 定位字节、`pos & 7` 定位比特。
+
+### 本章编译与运行命令
+
+```bash
+mkdir -p ~/cs-lab/db-04 && cd ~/cs-lab/db-04
+g++ -std=c++20 -O2 -Wall -Wextra db04_lsm.cpp -o db04_lsm
+./db04_lsm
+```
+
+- **`-std=c++20` 必需**（因调用了 `std::erase_if`）。运行后核对 `BloomSkips=2` 与 `TotalEntries: 6 -> 3`。
 
 ---
 
@@ -450,6 +455,50 @@ if (entry.tombstone && is_bottommost_level && entry.seq < earliest_snapshot_seq)
 > 3. **账务交易表选 InnoDB（B+ 树）**：读写均衡且高频原地修改单行余额，对 P99 读延迟毛刺极度敏感（不能容忍 Compaction 引发的 Write Stall 抖动）。**埋点日志库选 RocksDB（LSM-Tree）**：典型写多读少、持续高吞吐写入，且历史冷数据居多，LSM 的顺序写吞吐与块级高压缩率能大幅节省 SSD 采购成本。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] LSM-Tree 的写入和读取大致经过哪些组件？为什么它写吞吐极高？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：写请求先**顺序追加写 WAL**（防崩溃丢失），再写入内存有序结构 **MemTable**（如跳表）；写满后转为只读并**顺序刷盘生成不可变的 SSTable**；后台定期执行 **Compaction（归并压缩）**。读请求则按新到旧依次查 MemTable → 不可变 MemTable → 各层 SSTable。
+> - **原理解释**：LSM-Tree 彻底把磁盘上的“随机原地更新”改造成了“**纯顺序追加写**”，消除了 B+ 树原地更新导致的大量随机写 I/O 和页分裂，因此非常适合写密集场景（如日志、监控指标、RocksDB LevelDB 底层）。
+> - **常见误区**：误以为“数据先写进内存 MemTable，所以 LSM-Tree 断电就会丢刚写入的数据”。只要开启了 WAL 顺序落盘，崩溃重启时就能重放 WAL 恢复未刷盘的 MemTable。
+
+### 2. [基础必答] 什么是 LSM-Tree 中的“读放大”“写放大”“空间放大”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**读放大**是读 1 条数据可能要查多个 SSTable 文件；**写放大**是 1 字节用户写入因多层 Compaction 被反复读写多倍字节；**空间放大**是历史覆盖版本和未清理的墓碑导致磁盘占用大于实际有效数据量。
+> - **原理解释**：这三个指标通常互相牵制（著名的 RUM 猜想）。例如更激进的 Compaction（如 Leveled 策略）能降低读放大和空间放大，但会推高后台写放大；更宽松的 Compaction（如 Tiered 策略）写放大较低，但读和空间开销增大。
+> - **常见误区**：只记“LSM-Tree 写快读慢”，却忽略了后台 Compaction 吃满磁盘带宽时会拖慢前台写入（触发 Write Stall 写停顿）。
+
+### 3. [机制追问] LSM-Tree 中既然 SSTable 是磁盘上**不可变（Immutable）**的文件，那 `Delete` 和 `Update` 是怎么实现的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不原地修改旧文件，而是**追加写入**新记录：`Update` 写一条带更高版本号的新值，`Delete` 写一条特殊的**墓碑标记（Tombstone）**；真正释放旧数据空间要等到后台 Compaction。
+> - **原理解释**：因为读取时是从最新层往最老层查，一旦在较新层撞到这个 `key` 的最新值或墓碑标记就立即返回（存在则返回新值，墓碑则返回“不存在”）。只有在 Compaction 合并到最底层、确认更老层里再也没有同名 `key` 时，墓碑和旧值才能被真正丢弃。
+> - **常见误区**：误以为 `DELETE` 一个大键后磁盘空间会立刻降下来——在 Compaction 完成之前，该键的旧值依然占着磁盘，甚至大量墓碑还会拖慢范围扫描速度。
+
+### 4. [基础必答] 布隆过滤器（Bloom Filter）的原理是什么？它说“存在”和说“不存在”哪个是 100% 确定的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：布隆过滤器由一个**二进制位数组**和 **$k$ 个哈希函数**组成；它说**“一定不存在”是 100% 确定**的，说**“可能存在”允许有小概率假阳性（误判）**。
+> - **原理解释**：插入键时，用 $k$ 个哈希函数算出 $k$ 个下标并全部置为 `1`。查询时检查这 $k$ 个位：只要有**任意一位是 `0`**，说明该键绝对没插入过；如果全为 `1`，可能是该键真的存在，也可能是其他多个键的哈希位置恰好凑齐了这几个 `1`。在 LSM-Tree 中，它能帮引擎瞬间跳过绝不包含目标键的 SSTable 文件，极大压低读放大。
+> - **常见误区**：把假阳性（False Positive）和假阴性（False Negative）记反——标准布隆过滤器**绝不会漏判真正存在的数据**。
+
+### 5. [易混辨析] 布隆过滤器能用来做“缓存穿透”防护吗？相比在 Redis 里缓存空值有什么优缺点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**可以**。海量完全不同的恶意不存在键会把“缓存空值”撑爆内存，而布隆过滤器**只占极小比特位空间**；但它的缺点是**不支持直接删除**、存在小概率误放行，且数据变更后需重建或配合其他机制。
+> - **原理解释**：如果要拦 1 亿个合法 ID，布隆过滤器在 1% 误判率下只需约百兆级别内存；而把 1 亿个不存在的随机查询串全塞进缓存当空值则会浪费大量内存。工程上经常将两者结合：布隆过滤器挡住绝大部分非法请求，少量误判或合法但暂为空的键再由短过期时间的空值缓存兜底。
+> - **常见误区**：以为把布隆过滤器放在数据库前面后，就能省掉数据写入时的同步更新——新数据插入数据库时必须同步写入布隆过滤器，否则合法新用户会被永久拦在外面。
 
 ## 六、本课通关打卡
 

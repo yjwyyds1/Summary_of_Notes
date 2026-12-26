@@ -40,10 +40,10 @@ tags:
 - **痛点 2（纯软件算法也失效）**：早期单核能靠“关中断”防打断，但多核下 Core 0 关中断挡不住 Core 1 改内存；而现代 CPU 的乱序执行与 **Store Buffer** 会重排读写顺序，让不加屏障的 Peterson 纯软件锁直接失效。
 - **痛点 3（忙等 vs 休眠的效率两难）**：如果锁只占 10 纳秒，进内核切换线程（微秒级）比业务本身还慢 100 倍；但如果锁要占 10 毫秒，原地死循环空转又会烧光 100% CPU。
 
-因此，操作系统和编程语言分层构建了并发原语大厦：**硬件原子指令（CAS）作地基 $\rightarrow$ 自旋锁扛纳秒级临界区 $\rightarrow$ `futex` 互斥锁兼顾无竞争与长等待 $\rightarrow$ 条件变量/信号量管协作通知**。
+因此，操作系统和编程语言分层构建了并发原语大厦：**硬件原子指令（CAS）作地基 $\rightarrow$ 自旋锁扛纳秒级临界区 $\rightarrow$ `futex` 互斥锁兼顾无竞争与长等待 $\rightarrow$ 条件变量 信号量管协作通知**。
 
 > [!summary] ⚡ 核心结论
-> 1. **原子指令是信任根**：CPU 通过缓存一致性协议独占缓存行，把“读-比较-写”封装成不可分割的硬件单步（如 CAS / `xchg`）。
+> 1. **原子指令是信任根**：CPU 通过缓存一致性协议独占缓存行，把“读-比较-写”封装成不可分割的硬件单步（如 CAS `xchg`）。
 > 2. **TTAS 远胜朴素 TAS**：抢锁失败后只在本地 L1 Cache 只读轮询并配 `cpu_relax()`，避免多核反复写总线引发缓存行乒乓。
 > 3. **Linux `futex` = 用户态快速路径 + 内核态休眠**：无竞争时 1 条原子指令（~5ns，零系统调用）；有竞争时用 `0 / 1 / 2` 三态防丢失唤醒。
 > 4. **条件变量铁律 `while` + 传 `mtx`**：传锁把“解锁与睡眠”绑成原子语义，`while` 抵御虚假唤醒与被其他线程截胡。
@@ -124,36 +124,36 @@ flowchart TD
 - **为什么必须用 `while` 而不是 `if`**：Linux 采用 **Mesa 语义**，线程被 `signal` 唤醒到重新抢到 `mtx` 之间存在时间窗口，队列里唯一的数据可能已被路过的另一个消费者抢光；此外 POSIX 允许系统信号触发**虚假唤醒（Spurious Wakeup）**，只有 `while` 重新校验业务条件才绝对安全。
 
 > [!note]- 🔎 进阶拓展：x86 与 RISC-V 原子汇编实现 & CAS 的 ABA 问题
-> 1. **真实汇编指令**：x86-64 的 CAS 是 `lock cmpxchg %edx, (%rdi)`（总线/缓存锁 + 全内存屏障）；RISC-V（A 扩展）则是 **LL/SC 指令对**：`lr.w.aq`（保留加载，硬件给缓存行打标记）配 `sc.w.rl`（条件存储，若期间其他核动过该地址则存储失败，软件循环重试）。
-> 2. **CAS 的 ABA 问题**：无锁栈 `Top -> A -> B -> C` 中，线程 1 准备 `CAS(&Top, A, B)` 前被挂起；线程 2 弹出 `A` 和 `B` 并 `free(B)`，又在同地址复用压入新 `A`（栈变成 `Top -> A -> C`）。线程 1 醒来比对 `Top == A` 误判没变，直接把栈顶改成野指针 `B`！工程解法是用 **Tagged Pointer（双字宽 CAS `cmpxchg16b` 捆绑 `(ptr, version)`）** 或 **Hazard Pointer / Epoch 延迟内存回收**。
+> 1. **真实汇编指令**：x86-64 的 CAS 是 `lock cmpxchg %edx, (%rdi)`（总线 缓存锁 + 全内存屏障）；RISC-V（A 扩展）则是 **LL/SC 指令对**：`lr.w.aq`（保留加载，硬件给缓存行打标记）配 `sc.w.rl`（条件存储，若期间其他核动过该地址则存储失败，软件循环重试）。
+> 2. **CAS 的 ABA 问题**：无锁栈 `Top -> A -> B -> C` 中，线程 1 准备 `CAS(&Top, A, B)` 前被挂起；线程 2 弹出 `A` 和 `B` 并 `free(B)`，又在同地址复用压入新 `A`（栈变成 `Top -> A -> C`）。线程 1 醒来比对 `Top == A` 误判没变，直接把栈顶改成野指针 `B`！工程解法是用 **Tagged Pointer（双字宽 CAS `cmpxchg16b` 捆绑 `(ptr, version)`）** 或 **Hazard Pointer Epoch 延迟内存回收**。
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `atomic_long` / `atomic_int` / `atomic_fetch_add_explicit` / `atomic_exchange_explicit` / `atomic_load_explicit` / `atomic_store_explicit` | `<stdatomic.h>`（**C11**，非 C++ `<atomic>`） | C11 标准原子类型与显式内存序操作（`memory_order_relaxed` / `acquire` / `release`）；`fetch_add`/`exchange` 均返回**修改前的旧值** | 加锁用 `acquire`（防止临界区上移），解锁用 `release`（保证临界区写先可见）；C++ 对应 `std::atomic<T>`（`<atomic>`） |
-| `_Alignas(64)` | C11 关键字（无需头文件） | 将结构体/成员按 64 字节缓存行对齐，隔离跨线程计数器防伪共享 | C++11 对应 `alignas(64)` |
-| `__builtin_ia32_pause()` / `__asm__ volatile("yield" ::: "memory")` | GCC/Clang 内建（x86 / ARM64） | 自旋等待提示指令（x86 `pause` / ARM `yield`），降低功耗并减少超线程流水线冲突 | 仅用在极短 TTAS 自旋等待体内 |
-| `pthread_create(&th, attr, fn, arg)` / `pthread_join(th, &ret)` | `<pthread.h>`（**Linux/POSIX**，需 `-pthread`） | 创建 OS 线程并阻塞回收线程资源；**成功返 `0`，失败直接返回正错误码（不置 `errno`）** | **高频坑**：`pthread_*` 系列绝不能用 `if (rc == -1)` 或 `perror` 判错，要用 `strerror(rc)` |
-| `pthread_mutex_lock` / `pthread_mutex_unlock` / `PTHREAD_MUTEX_INITIALIZER` | `<pthread.h>`（Linux/POSIX，底层 `futex`） | 互斥锁静态初始化与加解锁；无竞争走用户态（~5ns），有竞争走 `futex` 休眠；成功 `0`，失败返正错误码 | 用户态长临界区（含 `malloc`/I/O）禁用自旋锁，一律用互斥锁 |
-| `pthread_cond_wait(&cv, &mtx)` / `pthread_cond_broadcast(&cv)` / `PTHREAD_COND_INITIALIZER` | `<pthread.h>`（Linux/POSIX） | `wait` 在持锁前提下**原子解锁并挂起**，唤醒后自动重加锁；`broadcast` 唤醒全部等待者（`signal` 唤一个） | **铁律**：`wait` 外层必用 `while` 循环重检业务条件，防虚假唤醒与被其他线程截胡 |
-| `clock_gettime(CLOCK_MONOTONIC, &ts)` | `<time.h>`（POSIX） | 单调高精度时钟计时 | 与 `CLOCK_REALTIME` 区分，避免 NTP 校时引起耗时负数 |
-| `usleep(50000)` | `<unistd.h>`（POSIX 已标记废弃） | 微秒级休眠（实验 3 中 `50000` = 50ms）；失败返 `-1`（`EINTR`） | 现代代码建议用 `nanosleep` |
-| `printf` | `<stdio.h>`（C89，跨平台） | 打印并发计数器结果、基准耗时与消费日志 | 格式化 `long` 用 `%ld` |
+### C11 原子操作与对齐（`<stdatomic.h>`）
 
-### 命令与参数拆解表
+- `atomic_long` `atomic_int` 与 `atomic_fetch_add_explicit` `atomic_exchange_explicit` `atomic_load_explicit` `atomic_store_explicit`：`fetch_add` `exchange` 均返**修改前旧值**。加锁用 `memory_order_acquire`，解锁用 `memory_order_release`。C++ 对应 `std::atomic<T>`（`<atomic>`）。
+- `_Alignas(64)`（C11 关键字，C++ 对应 `alignas(64)`）：按 64 字节缓存行对齐隔离跨线程计数器。
+- `__builtin_ia32_pause()` `__asm__ volatile("yield" ::: "memory")`：TTAS 自旋等待提示指令，降低功耗与超线程流水线冲突。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/os05-locks && cd ~/cs-lab/os05-locks` | 递归建目录并进入 |
-| `gcc -O2 -Wall -pthread src.c -o out` | `-pthread` 同时启用编译期多线程宏定义与链接期 `libpthread`（缺了报 `undefined reference to pthread_create`） |
-| `taskset -c 0 ./exp2_tas_vs_ttas` | **Linux 专属**；修改进程 CPU 亲和性，`-c 0` 将进程所有线程绑死到第 0 号逻辑核上运行，复现单核自旋锁灾变 |
+### POSIX 线程、互斥锁与条件变量（`<pthread.h>`）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- `pthread_create` `pthread_join`：**成功返 `0`，失败直接返回正错误码（不置 `errno`）**——绝不能用 `if (rc == -1)` 或 `perror` 判错，要用 `strerror(rc)`。
+- `pthread_mutex_lock` `pthread_mutex_unlock` `PTHREAD_MUTEX_INITIALIZER`：底层 `futex`；用户态长临界区一律用互斥锁而非自旋锁。
+- `pthread_cond_wait(&cv, &mtx)` `pthread_cond_broadcast(&cv)` `PTHREAD_COND_INITIALIZER`：`wait` 在持锁下原子解锁挂起，唤醒后自动重加锁；**外层必用 `while` 循环重检业务条件**以防虚假唤醒。
+
+### 计时与休眠
+
+`clock_gettime(CLOCK_MONOTONIC, &ts)` 单调时钟计时；`usleep(50000)` 已标记废弃，新代码建议用 `nanosleep`。
+
+### 本章编译与绑核命令
+
+- `mkdir -p ~/cs-lab/os05-locks && cd ~/cs-lab/os05-locks`：创建并进入实验目录。
+- `gcc -O2 -Wall -pthread src.c -o out`：`-pthread` 同时启用多线程宏与链接 `libpthread`。
+- `taskset -c 0 ./exp2_tas_vs_ttas`：**Linux 专属**，将所有线程绑死在第 0 号逻辑核上复现单核自旋锁灾变。
 
 ---
 
@@ -333,7 +333,7 @@ taskset -c 0 ./exp2_tas_vs_ttas
 - **参数逐个解释**：
   - `taskset`：Linux 修改进程 CPU 亲和性（Affinity）的工具。
   - `-c 0`：指定 CPU 核心列表（`-c` = `--cpu-list`），强制把这 4 个线程全部绑死在第 `0` 号逻辑核上分时抢占。
-- **预期现象解读**：在单核下，一旦持锁线程被时间片抢占，其余 3 个线程醒来后只能在同一颗核上空转自旋烧完整片时间片，导致 `TAS` / `TTAS` 耗时暴涨数倍，反而远慢于知道主动让出 CPU 去休眠的 `PthreadMtx`！
+- **预期现象解读**：在单核下，一旦持锁线程被时间片抢占，其余 3 个线程醒来后只能在同一颗核上空转自旋烧完整片时间片，导致 `TAS` `TTAS` 耗时暴涨数倍，反而远慢于知道主动让出 CPU 去休眠的 `PthreadMtx`！
 
 ---
 
@@ -447,7 +447,7 @@ gcc -O2 -Wall -pthread exp3_cond_while.c -o exp3_cond_while && ./exp3_cond_while
 > **2. CAS 的 ABA 问题与解法**
 > - **现场**：无锁栈 `Top -> A -> B -> C`。线程 1 读出 `A` 与 `B` 准备 `CAS(&Top, A, B)` 时被挂起；线程 2 弹出 `A` 和 `B` 并 `free(B)`，又复用同地址压回新 `A`（栈变成 `Top -> A -> C`）。
 > - **后果**：线程 1 醒来比对 `Top == A` 成功，直接把栈顶篡改为已释放的野指针 `B`！
-> - **解法**：用带递增版本号的**宽 CAS（Tagged Pointer / `cmpxchg16b`）**捆绑比对 `(ptr, version)`，或用 **Hazard Pointer / Epoch-Based Reclamation** 延迟回收。
+> - **解法**：用带递增版本号的**宽 CAS（Tagged Pointer `cmpxchg16b`）**捆绑比对 `(ptr, version)`，或用 **Hazard Pointer Epoch-Based Reclamation** 延迟回收。
 >
 > **3. `pthread_cond_wait` 必须传锁的原因**
 > - 防止**丢失唤醒（Lost Wakeup）**：若手动先 `unlock(&mtx)` 再 `sleep()`，中间微秒缝隙里生产者可能抢先发完 `signal()`（打空丢失），消费者随后 `sleep()` 永久睡死。`pthread_cond_wait` 在内核锁保护下把“解锁”与“入队休眠”做成原子语义操作。
@@ -459,6 +459,50 @@ gcc -O2 -Wall -pthread exp3_cond_while.c -o exp3_cond_while && ./exp3_cond_while
 - [ ] 我能画出 Linux `futex` 的两条路径，并讲清为什么必须用 `0 / 1 / 2` 三种状态防止丢失唤醒。
 - [ ] 我已分别运行 `exp1_race_atomic`、`exp2_tas_vs_ttas`（含 `taskset -c 0` 单核验证）与 `exp3_cond_while`，亲眼印证了丢失更新、TTAS 优势与单核自旋灾变。
 - [ ] 我能讲清条件变量用 `while` + 传 `mtx` 的原因、伪共享 `_Alignas(64)` 防线，以及 CAS 的 ABA 问题解法。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 自旋锁（Spinlock）和互斥锁（Mutex）在抢锁失败时的行为有什么不同？各自适用于什么场景？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：自旋锁抢不到锁就在用户或内核循环里空转忙等，不让出 CPU；互斥锁（如 `<pthread.h>` 的 `pthread_mutex_lock`）抢不到时会挂起睡眠，让出 CPU 并引发上下文切换。
+> - **原理解释**：如果临界区执行时间极短（例如只改几个内存字段，远小于两次上下文切换的微秒级耗时），用自旋锁避免线程睡下去再被唤醒的开销反而更划算；但如果临界区包含磁盘 I/O、网络等待或复杂计算，必须用互斥锁把 CPU 让给其他有活干的线程。
+> - **常见误区**：以为自旋锁“永远比互斥锁快”，在长临界区或高争用场景下，自旋锁会把 CPU 烧成 100% 空转却没有任何业务产出。
+
+### 2. [易混辨析] 单核 CPU 上使用自旋锁有什么隐患？为什么多核场景下短临界区才适合自旋锁？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：单核 CPU 上同时只能跑一个线程，等待线程自旋忙等时，持有锁的线程根本没机会上 CPU 释放锁，只能傻等时间片耗尽被强制抢占。
+> - **原理解释**：在多核 CPU 上，核心 A 正在持有锁飞快干活，核心 B 自旋几十纳秒就能立刻接手，这叫“以极短的忙等换掉昂贵的上下文切换”。而单核上忙等没有任何并发推进效果，纯属浪费整段剩余时间片。
+> - **常见误区**：只看锁保护的代码行数少就无脑上自旋锁，忽略了运行环境是否为单核容器或线程数远超物理核心数（过度订阅）。
+
+### 3. [机制追问] 什么是 CAS（Compare-And-Swap）原子指令？硬件上为什么能保证它的“比较并交换”不被打断？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：CAS 包含三个操作数（内存地址、预期旧值、新值），仅当内存当前值等于预期旧值时才写入新值；x86 下靠 `lock cmpxchg` 前缀锁住缓存行（或总线）来保证多核原子性。
+> - **原理解释**：现代 CPU 很少真的锁死整条内存总线，而是利用缓存一致性协议（MESI）先独占目标 Cache Line，在执行期间阻止其他核心访问该缓存行，从而把“读 比较 写”三步打包成硬件级不可分割的原子操作。C++ 中可通过 `<atomic>` 的 `compare_exchange_weak` 或 `compare_exchange_strong` 使用。
+> - **常见误区**：以为 CAS 无锁循环就一定比互斥锁快——在几十个线程同时疯抢同一个热变量时，CAS 会反复失败重试并引发缓存行风暴，吞吐量可能骤降。
+
+### 4. [易混辨析] 二元信号量（Binary Semaphore）和互斥锁（Mutex）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：互斥锁有严格的“所有权”概念，必须由加锁的同一线程负责解锁；信号量（`<semaphore.h>` 的 `sem_wait` `sem_post`）只是计数协调原语，可以由 A 线程等待、B 线程释放。
+> - **原理解释**：互斥锁专门用于保护临界区，因为有所有权，内核还能实现优先级继承防反转以及错误检查（如重复解锁检测）。信号量的计数初值可以是任意非负整数，既可以做资源池限流，也可以做跨线程事件通知。
+> - **常见误区**：把初值为 1 的信号量完全等同于互斥锁，忘记了它在谁能解锁和优先级反转处理上的语义差异。
+
+### 5. [机制追问] 使用条件变量等待条件时，为什么必须用 `while` 循环检查条件，而不能用 `if`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：为了防御“虚假唤醒（Spurious Wakeup）”以及“唤醒后锁被其他线程抢先拿走并把条件改回不满足”这两种情况。
+> - **原理解释**：调用 `<pthread.h>` 的 `pthread_cond_wait(&cond, &mtx)`（或 C++ `<condition_variable>` 的 `wait`）返回时，只代表“有人可能发过通知，且你重新拿回了锁”，并不保证业务条件此刻真的成立。用 `while (!ready)` 可以确保只有条件确实为真时才继续向下执行。
+> - **常见误区**：以为“只要我只发了一次 `signal` 且只有一个消费者”，用 `if` 就绝对安全——POSIX 明确允许操作系统因内部信号等原因产生虚假唤醒。
 
 <!-- cs-navigation-start -->
 ---

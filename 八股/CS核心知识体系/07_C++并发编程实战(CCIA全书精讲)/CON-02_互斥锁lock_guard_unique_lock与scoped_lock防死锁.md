@@ -60,7 +60,7 @@ tags:
 2. 从底层容器删掉栈顶：`data_.pop();`
 3. 释放锁并把 `result` 按值返回给调用者：`return result;`
 
-**致命漏洞出在第 3 步**：当函数把 `result` 返回并拷贝/赋值给外部接收变量时，如果 `T` 的拷贝构造函数因为内存不足抛出了 `std::bad_alloc` 异常，此时 **`data_.pop()` 已经在第 2 步执行过了（栈里的元素已经永远删掉了），而外部调用者因为异常又没拿到返回值——这个元素就这样在宇宙中彻底蒸发了！**
+**致命漏洞出在第 3 步**：当函数把 `result` 返回并拷贝 赋值给外部接收变量时，如果 `T` 的拷贝构造函数因为内存不足抛出了 `std::bad_alloc` 异常，此时 **`data_.pop()` 已经在第 2 步执行过了（栈里的元素已经永远删掉了），而外部调用者因为异常又没拿到返回值——这个元素就这样在宇宙中彻底蒸发了！**
 
 为了做到**强异常安全（Strong Exception Safety：一旦抛异常，栈必须保持原封不动）**，工业界采用以下两种标准解法之一：
 - **解法 A（返回 `std::shared_ptr<T>`，本课推荐）**：在调用 `data_.pop()` 修改栈**之前**，先在锁内执行 `auto res = std::make_shared<T>(std::move(data_.top()));`。哪怕此时内存不足抛出 `std::bad_alloc`，`data_.pop()` 还没执行，栈里的元素毫发无损！一旦 `make_shared` 成功，接下来的 `data_.pop()` 和返回 `shared_ptr`（指针拷贝）都是 **`noexcept` 绝不抛异常**的，数据 100% 不会丢失。
@@ -98,15 +98,15 @@ flowchart TD
     Unlock -. "若发现 __lock == 2 (有人在内核排队)" .-> Wake["调用 syscall futex(FUTEX_WAKE, 1) 唤醒 1 个休眠线程"]
 ```
 
-- **给工程实战的启示**：只要你的临界区足够短（不在锁里做磁盘/网络 I/O、不 sleep、不做复杂耗时计算），绝大多数时候线程抢锁根本不会撞车，全程都在 Ring 3 用户态花 **10 纳秒** 完成加解锁！所以**缩小锁粒度（只在锁内改几个指针或做一次内存交换，把耗时计算移到锁外）**，就能让 `std::mutex` 跑出接近无锁的极高吞吐。
+- **给工程实战的启示**：只要你的临界区足够短（不在锁里做磁盘 网络 I/O、不 sleep、不做复杂耗时计算），绝大多数时候线程抢锁根本不会撞车，全程都在 Ring 3 用户态花 **10 纳秒** 完成加解锁！所以**缩小锁粒度（只在锁内改几个指针或做一次内存交换，把耗时计算移到锁外）**，就能让 `std::mutex` 跑出接近无锁的极高吞吐。
 
 ### 2.4 C++ 四大 RAII 锁管理器与三大策略标签全景表
 
-| RAII 锁管理器 | 引入标准 | 能否同时锁多把锁 | 能否中途手动 `unlock()` / 延迟加锁 | 体积开销 (64位) | 工程选型铁律 |
+| RAII 锁管理器 | 引入标准 | 能否同时锁多把锁 | 能否中途手动 `unlock()` 延迟加锁 | 体积开销 (64位) | 工程选型铁律 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`std::lock_guard`** | C++11 | 否（仅单锁） | 否（构造即锁，析构即解） | **8 字节**（仅存引用） | 单锁且锁住整个块作用域时的最轻量首选 |
 | **`std::scoped_lock`** | **C++17** | **是（0 到 N 把锁）** | 否（构造即全锁，析构逆序全解） | $8 \times N$ 字节 | **同时锁 2 把及以上互斥锁的唯一首选**（亦可全面替代 `lock_guard`） |
-| **`std::unique_lock`** | C++11 | 否（需配 `std::lock`） | **是**（支持 `unlock()` / `defer_lock` / 移动） | **16 字节**（指针 + `bool owns_`） | 配合 `condition_variable::wait`、提前手动解锁缩窄临界区、或函数返回锁所有权 |
+| **`std::unique_lock`** | C++11 | 否（需配 `std::lock`） | **是**（支持 `unlock()` `defer_lock` 移动） | **16 字节**（指针 + `bool owns_`） | 配合 `condition_variable::wait`、提前手动解锁缩窄临界区、或函数返回锁所有权 |
 | **`std::shared_lock`** | C++14 | 否 | **是** | 16 字节 | 配合 `std::shared_mutex` 获取**共享读锁**（详见下一课 [[CON-03_shared_mutex读写锁与call_once单例初始化]]） |
 
 当你需要精细控制 `std::unique_lock`（或 `std::lock_guard`）的构造行为时，C++ 提供了 3 个空结构体策略标签：
@@ -142,35 +142,140 @@ flowchart TD
 
 ## 本章用到的头文件、系统调用与命令参数速查
 
-### 头文件与 C++/POSIX 接口速查表
+`std::jthread` 和线程参数见 [[CON-01_线程管控jthread与stop_token协作取消]]，`std::stack` 见 [[ALGO-04_栈队列单调栈与单调队列模板]]，`std::pair` 见 [[ALGO-06_半开区间二分上下界零Bug模板]]。以下完整示例标明所需版本。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::mutex` | `<mutex>`（C++11，Linux 底层 `futex`） | 排他非递归互斥锁；无竞争走用户态（~10ns），竞争走 `futex` 休眠 | 同一线程连锁两次属 UB；保护类不变量时，`const` 成员函数需将 `mutex` 声明为 `mutable` |
-| `std::lock_guard<M>` | `<mutex>`（C++11；C++17 支持 CTAD） | 最轻量单锁 RAII 包装（构造即锁，析构即解，不可手动解锁/移动） | **致命坑**：漏写变量名（`std::lock_guard<std::mutex>(mtx);`）会在分号处当场解锁裸奔 |
-| `std::unique_lock<M>` | `<mutex>`（C++11） | 灵活 RAII 锁（支持延迟 `defer_lock`、试探 `try_to_lock`、领养 `adopt_lock`、中途 `unlock()` 与移动语义） | 体积约 16B（多一个 `owns_` 标志）；配合条件变量或需提前解锁缩窄临界区时使用 |
-| `std::scoped_lock` | `<mutex>`（**C++17**，C++11/14 无） | 可同时锁定 0~N 把互斥锁（底层 Try-and-Backoff 防 AB-BA 死锁），析构逆序全解 | **多锁唯一首选**；但**无法**防同一把非递归锁传两次，同类型双对象转账必先 `if (&from == &to) return;` |
-| `std::lock(m1, m2)` | `<mutex>`（C++11） | C++11/14 多锁防死锁原语，常配 `unique_lock` + `defer_lock` 使用 | C++17 起直接一行 `std::scoped_lock lk(m1, m2);` 替代 |
-| `std::shared_ptr<T>` / `std::make_shared<T>` | `<memory>`（C++11） | `try_pop()` 在 `data_.pop()` 之前分配堆返回值，保证抛 `bad_alloc` 时栈不丢数据 | 空指针表示空栈；`shared_ptr` 拷贝/移动返回为 `noexcept` |
-| `std::stack<T>` | `<stack>`（C++98） | 容器适配器（`push`/`top`/`pop`/`empty`）；**标准接口 `top()` 与 `pop()` 分离非线程安全** | 线程安全封装应合并为 `try_pop()` |
-| `std::exception_ptr` / `std::current_exception()` / `std::rethrow_exception()` | `<exception>`（C++11） | 实验 3（C++17）：跨线程保存工作线程抛出的异常，在 `join()` 后由主线程重抛 | 异常不会越过 `std::thread` 入口，未捕获会直接 `std::terminate()` |
-| `std::thread` vs `std::jthread` | `<thread>`（C++11 vs **C++20**） | 实验 1/2 用 C++20 `std::jthread` 自动汇合；实验 3 用 **C++17 `std::thread`** 手动处理异常路径 `join()` | 创建第 2 个 `thread` 抛异常时，须先 `first.join()` 再重抛 |
-| `std::atomic<int>`（`fetch_add` / `load`） | `<atomic>`（C++11） | 实验 1 统计弹出个数与累加和，传 `std::memory_order_relaxed` | 仅统计独立计数，不承担跨字段发布同步 |
-| `std::cout` / `std::vector` / `std::logic_error` / `std::pair` | `<iostream>` / `<vector>` / `<stdexcept>` / `<utility>`（C++98/11） | 打印测试结果 / 托管 `jthread` 列表 / 校验不变量抛异常 / `snapshot()` 按值返回双字段副本 | `make_pair` 亦来自 `<utility>` |
+### `std::mutex` 与 `std::lock_guard` 保护共享状态
 
-### 命令与参数拆解表
+```cpp
+#include <cassert>
+#include <mutex>
+#include <thread>
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-02 && cd ~/cs-lab/con-02` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -Wall -Wextra -pthread src.cpp -o out && ./out` | 实验 1/2 C++20 编译运行；`-pthread` 链接 POSIX 线程库 |
-| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp2_tsan && ./exp2_tsan` | `-O1 -g` 保留调试行号；`-fsanitize=thread` 开启 **TSan** 监测数据竞争与 **`lock-order-inversion` 潜在死锁环**（Linux/macOS 支持，Windows MinGW 通常不支持） |
-| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 3 的 Windows C++17 对照验证参数 |
+int main() {
+    std::mutex mutex;
+    int count = 0;
+    std::thread worker([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++count;
+    });
+    worker.join();
+    assert(count == 1);
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+`<mutex>` 从 C++11 提供 `mutex` 和 `lock_guard`。构造 `lock` 时加锁，离开作用域时解锁；该对象必须有名字，才能让锁保持到作用域结束。`join()` 保证读取发生在工作线程完成后。多个线程读写同一状态时，都要遵守同一锁协议。
+
+### `std::unique_lock` 可在作用域内提前解锁
+
+```cpp
+#include <mutex>
+
+int main() {
+    std::mutex mutex;
+    std::unique_lock<std::mutex> lock(mutex);
+    // 在这里操作共享数据
+    lock.unlock();
+    // 这里已不持有 mutex
+}
+```
+
+`unique_lock` 从 C++11 可用。构造时默认加锁，`unlock()` 提前释放。析构时若仍持有锁会自动解锁；条件变量等待也使用这种可解锁的锁对象。
+
+### `std::scoped_lock` 同时管理多把锁
+
+```cpp
+#include <mutex>
+
+int main() {
+    std::mutex first, second;
+    std::scoped_lock lock(first, second);
+    // 同时持有 first 和 second
+}
+```
+
+`scoped_lock` 从 C++17 起可用，它使用避免死锁的多锁获取算法，并在作用域结束时释放锁。不能把同一个非递归互斥量作为两个参数传入。
+
+### `std::lock` 与延迟加锁
+
+```cpp
+#include <mutex>
+
+int main() {
+    std::mutex first, second;
+    std::unique_lock<std::mutex> a(first, std::defer_lock);
+    std::unique_lock<std::mutex> b(second, std::defer_lock);
+    std::lock(a, b);
+    // a 和 b 持有锁，离开作用域后分别释放
+}
+```
+
+`std::defer_lock` 让 `unique_lock` 构造时暂不加锁。`std::lock` 同时获取多个可加锁对象并避免锁获取过程中的死锁，C++11 起可用。
+
+### `std::shared_ptr` 共享返回值的所有权
+
+```cpp
+#include <cassert>
+#include <memory>
+
+int main() {
+    auto value = std::make_shared<int>(42);
+    std::shared_ptr<int> another = value;
+    assert(*another == 42);
+}
+```
+
+`<memory>` 从 C++11 提供 `shared_ptr` 和 `make_shared`。复制智能指针会共享对象的所有权，最后一个拥有者释放后对象销毁。本课线程安全栈可返回智能指针，空指针表示未取到值。
+
+### `std::exception_ptr` 将异常交给另一个线程
+
+```cpp
+#include <cassert>
+#include <exception>
+#include <stdexcept>
+#include <thread>
+
+int main() {
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try { throw std::runtime_error("worker failed"); }
+        catch (...) { failure = std::current_exception(); }
+    });
+    worker.join();
+    try { if (failure) std::rethrow_exception(failure); }
+    catch (const std::runtime_error&) { return 0; }
+    return 1;
+}
+```
+
+`<exception>` 的 `current_exception()` 保存当前捕获的异常，`rethrow_exception()` 重新抛出。工作线程入口必须自行捕获异常，异常不能直接越过线程入口。主线程在 `join()` 后读取 `failure`。
+
+### `std::atomic` 统计单个计数
+
+```cpp
+#include <atomic>
+#include <cassert>
+
+int main() {
+    std::atomic<int> count{0};
+    count.fetch_add(1, std::memory_order_relaxed);
+    int observed = count.load(std::memory_order_relaxed);
+    assert(observed == 1);
+}
+```
+
+`<atomic>` 从 C++11 提供原子类型。`fetch_add` 原子地增加并返回旧值，`load` 读取当前值。`memory_order_relaxed` 可用于无需借该操作发布其他数据的独立计数，不能单靠它建立其他共享数据的同步关系。
+
+### ThreadSanitizer 检查数据竞争
+
+```bash
+g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp2_tsan && ./exp2_tsan
+```
+
+`-fsanitize=thread` 在受支持的工具链中启用 ThreadSanitizer，运行时检查数据竞争。`-O1` 选一级优化，`-g` 加入调试信息，`-pthread` 启用线程支持；其他参数见 [[CON-01_线程管控jthread与stop_token协作取消]]。检测结果依赖实际运行路径和环境。
+
+本节对照 [std::lock_guard](https://en.cppreference.com/w/cpp/thread/lock_guard)、[std::scoped_lock](https://en.cppreference.com/w/cpp/thread/scoped_lock) 和 [std::exception_ptr](https://en.cppreference.com/w/cpp/error/exception_ptr)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课的核心实战拆成 **2 个独立、清晰、随手可跑的微实验**，再额外配一个 **ThreadSanitizer（TSan）死锁自动侦测实战**：
@@ -371,7 +476,7 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread exp2_scoped_transfer.cpp -o exp
 - **参数与符号逐个解释**：
   - `-O1`：开启一级优化（TSan 官方要求配合 `-O1` 或 `-O2` 运行，不能用 `-O0`）。
   - `-g`：在二进制中保留调试符号（文件名与行号），一旦 TSan 抓到死锁或数据竞争，能直接打印出是哪一行的代码加的锁。
-  - `-fsanitize=thread`：开启 ThreadSanitizer 运行时插桩，它会在后台自动记录每一把锁的加锁先后有向图（Lock-Order Graph），哪怕程序本次运行碰巧没卡死，只要发现两处加锁顺序相反且没有用 `std::lock`/`scoped_lock` 保护，就会立刻报错！
+  - `-fsanitize=thread`：开启 ThreadSanitizer 运行时插桩，它会在后台自动记录每一把锁的加锁先后有向图（Lock-Order Graph），哪怕程序本次运行碰巧没卡死，只要发现两处加锁顺序相反且没有用 `std::lock` `scoped_lock` 保护，就会立刻报错！
 - **预期输出**：由于我们正确使用了 `std::scoped_lock`，`./exp2_tsan` 会干净利落地输出 `总资金守恒 = 200000`，**零任何 TSan 警告**！
 - **动手破坏小实验（必做）**：如果你把 `exp2_scoped_transfer.cpp` 第 19 行的 `std::scoped_lock lk(from.mtx, to.mtx);` 改成两行裸锁：`std::lock_guard l1(from.mtx); std::lock_guard l2(to.mtx);`，再用上面的 `-fsanitize=thread` 命令编译运行，TSan 会当场轰出红色的 **`WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock)`** 并精确指向这两行代码！（测试完记得按 `Ctrl+C` 并改回 `std::scoped_lock`）。
 
@@ -450,13 +555,13 @@ int main() {
 
 **预期输出**（退出码 `0`）：`count=2000 total=4000`
 
-| 执行阶段 | 持锁 / 同步状态 | 共享状态 (`count_`, `total_`) | 并发结论 |
+| 执行阶段 | 持锁 同步状态 | 共享状态 (`count_`, `total_`) | 并发结论 |
 | :--- | :--- | :--- | :--- |
 | `first` 调 `add_two()` 解锁 | 持锁后释放 | `(1, 2)` | 解锁与后续成功加锁建立 `synchronizes-with` |
 | `second` 抢先插队 `add_two()` | 持锁后释放 | `(2, 4)` | `first` 的 `snapshot()` 不保证读到自己刚写的那一笔 |
 | `first` 调 `snapshot()` | 持锁读取副本 | 返回 `(2, 4)` | 按值拷贝保证比例 `total == count * 2` 成立 |
 | 若 `second` 构造抛异常 | `catch` 捕获 | `first` 继续有限循环 | 必须先 `first.join()` 再 `throw`（且绝不持账本锁 `join`） |
-| 双 `join()` 完成 | 线程完成同步已建立 | `(2000, 4000)` | 主线程在 `join()` 后才读 `error1`/`error2`，两槽无并发冲突 |
+| 双 `join()` 完成 | 线程完成同步已建立 | `(2000, 4000)` | 主线程在 `join()` 后才读 `error1` `error2`，两槽无并发冲突 |
 
 > [!note] 验证与版本边界说明
 > - **本机 Windows 已验证（C++17）**：`g++ (GCC) 13.1.0` 使用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 编译运行通过（退出码 `0`）。
@@ -483,7 +588,7 @@ int main() {
 
 - **原因**：《CCIA》3.2.2 特别警告：绝对不要在持锁临界区内调用未知的用户回调 `user_cb(data_)`！这会引发三重灾难：
   1. **引用逃逸**：用户回调可能写了一句 `global_ptr = &data_;` 把受保护数据的指针偷存到外面，等你解锁后他在外面无锁乱改。
-  2. **重入自死锁 / 锁顺序反转死锁**：用户回调里面可能又去调用了你这个类的另一个加锁公有方法（直接自死锁），或者去锁了外部的另一把锁 `M_ext`（而别的线程正持着 `M_ext` 等你的 `m_`），瞬间死锁。
+  2. **重入自死锁 锁顺序反转死锁**：用户回调里面可能又去调用了你这个类的另一个加锁公有方法（直接自死锁），或者去锁了外部的另一把锁 `M_ext`（而别的线程正持着 `M_ext` 等你的 `m_`），瞬间死锁。
   3. **并发吞吐崩盘**：如果用户在回调里发了一个耗时 200ms 的网络请求，你这把锁就被白白占了 200ms，所有其他线程全部卡死。
 
 ```diff
@@ -637,6 +742,50 @@ int main() {
 | CON-02-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] `std::lock_guard` `std::unique_lock` `std::scoped_lock` 有什么区别？分别怎么选？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：三者都是 `<mutex>` 里的 RAII 锁守卫；单锁且无需手动解锁优先 `lock_guard`，需要延迟加锁 手动解锁 移动所有权或配合条件变量用 `unique_lock`，需要同时锁多把互斥量优先用 C++17 的 `scoped_lock`。
+> - **原理解释**：`std::lock_guard`（C++11）最轻量，只在构造时 `lock()` 析构时 `unlock()`，不支持手动解锁和移动。`std::unique_lock`（C++11）内部多维护一个 `bool` 标志记录当前是否持有锁，因此支持 `std::defer_lock` `unlock()` `std::move` 以及 `std::condition_variable::wait()`（`<condition_variable>`）。`std::scoped_lock`（C++17）支持可变参数模板同时锁定多个互斥量，内部调用死锁避免算法，且同样支持只锁 1 个互斥量。
+> - **常见误区**：误以为 `scoped_lock` 可以直接传给 `condition_variable::wait()`，或者以为 `lock_guard` 能在作用域中间调用 `unlock()` 提前释放锁；这两者都无法通过编译。
+
+### 2. [基础必答] 死锁产生的四个必要条件是什么？工程中最常用哪些手段打破？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：四个必要条件是**互斥、占有且等待、不可剥夺、循环等待**；破坏其中任意一个就能预防死锁，工程中最常用的是打破“循环等待”。
+> - **原理解释**：当两个线程各自持有一把锁并等待对方手里的锁时，四个条件同时成立即死锁。实际写 C++ 代码时，互斥通常无法放弃，最直接可落地的做法有三种：一是对多把锁规定**全局统一的加锁顺序**（固定锁层级或按地址大小排序）；二是使用 C++17 的 `std::scoped_lock(m1, m2)` 或 C++11 的 `std::lock(m1, m2)` 一次原子性地避免死锁；三是缩短持锁范围，避免持锁调用未知的外部回调函数。
+> - **常见误区**：以为只要把锁都换成 RAII 守卫就不会死锁；RAII 解决的是“忘记解锁或异常导致锁泄漏”，解决不了多锁交叉获取造成的循环等待死锁。
+
+### 3. [基础必答] `std::defer_lock` `std::adopt_lock` `std::try_to_lock` 三个标签有什么作用？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它们都是 `<mutex>` 中的空标记类型实例，用来告诉锁守卫“构造时要不要立刻加锁、以及采用哪种方式接管锁”。
+> - **原理解释**：`std::defer_lock`（配合 `unique_lock`）表示构造时不加锁，后续再由代码手动调用 `lock()` 或交给 `std::lock()` 统一锁定。`std::adopt_lock`（可用于 `lock_guard` `unique_lock` `scoped_lock`）表示当前线程**已经持有**该互斥量，守卫只需接管所有权并在析构时负责解锁。`std::try_to_lock`（配合 `unique_lock`）表示构造时调用非阻塞的 `try_lock()`，之后必须通过 `lk.owns_lock()` 判断是否抢到锁，抢不到不会阻塞。
+> - **常见误区**：在还没加锁的情况下错误传入 `std::adopt_lock`，导致析构时对未拥有的互斥量调用 `unlock()`，触发未定义行为。
+
+### 4. [易混辨析] `std::recursive_mutex` 什么时候用？为什么大多数工程师不推荐滥用它？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::recursive_mutex`（`<mutex>`，C++11）允许**同一线程**多次加锁而不自锁，但通常会掩盖设计混乱和对象不变量被破坏的问题，因此工程上应尽量避免。
+> - **原理解释**：普通 `std::mutex` 在同一线程内重复 `lock()` 是未定义行为（常表现为直接卡死）；递归锁内部会记录持有线程 ID 和加锁计数，同一线程必须对应 `unlock()` 相同次数才会真正释放。问题在于，需要递归加锁往往说明公有函数之间互相调用，内层函数假设对象状态有效而外层函数可能正修改到一半；更好的做法是把真正干活的无锁逻辑拆成私有 `xxx_locked()` 辅助函数，由公有入口统一加一次普通 `std::mutex`。
+> - **常见误区**：以为 `recursive_mutex` 可以用来解决不同线程之间的死锁；它只防“同一线程重入自己”，对跨线程的 AB-BA 循环等待毫无帮助。
+
+### 5. [机制追问] 为什么说“临界区要尽量小，绝不要持锁做 I/O 或调用未知回调”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：持锁时间越长，其他线程竞争阻塞就越严重，吞吐量急剧下降；而持锁调用未知回调极易引发隐蔽的死锁或重入故障。
+> - **原理解释**：文件读写、网络 `send` `recv`、`sleep` 等操作可能阻塞数毫秒甚至更久，把它们放进 `std::lock_guard` 保护范围内会把多线程程序退化成串行排队。更危险的是在持锁时调用外部传入的回调函数或虚函数：如果回调内部反过来又申请同一把锁或另一把与当前锁成环的锁，就会直接死锁。常规做法是“锁内只拷贝或摘取必要数据，解锁后再做耗时处理与回调”。
+> - **常见误区**：为了省一次拷贝，直接把受互斥量保护的内部元素引用或指针返回给锁外使用；解锁后其他线程可能修改或扩容容器，导致锁外持有悬空引用。
 
 <!-- cs-navigation-start -->
 ---

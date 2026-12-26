@@ -44,7 +44,7 @@ tags:
 | 任务不返回 | 不能强杀；阻塞 I/O、无限递归、无限提交会让 close 一直等 |
 | 工作线程直接 child.get() | 仍可能饥饿死锁；工作窃取本身不能唤醒已阻塞的父任务 |
 | 协同等待 | 轮询 future 并 run_pending_task；只适用于依赖无环、叶子会结束、未持有执行所需锁的任务 |
-| 资源与调度 | 队列无界、yield 空转；无背压、取消接口、公平性/延迟保证；不能作为网络服务默认线程池 |
+| 资源与调度 | 队列无界、yield 空转；无背压、取消接口、公平性 延迟保证；不能作为网络服务默认线程池 |
 
 ## 二、先看生命周期，再看代码
 
@@ -63,32 +63,47 @@ flowchart TD
 
 本地队列的任务发布前先增加 pending，入队失败则回退计数，防止窃取者先执行完成造成计数下溢。close 与外部 submit 由同一个 gate 串行化：先入队的任务被排空，后到的提交明确失败。
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 通用容器、互斥锁与算法见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::packaged_task<void()>` / `<R()>` | `<future>`（C++11） | 统一可移动任务槽（内层 `packaged_task<R()>` 捕获返回值或异常进 `future`，外层 `void()` 类型擦除进队列） | 仅可移动不可拷贝；**先 `get_future()` 再 `std::move`**；需用 `[r = std::move(result)]() mutable { r(); }` |
-| `std::future::wait_for(0s)` | `<future>` + `<chrono>`（C++11/14） | 协同等待时零时长探测任务是否 `std::future_status::ready`，未就绪则主动调用 `run_pending_task()` | **坑**：工作线程内直接 `child.get()` 阻塞极易饥饿死锁（尤其线程池仅 1~2 线程时） |
-| `std::jthread` / `std::stop_token` | `<thread>` + `<stop_token>`（**C++20**，C++17 无） | 启动失败时遍历已启动线程调 `request_stop()` + `join()`；**正常 `close()` 不先 `request_stop()`** 而是等 `pending_ == 0` 排空 | `threads_` 必须声明在队列与锁**之后**（最后声明最先析构），但构造展开仍须显式 `catch` 停止并回收 |
-| `std::thread::hardware_concurrency()` | `<thread>`（C++11） | 返回硬件并发线程数；**规范允许返回 `0`**，故代码必写 `if (!count) count = 2;` 兜底 | 容器限流场景下它常返回宿主机核数而非 cgroup 配额 |
-| `std::invoke_result_t<Func&>` | `<type_traits>`（**C++17**；替代 C++11 `result_of_t`） | 编译期推导 `Func` 调用后的返回类型 `R`，用于 `submit` 的返回类型 `std::future<R>` | 必须 `#include <type_traits>` |
-| `std::deque<Task>` / `std::queue<Task>` / `std::vector<std::unique_ptr<Q>>` | `<deque>` / `<queue>` / `<vector>` / `<memory>` | 本人 `push_front`/`pop_front`（LIFO 保局部性），窃取者 `pop_back`（FIFO 减竞争）；队列装 `unique_ptr` 因为内部 `std::mutex` 不可移动 | 本教学版两端共用一把 `mutex`，未宣称消除锁争用 |
-| `inline static thread_local` | C++17 语言特性（`inline static` + C++11 `thread_local`） | 缓存当前线程的 `owner_`（所属池指针防多实例串线）、`local_` 与 `index_`；RAII `Context` 守卫在退出时自动恢复原值 | 漏存 `owner_` 会导致向池 B 提交任务时误投递进池 A 的本地队列 |
-| `std::atomic<std::size_t>` (`pending_`) | `<atomic>`（C++11） | 统计排队 + 执行中的任务总数；**必须在入队发布前 `++pending_`**，入队异常回退 `--pending_` | 先发布后计数会导致窃取者先执行完并 `--pending_` 造成无符号下溢 |
-| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；C++17 CTAD） | `gate_` 串行化外部 `submit()` 与 `close()` 状态切换及 `global_` 队列访问 | 严禁在池内任务中调用本池 `close()`（代码主动检查 `owner_ == this` 抛 `logic_error`） |
-| `std::iota` / `std::accumulate` | `<numeric>`（C++98/11） | `iota(begin, end, 1)` 填充 `1..200000`；`accumulate(..., 0LL)` 累加（初值必写 `0LL` 防 32 位 `int` 溢出） | 写 `0` 会按 `int` 累加溢出 |
-| `assert` / `std::size_t` / `std::cout` / `std::runtime_error` / `std::move` | `<cassert>` / `<cstddef>` / `<iostream>` / `<stdexcept>` / `<utility>` | 回归测试断言 / 下标与计数类型 / 输出结果 / 关闭后拒绝与异常注入 / 任务所有权移动 | `assert` 仅在未定义 `NDEBUG` 时生效 |
+### `std::packaged_task` 与 `std::invoke_result_t`
 
-### 命令与参数拆解表
+统一可移动任务槽并推导 `submit` 的返回类型 `std::future<R>`：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic con12_work_stealing_pool.cpp -o con12` | `-std=c++20`（`jthread`/`stop_token` 必需）；`-O2` 二级优化；`-pthread` 链接 POSIX 线程库；`-Wall -Wextra -Wpedantic` 全量告警并严查 ISO C++ 兼容性 |
-| `./con12` | 运行验证并行求和、异常传播、1000 任务排空、关闭后拒绝及跨池路由 |
+```cpp
+#include <future>
+#include <type_traits>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+using R = std::invoke_result_t<Func&>; // C++17，替代已移除的 result_of_t
+std::packaged_task<R()> task(std::forward<Func>(f));
+std::future<R> fut = task.get_future(); // 必须先 get_future() 再 std::move
+```
+
+- 头文件与版本：`<future>`（C++11）、`<type_traits>`（**C++17**）。`packaged_task` 仅可移动不可拷贝，外层类型擦除需写 `[r = std::move(task)]() mutable { r(); }`。
+- 协同等待用 `fut.wait_for(0s) == std::future_status::ready`（`<chrono>`）：未就绪时主动调用 `run_pending_task()`，防止工作线程内直接 `get()` 造成饥饿死锁。
+
+### `std::jthread` `std::stop_token` 与 `inline static thread_local`
+
+- `std::jthread` `std::stop_token`（`<thread>` `<stop_token>` **C++20**）：启动失败时对已启动线程调 `request_stop()` + `join()`；正常 `close()` 不先 `request_stop()`，而是等 `pending_ == 0` 排空。`threads_` 须声明在队列与锁之后，保证先停止汇合再销毁共享状态。
+- `std::thread::hardware_concurrency()`：规范允许返回 `0`，必须写 `if (!count) count = 2;` 兜底；容器限流下常返回宿主机核数。
+- `inline static thread_local`（**C++17**）：缓存当前线程的 `owner_`（所属池指针，防多实例串线）、`local_` 与 `index_`，并用 RAII `Context` 守卫退出时恢复原值。
+
+### `pending_` 原子计数与双端队列
+
+- `std::atomic<std::size_t> pending_`（`<atomic>`）：必须在入队发布前 `++pending_`，入队异常时回退 `--pending_`，否则窃取者先执行完会造成无符号下溢。
+- `std::deque<Task>`（本人 `push_front` `pop_front` 保 LIFO 局部性，窃取者 `pop_back` 走 FIFO 减竞争）放入 `std::vector<std::unique_ptr<Q>>`（因为内部 `std::mutex` 不可移动）。本教学版两端共用一把 `mutex`，未宣称消除锁争用。
+- 其余 `std::mutex` `std::lock_guard` `std::iota` `std::accumulate`（初值必写 `0LL` 防 32 位 `int` 溢出）`assert` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
+
+### 本章编译与运行命令
+
+```bash
+g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic con12_work_stealing_pool.cpp -o con12
+./con12
+```
+
+- `-std=c++20`：`jthread` 与 `stop_token` 必需。
+- `-O2 -pthread -Wall -Wextra -Wpedantic`：二级优化、链接 POSIX 线程库、开启严格告警并检查 ISO C++ 兼容性。
 
 ---
 
@@ -272,7 +287,51 @@ g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic con12_work_stealing_pool.cp
 - 为什么 pending 包含执行中任务，而不是仅统计队列长度？
 - 同池任务直接 future.get 为什么仍可能死锁？
 
-## 六、本课通关打卡（原进度保留；“工程完整/全部学完”旧措辞不构成验收）
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是工作窃取（Work-Stealing）？它比“所有工作线程共用一个全局队列”好在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：工作窃取是让每个工作线程拥有自己的**本地任务队列**，优先处理自己的任务；只有当自己空闲时，才去别的忙碌线程队列里“偷”任务执行，从而大幅降低锁竞争并改善负载均衡。
+> - **原理解释**：如果所有线程只共用一个全局任务队列，高并发短任务场景下所有线程都在抢同一把全局锁，性能很快见顶；且任务在线程间来回迁移还会破坏 CPU 缓存局部性。工作窃取把大多数入队和出队都分散到线程自己的本地队列上，只有空闲线程才会跨队列偷取。
+> - **常见误区**：以为工作窃取就能完全消除所有跨线程同步；当任务提交来自外部主线程或发生窃取时，仍需合适的队列锁或无锁同步机制保护。
+
+### 2. [机制追问] 在经典工作窃取模型里，为什么本地任务队列常采用双端队列（Deque），并且“自己取”和“别人偷”从相反两端进行？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：自己从队列同一端按 **LIFO（后进先出）** 取任务有利于利用热缓存局部性；别人从另一端按 **FIFO（先进先出）** 偷任务既能减少和主人争抢同一端节点的冲突，又通常能偷到更早生成、粒度更大的任务。
+> - **原理解释**：用 `std::deque`（`<deque>`）或专用环形双端队列举例：线程刚刚派生出的子任务数据大概率还躺在当前核心的 L1/L2 缓存里，自己立刻 `pop_back()` 拿它跑最划算；而远处的空闲线程 `pop_front()` 偷走队头较老的任务，往往可以减少窃取次数，并避免和主人同时操作同一侧造成冲突。
+> - **常见误区**：让空闲线程也从 `back` 端偷任务，结果不仅破坏了主人的缓存局部性，还让主客双方总在同一端撞锁。
+
+### 3. [基础必答] 线程池里的工作线程数量一般怎么估算？CPU 密集型和 I/O 密集型有什么不同？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：CPU 密集型任务一般设置在核心数 `N` 或 `N + 1` 左右以减少上下文切换；I/O 密集型任务因为线程大量时间在阻塞等待，通常需要设得比核心数更大（例如按等待时间占比估算），或干脆改用异步 I/O 事件循环。
+> - **原理解释**：可以通过 `std::thread::hardware_concurrency()`（`<thread>`，C++11）获取逻辑核心数提示（注意处理返回 `0` 的兜底情况）。CPU 密集型如果开远超核心数的线程，多线程并不能凭空增加算力，反而增加调度切换与缓存冲刷成本；经验公式中 I/O 密集型常参考 `N * (1 + 等待时间 / 计算时间)` 作为初始压测起点，最终仍以真实基准测试为准。
+> - **常见误区**：不区分任务类型无脑把线程数开成 200 或 1000，以为线程越多跑得越快。
+
+### 4. [易混辨析] 线程池析构“优雅停机（Graceful Shutdown）”和“立即停机”有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：优雅停机会先拒绝新任务提交，再把队列里已接收的存量任务执行完毕，最后才唤醒并 `join()` 所有工作线程；立即停机会直接置停止标志，未执行的任务可能被丢弃或以异常/取消状态结束。
+> - **原理解释**：工程里若直接设置 `stop = true` 让工作线程立刻退出循环，可能会导致调用方手里正在等待的 `std::future` 对应任务永远没执行（进而触发 `std::future_error::broken_promise`）或丢失已承诺的持久化请求。因此在提交和停止状态转换期间需要明确约定契约（如先标 `closing` 排干队列，再标 `stop` 退出）。
+> - **常见误区**：停机时忘记调用 `cv.notify_all()` 唤醒正在睡眠的工作线程，导致析构函数的 `join()` 永久卡死。
+
+### 5. [基础必答] 往线程池提交的任务函数如果抛出了未捕获异常，会怎么样？怎么正确处理？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：如果不做包装捕获，工作线程里未捕获的异常会直接触发 `std::terminate()` 杀掉整个进程；如果用 `std::packaged_task`（`<future>`）包装任务，异常会被自动捕获并转存进关联的 `std::future`，等调用方 `get()` 时重新抛出。
+> - **原理解释**：对于“关心返回值或异常”的任务，`std::packaged_task` 把返回值与异常统一路由到共享状态，工作线程不会崩；对于“发射后不管（fire-and-forget）”的后台任务，工作线程执行循环外层仍应有统一的 `try catch` 记录日志并防止整个线程池崩溃。
+> - **常见误区**：提交了抛出异常的任务却丢弃了返回的 `std::future`，以为异常会“自动打印出来”，实际上异常会被悄悄吞没在被销毁的共享状态里，线上排查极难发现。
+
+## 六、本课通关打卡（原进度保留；“工程完整 全部学完”旧措辞不构成验收）
 
 - [ ] 能用自己的话讲清工作窃取线程池的 4 大支柱：`FunctionWrapper`、LIFO/FIFO 双端队列、`run_pending_task()` 的协同等待边界与成员析构顺序。
 - [ ] 已在本地分步编译运行 `con12_work_stealing_pool.cpp`，验证有限分治任务中 20 万元素并行求和输出 `20000100000`。

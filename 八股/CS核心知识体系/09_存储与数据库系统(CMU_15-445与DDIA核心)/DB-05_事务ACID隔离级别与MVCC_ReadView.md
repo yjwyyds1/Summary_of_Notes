@@ -32,7 +32,7 @@ tags:
 > [!note] 入门过渡与最低通关（先从两行账户表看懂查询、受影响行数与事务回滚）
 > 假设 `lesson_accounts` 只有两行：`(id=1, balance=100)` 与 `(id=2, balance=20)`。`SELECT balance FROM lesson_accounts WHERE id = 1` 得 `100`；查 `id = 3` 得到**零行**（和“查到余额为 0”含义完全不同）。执行扣 `130` 分的 `UPDATE ... WHERE id = 1 AND balance >= 130` 可以正常结束却**影响 0 行**——若不检查受影响行数就继续给账户 2 加钱，总额会凭空增加！
 > - **最低通关**：能从两行表推算查询结果、更新行数和回滚后的余额，并解释为什么转账前后必须检查两次受影响行数；在代码里能用“先查防溢出、再改副本、最后提交”守住单线程原子边界。
-> - **可暂缓**：MVCC 版本链与各隔离级别细节可在看懂基础事务提交/回滚后再深入。
+> - **可暂缓**：MVCC 版本链与各隔离级别细节可在看懂基础事务提交 回滚后再深入。
 
 ---
 
@@ -49,7 +49,7 @@ tags:
 在拆解并发控制前，必须先理清事务 **ACID** 四大承诺在存储引擎内部到底由谁负责实现：
 
 - **A（Atomicity，原子性）**：事务要么全成功、要么全回滚——靠 **Undo Log（回滚日志）** 记录修改前的旧镜像，失败时逆向回放。
-- **D（Durability，持久性）**：一旦返回 Commit 成功，断电也不丢数据——靠 **Redo Log（重做日志 / WAL）** 顺序刷盘兜底。
+- **D（Durability，持久性）**：一旦返回 Commit 成功，断电也不丢数据——靠 **Redo Log（重做日志 WAL）** 顺序刷盘兜底。
 - **I（Isolation，隔离性）**：并发事务互不干扰——“写与写”互斥靠**行锁**，而“读与写”无锁并行靠 **MVCC（多版本并发控制）**。
 - **C（Consistency，一致性）**：例如转账前后总金额守恒——它是 A + I + D 三者协同，配合业务层合法性约束共同维护的**最终不变量**。
 
@@ -142,38 +142,33 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数
 
-> [!note] 本节覆盖主实验（`MVCCEngine` + `ReadView` + 写偏斜复现）、踩坑 SQL，以及章末 `## 巩固自测与动手改写` 中的 PostgreSQL 17 SQL 片段与 C++17 单线程内存 `transfer` 模型。
+> [!note] 本节覆盖主实验 `MVCCEngine` 及章末 C++17 单线程内存 `transfer` 模型与 PostgreSQL SQL 片段。通用容器与基础接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-### 头文件与 API 速查表
+### 本章 C++ 核心接口与防坑点
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::shared_ptr<VersionNode>` / `std::make_shared` | `<memory>`（C++11） | 管理 Undo 版本链节点（允许不同事务/视图共享同一历史节点，无须手动释放）。 | `std::make_shared` 合并控制块与对象分配；注意本实验无环，若双向链表须用 `weak_ptr` 防泄漏。 |
-| `std::unordered_set<uint64_t>`（`insert`/`erase`/`find`/`end`） | `<unordered_set>`（C++11） | 保存活跃未提交事务集合 `active_trxs_` / `ReadView::active_ids`。`find(id) == end()` 判定不在黑名单中。 | C++20 可用 `!active_ids.contains(trx_id)` 更直观。 |
-| `std::unordered_map<std::string, ...>`（`[]`/`find`/`end`） | `<unordered_map>`（C++11） | `key -> 最新版本链头` 映射。`ReadWithView` 必须用 `find()`，严禁用 `rows_[key]` 误插空行。 | — |
-| `std::optional<std::string>` / `std::nullopt` / `std::string` | `<optional>`（**C++17**）、`<string>`（C++11） | 表达行在当前快照下不可见（返回 `std::nullopt`）与存储版本值字符串。 | 解引用 `*opt` 前务必确认 `opt.has_value()` 或用 `value_or(...)`，否则空值解引用是 UB。 |
-| `std::min` | `<algorithm>`（C++98） | 遍历 `active_trxs_` 求最小活跃事务 ID `min_trx_id`。 | — |
-| `std::map<int, long long>`（`find`/`end`/`at`/`swap`） | `<map>`（C++11，章末 C++17 模型） | 有序账户表。**`find()` 只查不插**；`at()` 带边界检查（不存在抛 `out_of_range`）；`db.swap(next)` 为 `O(1)` 不抛异常的指针交换提交点。 | **严禁用 `db[missing_id]` 做查找**（会偷偷插入 `0` 余额账户！）。 |
-| `std::numeric_limits<long long>::max()` | `<limits>`（C++11，章末 C++17 模型） | 在加法之前判断 `b->second > max() - amount`，严防有符号整数溢出 UB。 | 不可写成 `b->second + amount > max()`（溢出本身已触发 UB）。 |
-| `std::runtime_error` / `std::exception` | `<stdexcept>`（C++11，章末 C++17 模型） | `require()` 在 Release 构建下也强制执行检查并抛异常。 | 比会被 `-DNDEBUG` 消除的 `assert` 更适合业务/不变量校验。 |
-| `uint64_t` / `assert` | `<cstdint>` / `<cassert>` | 事务 ID 类型与主实验结果校验断言。 | — |
+- `std::shared_ptr<VersionNode>` `std::make_shared`（`<memory>` C++11）：管理 Undo 版本链节点，允许多个快照视图共享历史节点；本实验无环，双向链表需用 `weak_ptr`。
+- `std::unordered_set<uint64_t>` `std::unordered_map<std::string, ...>`（`<unordered_set>` `<unordered_map>` C++11）：保存活跃事务集合与最新版本链头；只读查询必须用 `find()`（C++20 可用 `contains()`），严禁用 `operator[]` 误插空行。
+- `std::optional<std::string>` `std::nullopt`（`<optional>` **C++17**）：表达行在当前快照不可见；解引用 `*opt` 前务必确认有值或用 `value_or(...)`。
+- `std::map<int, long long>::swap` `at` 与 `std::numeric_limits<long long>::max()`（`<map>` `<limits>` `<stdexcept>`，章末模型）：`db.swap(next)` 为 `O(1)` 不抛异常的提交点；溢出检查须写在加法前（`b->second > max() - amount`）；业务不变量用 `std::runtime_error` 抛出，避免 `-DNDEBUG` 移除 `assert`。
 
-### 命令与 SQL 关键语法拆解表
+### 事务 SQL 与执行计划命令
 
-| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/db-05 && cd ~/cs-lab/db-05` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra db05_mvcc.cpp -o db05_mvcc` | `-std=c++20` 启用 C++20（本文件亦兼容 `-std=c++17`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告；`-o db05_mvcc` 输出名。 | 编译章末 C++17 单线程模型改用 `-std=c++17`。 |
-| `./db05_mvcc` | 运行实验，验证防脏读、RC/RR 分叉、自写自见与 Write Skew 写偏斜。 | — |
-| `BEGIN;` / `COMMIT;` / `ROLLBACK;` | 开启、提交或回滚数据库事务。 | `UPDATE` 语法成功不等于业务成功，须检查 `affected_rows == 1`，否则必须 `ROLLBACK`！ |
-| `SELECT ... FROM ... WHERE ... FOR UPDATE;` | **加锁当前读**（排他锁 `X`），绕过快照读取最新已提交物理值并锁住命中索引记录。 | **查询列未建索引时会全表扫描聚簇索引，把整表锁死！** 务必先用 `EXPLAIN` 确认命中索引。 |
-| `UPDATE sku SET stock = stock - 1 WHERE id = 42 AND stock >= 1;` | 原子条件当前读更新，一行 SQL 解决并发扣库存超卖。 | 业务代码只需核对受影响行数是否等于 `1`。 |
-| `CREATE TEMP TABLE` / `CHECK (balance >= 0)` / `ORDER BY id FOR UPDATE` | 章末 PostgreSQL 17 教学片段：临时表（会话结束销毁）、非负约束与按 `id` 升序加锁防 AB-BA 死锁。 | — |
-| `EXPLAIN` / `EXPLAIN ANALYZE` | `EXPLAIN` 输出优化器**估计**执行计划（`cost` 非毫秒）；`EXPLAIN ANALYZE` 会**真实执行**语句并报告实测耗时。 | 对写语句（`UPDATE`/`DELETE`）跑 `EXPLAIN ANALYZE` 务必放在测试库的可回滚事务（`BEGIN; ... ROLLBACK;`）中！ |
+- **`BEGIN;` `COMMIT;` `ROLLBACK;`**：开启、提交或回滚事务。`UPDATE` 语法成功不等于业务成功，须检查 `affected_rows == 1`。
+- **`SELECT ... FOR UPDATE;`**：加锁当前读（排他锁 `X`），绕过快照读取最新已提交值；查询列未建索引时会全表扫描并锁死整表。
+- **`UPDATE sku SET stock = stock - 1 WHERE id = 42 AND stock >= 1;`**：原子条件更新，一行 SQL 防超卖。
+- **`EXPLAIN` vs `EXPLAIN ANALYZE`**：前者输出优化器估计计划，后者会**真实执行**语句；对写语句跑 `EXPLAIN ANALYZE` 务必包在 `BEGIN; ... ROLLBACK;` 中。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### 本章编译与运行命令
+
+```bash
+mkdir -p ~/cs-lab/db-05 && cd ~/cs-lab/db-05
+g++ -std=c++20 -O2 -Wall -Wextra db05_mvcc.cpp -o db05_mvcc
+./db05_mvcc
+```
+
+- 主实验亦兼容 `-std=c++17`；章末单线程模型使用 `-std=c++17`。
 
 ---
 
@@ -417,7 +412,7 @@ UPDATE sku SET stock = stock - 1 WHERE id = 42 AND stock >= 1;
 
 - **原因说明**：RR 隔离级别只能保证你“两次普通 `SELECT` 看到一致的历史画面”，绝不替你锁住这行不让别人改！凡是把查询结果作为后续写入前置条件的逻辑（含防写偏斜），必须走加锁当前读或带条件的原子 `UPDATE`。
 
-### 4.2 踩坑 2：在事务内部夹带慢速 HTTP / RPC 调用，卡死全库 Undo 清理
+### 4.2 踩坑 2：在事务内部夹带慢速 HTTP RPC 调用，卡死全库 Undo 清理
 
 ```cpp
 // ❌ 错误写法：开启事务拍下 ReadView 后去调第三方慢接口，抖动几十秒即卡住全库 Undo Purge！
@@ -458,7 +453,7 @@ BEGIN; SELECT * FROM users WHERE phone = '13800138000' FOR UPDATE;
 ## 五、自测与面试追问
 
 1. **经典夺命追问：MySQL `REPEATABLE READ` 下真的一点幻读都不会发生吗？请构造一个 4 步复现幻读的反例！**
-2. **为什么事务开启语句 `BEGIN` / `START TRANSACTION` 执行时，InnoDB 还没有真正拍下 ReadView？怎么立刻拍快照？**
+2. **为什么事务开启语句 `BEGIN` `START TRANSACTION` 执行时，InnoDB 还没有真正拍下 ReadView？怎么立刻拍快照？**
 3. **既然医院排班的写偏斜（Write Skew）是因为两个医生锁了不同的行，在 MySQL RR 下应该怎么加锁防住它？**
 
 > [!tip]- 💡 点击查看解析
@@ -467,6 +462,50 @@ BEGIN; SELECT * FROM users WHERE phone = '13800138000' FOR UPDATE;
 > 3. **两种工程解法**：① **范围当前读锁住全体候选集**：把两人的前置检查都改成 `SELECT * FROM doctors WHERE shift_date = '2026-11-24' AND on_call = true FOR UPDATE;`，利用排他锁（及索引间隙锁）强行让 Alice 和 Bob 的请假事务串行执行；② **物化冲突锁行（Materializing Conflicts）**：单独建一张排班锁表 `shift_lock(shift_date PRIMARY KEY)`，任何医生修改某天排班前先 `SELECT * FROM shift_lock WHERE shift_date = '2026-11-24' FOR UPDATE` 抢占当天唯一锁行。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 数据库事务的 ACID 四个特性分别是什么？在 MySQL InnoDB 中主要靠什么机制保证？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**A 原子性**（全成功或全回滚，靠 **Undo Log**）、**C 一致性**（业务与约束合法，是最终目标）、**I 隔离性**（并发互不干扰，靠 **MVCC 和锁**）、**D 持久性**（提交后永不丢失，靠 **Redo Log** 预写刷盘）。
+> - **原理解释**：原子性保证失败时能逆向撤销已改的行；持久性保证断电后已提交事务能从磁盘日志重做恢复；隔离性决定并发事务能看见彼此的哪些中间状态；三者加上应用层约束共同达成一致性。
+> - **常见误区**：把 Redo Log 和 Undo Log 的职责说反——记住口诀：**Redo 管持久（重做已提交），Undo 管原子和 MVCC（回滚与历史版本）**。
+
+### 2. [基础必答] 脏读、不可重复读、幻读分别是什么？SQL 标准的四种隔离级别各允许哪些异常？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**脏读**读到别事务**未提交**数据；**不可重复读**同一事务两次读同一行**值变了**（别人 `UPDATE` 并提交）；**幻读**同一事务两次按同条件查**行数变了**（别人 `INSERT` 或 `DELETE` 并提交）。
+> - **原理解释**：四级从低到高：`READ UNCOMMITTED`（读未提交，全允许）→ `READ COMMITTED`（读已提交 RC，防脏读）→ `REPEATABLE READ`（可重复读 RR，防脏读与不可重复读）→ `SERIALIZABLE`（串行化，全防但并发最低）。隔离级别越高，一致性越强，并发性能通常越低。
+> - **常见误区**：混淆不可重复读和幻读——前者侧重**已有记录被修改**，后者侧重**结果集新增或减少记录**。
+
+### 3. [机制追问] MySQL InnoDB 的 MVCC 靠哪三样东西实现？`ReadView` 的四个核心字段怎么判断某行版本是否可见？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：InnoDB MVCC 靠**行隐藏字段（`trx_id` `roll_pointer`）+ Undo Log 版本链 + `ReadView`（读视图）**实现；它让普通 `SELECT` 实现“读不阻塞写、写不阻塞读”。
+> - **原理解释**：`ReadView` 保存四个核心信息：当前活跃未提交事务列表 `m_ids`、其中最小事务 ID `min_trx_id`、下一个待分配的事务 ID `max_trx_id` 以及创建者自身 `creator_trx_id`。遇到某版本 `trx_id` 时：等于自己可见；`< min_trx_id` 已提交可见；`>= max_trx_id` 未来事务不可见；落在中间则查 `m_ids`，在列表中说明生成时未提交（不可见），不在则已提交（可见）。不可见就顺着 `roll_pointer` 沿 Undo Log 找更旧版本。
+> - **常见误区**：以为 `ReadView` 是把整张表的数据物理拷贝了一份快照。其实它只存几个轻量事务 ID 数值，旧数据是通过共享的 Undo Log 版本链按需回溯的。
+
+### 4. [易混辨析] 同样的 MVCC 机制，为什么 RC（读已提交）会出现不可重复读，而 RR（可重复读）不会？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：唯一的核心差别是 **`ReadView` 的生成时机**：**RC 每次 `SELECT` 都重新生成一个新 `ReadView`**；**RR 只在事务首次快照读时生成一次，并在整个事务内一直复用**。
+> - **原理解释**：在 RC 下，如果其他事务在你两次 `SELECT` 之间提交了修改，你第二次 `SELECT` 会生成新 `ReadView`，那个已提交事务不再位于 `m_ids` 里，所以你立刻能看到新值。而在 RR 下，你始终沿用最初的 `ReadView`，后续提交的事务对你一直不可见，因此结果稳定可重复。
+> - **常见误区**：误以为 `RR` 级别是靠“给全表加读锁”实现可重复读的——那是串行化的做法，不是 MVCC。
+
+### 5. [易混辨析] “快照读”和“当前读”有什么区别？MySQL 中的 `SELECT ... FOR UPDATE` 走哪一种？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**快照读**是普通不加锁的 `SELECT`，读 MVCC 历史快照；**当前读**读取记录的**最新已提交版本**并对相应记录或间隙加锁。`SELECT ... FOR UPDATE`（以及 `UPDATE` `DELETE` `INSERT`）都属于**当前读**。
+> - **原理解释**：写操作绝不能基于一个早已过期的旧快照去扣减余额，否则会造成严重的**更新丢失（Lost Update）**。因此修改数据前必须走当前读拿到最新值并加锁保护；但这也正是为什么即使在 RR 下，混用普通 `SELECT`（快照读）和 `UPDATE`（当前读）仍可能看到意外变化的原因。
+> - **常见误区**：在 RR 事务里先普通 `SELECT balance` 看一眼余额足够，再执行 `UPDATE` 却没加 `WHERE balance >= amount` 或 `FOR UPDATE`，高并发下直接把余额扣成负数。
 
 ## 六、本课通关打卡
 
@@ -631,7 +670,7 @@ int main() {
 ### 动手改写练习（EX）
 
 > [!question] 改写任务
-> 基于上面内嵌的 `transfer` 程序，增加独立用例：账户缺失、自转账、金额为零/负数和接收方溢出。每次拒绝后比较整个 `map` 与调用前副本；原有正常转账仍须通过。
+> 基于上面内嵌的 `transfer` 程序，增加独立用例：账户缺失、自转账、金额为零 负数和接收方溢出。每次拒绝后比较整个 `map` 与调用前副本；原有正常转账仍须通过。
 
 > [!hint]- 卡住时先看提示
 > 思路：调用 `transfer` 前先给整个 `map` 拍一份副本；对缺失账户、自转账、金额 `0`、接收方溢出四种失败情况，逐一断言返回 `false` 且 `map` 与副本完全一致。

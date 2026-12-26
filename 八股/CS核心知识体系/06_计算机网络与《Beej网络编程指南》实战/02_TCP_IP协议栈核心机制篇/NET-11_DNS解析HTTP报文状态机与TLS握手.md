@@ -25,7 +25,7 @@ tags:
 # NET-11：DNS 解析、HTTP 报文状态机与 TLS 1.3 握手
 
 > [!abstract] 🧭 本课定位
-> 学完本课，你能从字节级串讲“浏览器输入 `https://example.com` 到返回页面”的完整链路，讲透 DNS 递归/迭代分级查询、TLS 1.3 1-RTT 握手与前向保密原理，并写出一个受限的 Content-Length 教学解析器，验证拆包、累计长度与畸形输入。它没有网络读超时，不能声称抵御 Slowloris，也不是完整 HTTP/1.1 实现。
+> 学完本课，你能从字节级串讲“浏览器输入 `https://example.com` 到返回页面”的完整链路，讲透 DNS 递归 迭代分级查询、TLS 1.3 1-RTT 握手与前向保密原理，并写出一个受限的 Content-Length 教学解析器，验证拆包、累计长度与畸形输入。它没有网络读超时，不能声称抵御 Slowloris，也不是完整 HTTP/1.1 实现。
 > - **跨科联动**：[[NET-02_IPv4_IPv6双栈addrinfo与showip实战]] · [[NET-07_TCP短写sendall分帧与pack754序列化]] · [[NET-09_TCP三次握手四次挥手TIME_WAIT与RST]]
 > - **上一课**：[[NET-10_滑动窗口超时重传与拥塞控制BBR]] ｜ **下一课**：无（本模块终章）
 
@@ -41,7 +41,7 @@ tags:
 当你敲下 `https://api.demo.com/v1/pay` 并按下回车，计算机要连续跨过三道硬核鸿沟：
 
 1. **人类记不住 IP，且全球几十亿域名不能塞进单台服务器（DNS 分层寻址痛点）**：
-   网卡发包只认 IP 地址（见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]）。如果全网共用一张集中式 `hosts` 表，每秒上千万次查询会瞬间把中心节点打瘫；因此必须设计**本地缓存 + 根/顶级域/权威服务器分层授权**的分布式 DNS 树。
+   网卡发包只认 IP 地址（见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]）。如果全网共用一张集中式 `hosts` 表，每秒上千万次查询会瞬间把中心节点打瘫；因此必须设计**本地缓存 + 根 顶级域 权威服务器分层授权**的分布式 DNS 树。
 2. **公网路由器全是“透明偷窥者”，且非对称加密太慢（TLS 1.3 安全与延迟痛点）**：
    明文 HTTP 经过的每一跳路由器都能篡改你的收款账号。如果全程用 RSA/ECC 非对称加密，CPU 算力会被瞬间榨干；而 TLS 1.2 先协商参数再交换密钥需要 2 个 RTT，跨国访问光握手就要多等几百毫秒。TLS 1.3 的核心思路是：**首包盲猜曲线捎带临时公钥（1-RTT 算出共享密钥）+ 证书链防伪造 + 握手后全走高速对称加密（AES-GCM）**。
 3. **TCP 是没有边界的字节流，随时把一行 HTTP 劈成两半（HTTP 增量状态机痛点）**：
@@ -120,10 +120,10 @@ flowchart TD
 
 ### 2.4 HTTP/1.1 vs HTTP/2 vs HTTP/3 架构演进对比
 
-| 核心维度 | HTTP/1.1 (RFC 9112) | HTTP/2 (RFC 9113) | HTTP/3 (RFC 9114 / QUIC) |
+| 核心维度 | HTTP/1.1 (RFC 9112) | HTTP/2 (RFC 9113) | HTTP/3 (RFC 9114 QUIC) |
 | :--- | :--- | :--- | :--- |
 | **底层传输协议** | TCP | TCP | **UDP（在用户态实现可靠 QUIC）** |
-| **报文编码格式** | 纯文本（`\r\n` 分隔） | **二进制帧（HEADERS / DATA Frame）** | **HTTP/3 帧承载于 QUIC 流** |
+| **报文编码格式** | 纯文本（`\r\n` 分隔） | **二进制帧（HEADERS DATA Frame）** | **HTTP/3 帧承载于 QUIC 流** |
 | **头部压缩算法** | 无（每次重复传几 KB 的 Cookie） | **HPACK**（静态表 + 动态表 + 哈夫曼） | **QPACK**（避免动态表跨流乱序阻塞） |
 | **多路复用能力** | 无（浏览器被迫对同域名开 6 条 TCP） | 单条 TCP 内按 `Stream ID` 并发交错 | 单 QUIC 连接内多 Stream 真正独立 |
 | **队头阻塞（HOL）** | **应用层 + TCP 层双重阻塞** | 解决应用层阻塞，**但 TCP 丢 1 包仍卡死全连接所有流** | **避免 TCP 引起的跨流队头阻塞（仍可能有流内等待、QPACK 或共享资源阻塞）**（丢包只卡所属单个 Stream） |
@@ -136,36 +136,38 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本章 C++ 实验（HTTP/1.1 增量解析状态机）与章末模型（DNS 缓存 + HTTPS 身份门禁 + 响应解析）均为**纯标准库、跨平台**代码，无真实 socket/DNS/TLS 系统调用；命令行实验用 `curl` 观察真实 TLS 1.3 与 ALPN。
+> [!note] 本章 C++ 实验（HTTP/1.1 增量解析状态机）与章末模型均为**纯标准库、跨平台**代码；命令行实验用 `curl` 观察真实 TLS 1.3 与 ALPN。通用参考见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `std::from_chars` 与 `std::errc`（零分配整数解析）
+```cpp
+#include <charconv> // C++17
+#include <system_error>
+std::size_t val = 0;
+auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+bool ok = (ec == std::errc{} && ptr == sv.data() + sv.size());
+```
+不修改全局 `errno`，无 locale 依赖。**必须同时校验 `ec == std::errc{} && ptr == last`**，否则会放过 `"2x"` 这类尾部垃圾。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::from_chars(first, last, value)` | `<charconv>`（**C++17**） | 零分配、无 locale 依赖的快速十进制整数解析。返回结构体 `{ const char* ptr; std::errc ec; }`。 | **铁律：必须同时校验 `ec == std::errc{} && ptr == last`！** 只查 `ec` 会放过 `"2x"` 这类尾部垃圾。 |
-| `std::errc` | `<system_error>`（C++11） | 标准错误码枚举；`std::errc{}` 表示无错误（成功），失败常见 `invalid_argument` / `result_out_of_range`。 | 与 `errno` 不同，`from_chars` 不修改全局 `errno`。 |
-| `std::string_view`（`find`/`substr`/`front`/`back`/`remove_prefix`/`remove_suffix`/`npos`） | `<string_view>`（C++17） | 零拷贝只读切片视图；`remove_prefix(1)`/`remove_suffix(1)` 只移动首尾指针原地去首尾空白（OWS）。 | 切片不拥有内存且不保证 `'\0'` 结尾；越界调用 `remove_prefix` 是 UB，须先判 `!v.empty()`。 |
-| `std::unordered_map<K, V>`（`count`/`at`/`emplace`） | `<unordered_map>`（C++11） | 哈希表存储 HTTP 头字段（键转小写）。`count(k)` 查存在（`0`/`1`）；`at(k)` 取值（不存在抛 `out_of_range`）；`emplace(std::move(k), std::string(v))` 原地构造插入。 | 查存在**绝不用 `headers[key]`**（会静默插入空值）；C++20 可改用语义更直白的 `headers.contains(key)`。 |
-| `std::string`（`push_back`/`resize`/`clear`/`find`/`compare`/`substr`/`std::to_string`） | `<string>`（C++11） | 行缓冲与请求正文存储；`compare(0, prefix.size(), prefix)` 零分配前缀匹配。 | 分配前先查 `kMaxHeaderBytes` / `kMaxBodyBytes`，防恶意大包 OOM。 |
-| `std::optional` / `std::nullopt` | `<optional>`（C++17，章末模型） | 表达“可能无值”（TTL 过期 DNS 缓存、是否已解析出 `\r\n\r\n` 正文起点）。 | 用 `if (!body_start_)` 判断是否已设值，解引用前必确认有值。 |
-| `std::runtime_error` / `std::length_error` / `std::logic_error` | `<stdexcept>`（C++11，章末模型） | 报告身份门禁失败、超限和逻辑错误。 | — |
-| `assert(expr)` | `<cassert>`（C++98） | 调试断言（边界单元测试核心）。 | **加 `-DNDEBUG` 时 `assert` 会被彻底移除**，切勿把有副作用的调用写进 `assert(...)`！ |
-| `std::move` | `<utility>`（被 `<string>`/`<unordered_map>` 间接引入，建议显式 `#include <utility>`） | 将 `key` 转为右值引用，避免插入 `headers` 时多余字符串拷贝。 | move 后的原对象处于“有效但未指定状态”，不要再读其旧值。 |
-| `std::size_t` | `<cstddef>`（C++98） | 无符号尺寸类型，表示字节计数与下标。 | — |
-| `getaddrinfo` / `gai_strerror` / `freeaddrinfo` | `<netdb.h>`（POSIX，本章误区 5 提及） | DNS 域名解析；返回 `0` 成功、非零为 `EAI_*` 错误码（仅 `EAI_SYSTEM` 再查 `errno`）。 | 详见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]。 |
+### `std::string_view` 与 `std::unordered_map`
+- `std::string_view`（`<string_view>`，C++17）：`remove_prefix(1)` `remove_suffix(1)` 原地去首尾空白，调用前须先判 `!v.empty()` 防 UB。
+- `std::unordered_map<K, V>`（`<unordered_map>`，C++11）：用 `count(k)` 或 C++20 `contains(k)` 查存在，**绝不用 `headers[key]`**（会静默插入空值）；`emplace(std::move(k), std::string(v))` 原地插入。
 
-### 命令与参数拆解表
+### 其余标准库与调试工具
+- `std::string` `std::optional` `std::nullopt` `std::runtime_error` `std::length_error` `std::logic_error` `std::move` `std::size_t` 详见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
+- `assert(expr)`（`<cassert>`）：**加 `-DNDEBUG` 时会被彻底移除**，切勿把有副作用的调用写进 `assert(...)`。
+- `getaddrinfo` `gai_strerror` `freeaddrinfo` 详见 [[NET-02_IPv4_IPv6双栈addrinfo与showip实战]]。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-11 && cd ~/cs-lab/net-11` | `-p` 递归创建目录已存在不报错；`&&` 成功后切入。 | — |
-| `curl -v --tlsv1.3 --http2 https://example.com -o /dev/null` | `-v` 输出详细连接/TLS 握手日志（`*` 内核/TLS、`>` 请求、`<` 响应）；`--tlsv1.3` 强制 TLS 1.3；`--http2` 在 ALPN 扩展中通告 `h2`；`-o /dev/null` 丢弃网页正文仅看握手。 | Windows PowerShell 下 `/dev/null` 改写为 `NUL` 且注意 `curl` 默认可能是 `Invoke-WebRequest` 别名，需写 `curl.exe`。 |
-| `g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm` | `-std=c++20` 启用 C++20；`-O2` 二级优化；`-Wall -Wextra -Wpedantic` 开启最严格 ISO C++ 合规检查；`-o http_fsm` 输出名。 | 编译章末 C++17 模型改用 `-std=c++17` 即可（无网络依赖，跨平台可跑）。 |
-| `./http_fsm` | 运行所有切分点与非法报文边界断言测试；若加 `-DNDEBUG` 编译则所有 `assert` 失效，注意不要加！ | — |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `curl` TLS 1.3 观测与编译运行命令
+```bash
+mkdir -p ~/cs-lab/net-11 && cd ~/cs-lab/net-11
+curl -v --tlsv1.3 --http2 https://example.com -o /dev/null
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
+./http_fsm
+```
+- `curl -v --tlsv1.3 --http2 ... -o /dev/null`：`-v` 打印 TLS 握手日志；`--tlsv1.3` 强制 TLS 1.3；`--http2` 在 ALPN 通告 `h2`；`-o /dev/null` 丢弃网页正文（Windows PowerShell 改用 `NUL` 且写 `curl.exe`）。
+- `-Wpedantic` 开启最严格 ISO C++ 合规检查；编译章末 C++17 模型改用 `-std=c++17` 即可。
 
 ---
 
@@ -218,7 +220,7 @@ curl -v --tlsv1.3 --http2 https://example.com -o /dev/null
 
 ### 3.2 先读支持范围
 
-| 输入/职责 | 本课行为 |
+| 输入 职责 | 本课行为 |
 | --- | --- |
 | 请求行 | 仅 GET/POST、HTTP/1.1、以 `/` 开头的可打印 ASCII 目标 |
 | Host | 必须存在且非空；未完整校验 authority 语法 |
@@ -226,9 +228,9 @@ curl -v --tlsv1.3 --http2 https://example.com -o /dev/null
 | 头部限制 | 请求行、头字段、所有 CRLF 共计最多 8192 字节，跨 feed 累计 |
 | TE、重复 CL、其他重复头 | 全部拒绝；这是比 RFC 更窄的教学策略 |
 | chunked、CONNECT、Upgrade、Expect | 未实现相应协议行为；禁止用它接通用 HTTP 客户端 |
-| Keep-Alive / 流水线 | 未实现；完成后额外字节报错，每条连接只处理一个请求后关闭 |
+| Keep-Alive 流水线 | 未实现；完成后额外字节报错，每条连接只处理一个请求后关闭 |
 | EOF | 调用 `finish()`，未收全则报错 |
-| 超时/速率/连接数/状态码/发送响应 | 均由调用者实现；本例没有 socket 和定时器 |
+| 超时 速率 连接数 状态码 发送响应 | 均由调用者实现；本例没有 socket 和定时器 |
 
 Slowloris 可以一直在限额内缓慢发送。实际服务还需绝对头部截止时间、正文超时、最低接收速率、连接数预算和背压；不能仅在新数据到达时检查超时，否则完全不再发送的连接无法被清理。
 
@@ -376,7 +378,7 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
 ./http_fsm
 ```
 
-预期输出 `HTTP subset boundary tests passed`。断言覆盖每个切分位置、TE、TE+CL、重复 CL、非法/超限 CL、分批累计头超限、单行超限、头与 9000 字节正文同批到达、不完整 EOF 和流水线拒绝。它们是边界功能测试，未做网络压测或 Slowloris 防御验证。额外练习：补充裸 LF、冒号前空白、折叠头和数字溢出用例。
+预期输出 `HTTP subset boundary tests passed`。断言覆盖每个切分位置、TE、TE+CL、重复 CL、非法 超限 CL、分批累计头超限、单行超限、头与 9000 字节正文同批到达、不完整 EOF 和流水线拒绝。它们是边界功能测试，未做网络压测或 Slowloris 防御验证。额外练习：补充裸 LF、冒号前空白、折叠头和数字溢出用例。
 
 ---
 
@@ -436,9 +438,9 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic net11_http_fsm.cpp -o http_fsm
 
 #### 执行轨迹与层次门禁状态表
 
-| 阶段 / 调用 | 输入数据 | 内部状态变化 | 输出或拦截结果 |
+| 阶段 调用 | 输入数据 | 内部状态变化 | 输出或拦截结果 |
 | :--- | :--- | :--- | :--- |
-| `cache.lookup(99)` / `lookup(100)` | 逻辑时间 `99`、`100` | `expires_ms = 100` | `99` 返回 `"192.0.2.1"` 副本；`100` 返回 `nullopt`（过期）。 |
+| `cache.lookup(99)` `lookup(100)` | 逻辑时间 `99`、`100` | `expires_ms = 100` | `99` 返回 `"192.0.2.1"` 副本；`100` 返回 `nullopt`（过期）。 |
 | `request(true, true, false)` | `hostname_match = false` | 未生成任何报文 | 身份门禁抛 `runtime_error`（`blocked = true`）。 |
 | `response.feed(...)` 第 1 片 | `"HTTP/1.1 200 OK\r\nContent-Len"` | `body_start_` 为 `nullopt` | 未见到 `\r\n\r\n`，头未完，暂不解释正文。 |
 | `response.feed(...)` 第 2 片 | `"gth: 2\r\n\r\nO"` | `length_ = 2`, `body_start_` 确定 | 正文目前仅 `"O"`（1 字节），未满 `2` 字节。 |
@@ -591,10 +593,10 @@ int main() {
 ### 动手改写练习（EX）
 
 > [!question] 改写任务
-> 基于上面内嵌的 `DnsEntry` / `request` / `SmallResponse` 教学模型，新增不可信链、未连接的门禁测试，以及长度 `2x`、短正文、多余正文、声明 `65` 的解析拒绝。验收：所有失败均不被算作 HTTP 成功，保留受限子集说明。
+> 基于上面内嵌的 `DnsEntry` `request` `SmallResponse` 教学模型，新增不可信链、未连接的门禁测试，以及长度 `2x`、短正文、多余正文、声明 `65` 的解析拒绝。验收：所有失败均不被算作 HTTP 成功，保留受限子集说明。
 
 > [!hint]- 卡住时先看提示
-> 思路：逐条测试门禁条件（证书链不可信、未连接）和非法长度/短正文/多余正文，确认每一项都被明确拒绝且不会计入 HTTP 成功次数。
+> 思路：逐条测试门禁条件（证书链不可信、未连接）和非法长度 短正文 多余正文，确认每一项都被明确拒绝且不会计入 HTTP 成功次数。
 
 > [!tip]- 参考方法与验收
 > 分别调用 `request(true, false, true)` 与 `request(false, true, true)`，要求抛异常且不产生可发送报文。为每个解析反例新建 `SmallResponse`：长度 `2x` 在头完整时失败；长度 `2` 仅 `O` 在 `finish` 失败；长度 `2` 收到 `OKX` 在 `feed` 失败；长度 `65` 在解析头时失败。每个实例失败后丢弃，不靠复用损坏状态通过测试。正常分三段的长度 `2` 响应仍得到 `OK`；不自行补充不完整的 `chunked` 支持，不向真实站点部署该教学解析器。
@@ -613,6 +615,50 @@ int main() {
 
 > 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
 
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 从浏览器输入一个 HTTPS URL 到看到页面，完整经历了哪些主要网络阶段？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：核心链路是：**URL 解析 → DNS 解析拿 IP → TCP 三次握手 → TLS 握手协商密钥与验签 → 发送 HTTP 请求与接收响应 → 浏览器解析渲染 → TCP 四次挥手（或长连接复用）**。
+> - **原理解释**：这恰好串联了应用层（DNS HTTP TLS）、传输层（TCP UDP）、网络层（IP 路由）与数据链路层（ARP 以太网帧封装）。如果启用了连接复用或缓存（浏览器 DNS 缓存、HTTP 缓存、TLS 会话恢复、Keep-Alive），其中某些步骤可以跳过以大幅降低首屏延迟。
+> - **常见误区**：回答时只顾背 HTTP 和渲染，漏掉 HTTPS 特有的 TLS 握手阶段，或者把 TLS 握手说成在 TCP 三次握手之前发生。
+
+### 2. [易混辨析] DNS 查询中的“递归查询”和“迭代查询”有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**递归查询**是“你帮我查到底直接把最终 IP 给我”（通常发生在主机 → 本地 DNS 服务器之间）；**迭代查询**是“我不知道答案，但我告诉你下一级该问谁，你自己接着问”（通常发生在本地 DNS → 根 → 顶级域 → 权威 DNS 之间）。
+> - **原理解释**：查询前操作系统会先依次查浏览器缓存、系统 DNS 缓存和 `hosts` 文件；未命中才发往配置的递归解析器（LDNS）。LDNS 逐级迭代询问根域、顶级域（如 `.com`）和权威 DNS 服务器，最终把 IP 缓存（受 TTL 控制）并返回给主机。
+> - **常见误区**：以为每次发 HTTP 请求前都必须亲自去联系根域名服务器；实际绝大多数时候都会命中本地或运营商 DNS 缓存。
+
+### 3. [机制追问] HTTPS（TLS）为什么同时使用非对称加密和对称加密，而不全程只用非对称加密？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：非对称加密（如 ECDHE RSA）计算开销大、速度慢，适合在**握手阶段**安全地完成身份认证与临时密钥协商；对称加密（如 AES-GCM ChaCha20）加解密极快，适合在**数据传输阶段**加密大量 HTTP 正文。
+> - **原理解释**：这种组合叫混合加密：握手结束后双方得到只有彼此知道的会话对称密钥，后续所有 HTTP 报文都用该对称密钥加密并附带认证标签（AEAD），既防窃听又防篡改。
+> - **常见误区**：以为 HTTPS 是“把所有网页 HTML 直接用服务器 RSA 公钥加密传输”。
+
+### 4. [基础必答] HTTPS 里的 CA 数字证书到底解决了什么问题？如何防范中间人攻击？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：数字证书解决了“**你拿到的公钥到底是不是目标服务器本人的**”这个身份信任问题，防止中间人伪造公钥冒充服务器窃听通信。
+> - **原理解释**：网站向受信任的证书颁发机构（CA）申请证书，CA 用自己的私钥对“域名 + 服务器公钥 + 有效期”等信息的摘要进行数字签名。客户端（浏览器或操作系统）内置了根 CA 公钥列表，收到证书后逐级验证签名链、检查域名是否匹配、检查是否过期或被吊销；一旦中间人篡改公钥或冒充域名，签名校验就会立即失败并弹出安全警告。
+> - **常见误区**：以为只要通信做了加密就安全了；没有可信身份认证的加密依然会被中间人分别和双方建密道偷听全部明文。
+
+### 5. [基础必答] HTTP/1.1 的 Keep-Alive 解决了什么问题？常见 HTTP 状态码 `200` `301` `302` `400` `404` `500` `502` 各是什么含义？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Keep-Alive（持久连接）允许在**同一条 TCP 连接上串行发送多个 HTTP 请求与响应**，避免了每个静态资源都要重新经历三次握手、慢启动和 TLS 握手的巨大开销。
+> - **原理解释**：常用状态码按首位分类：`2xx` 成功（`200` OK）；`3xx` 重定向（`301` 永久重定向、`302` 临时重定向）；`4xx` 客户端错误（`400` 请求语法/参数错误、`404` 资源不存在）；`5xx` 服务端错误（`500` 服务器内部错误、`502` 网关/反向代理从上游收到无效响应）。
+> - **常见误区**：把 HTTP 的 `Keep-Alive` 和 TCP 的 `SO_KEEPALIVE` 混为一谈；前者是应用层复用 TCP 连接不立刻断开，后者是传输层发空探测包检测死连接。
 
 ## 原始依据与本次核验
 

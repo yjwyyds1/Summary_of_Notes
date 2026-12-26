@@ -78,10 +78,10 @@ flowchart TD
 
 只要一个自定义结构体 `T` 满足**平凡可拷贝（Trivially Copyable，即可以用 `memcpy` 按字节安全复制）**，你就能声明 `std::atomic<T>`。但它底层到底是生成单条 CPU 指令，还是偷偷加锁，完全取决于 `sizeof(T)` 和对齐：
 
-| 原子类型 | `sizeof(T)` | `is_always_lock_free` | x86-64 / ARM64 底层真实行为 |
+| 原子类型 | `sizeof(T)` | `is_always_lock_free` | x86-64 ARM64 底层真实行为 |
 | :--- | :--- | :--- | :--- |
-| `std::atomic_flag` | 1 B | **标准唯一强制 `true`** | 极简布尔标志，仅支持 `test_and_set` / `clear` / `wait` |
-| `std::atomic<int>` / `<T*>` | 4 B / 8 B | `true` | 单条 `lock xadd` / `lock cmpxchg`（ARM64 为 `ldaxr/stlxr` 或 LSE `cas`） |
+| `std::atomic_flag` | 1 B | **标准唯一强制 `true`** | 极简布尔标志，仅支持 `test_and_set` `clear` `wait` |
+| `std::atomic<int>` `<T*>` | 4 B 8 B | `true` | 单条 `lock xadd` `lock cmpxchg`（ARM64 为 `ldaxr/stlxr` 或 LSE `cas`） |
 | `std::atomic<Small8B>` | 8 B (`alignas(8)`) | `true` | 打包进单个 64 位通用寄存器，单条 64 位 CAS 指令原子替换 |
 | `std::atomic<Mid16B>` | 16 B (`alignas(16)`) | 编译期常为 `false` | 需加 `-mcx16` 开启 `cmpxchg16b` 才在运行期 `is_lock_free() == true` |
 | `std::atomic<Big24B>` | 24 B | **`false`（伪无锁！）** | 超出 CPU 寄存器极限，退化为调用 `libatomic.so` 全局哈希互斥锁池！ |
@@ -116,7 +116,7 @@ flowchart TD
 
 很多只在 x86 上写代码的同学不知道：在 x86-64 上，`compare_exchange_weak` 和 `compare_exchange_strong` 编译出的机器码一模一样（都是 `lock cmpxchg`）。那标准为什么要发明 `weak`？
 
-- **根源在 ARM / PowerPC / RISC-V 的 LL/SC（Load-Linked / Store-Conditional）架构**：
+- **根源在 ARM PowerPC RISC-V 的 LL/SC（Load-Linked Store-Conditional）架构**：
   这些 CPU 把 CAS 拆成了两条指令：① `ldxr`（读取内存并在核内设立“独占监视器”标记该缓存行） $\rightarrow$ ② `stxr`（检查独占标记是否还在，在才写回）。
 - **虚假失败（Spurious Failure）怎么来的？**
   如果在 `ldxr` 和 `stxr` 之间，恰好发生了一次操作系统时钟中断切换，或者另一个核改了**同一个 64 字节缓存行里的其他无关变量**，独占监视器就会被硬件清空！此时哪怕 `target` 的值根本没变，`stxr` 也会写入失败返回 `false`。
@@ -126,7 +126,7 @@ flowchart TD
 
 ### 2.5 渐进过渡：为什么原子 `load + store` 仍会漏计数，以及如何安全发布一次数据
 
-进入 CAS 循环前，先分清两件更容易混淆的事：**单变量原子读改写（`relaxed` 计数）** vs **跨对象安全发布（`release`/`acquire`）**。
+进入 CAS 循环前，先分清两件更容易混淆的事：**单变量原子读改写（`relaxed` 计数）** vs **跨对象安全发布（`release` `acquire`）**。
 
 **第一件事：两次加一怎么只剩一？** 假设初值为 `0`，即使甲乙每一步都用 `std::atomic<int>` 的 `load()` 与 `store()`，把更新拆成两步依然合法地丢一次增量：
 
@@ -146,7 +146,7 @@ flowchart TD
 > [!question]- 检查计数能证明什么
 > **不能**。双方加法都计入了 `completed`，但 `relaxed` 计数没有为普通字符串 `payload` 建立跨线程 `happens-before` 同步。必须等 `acquire` 读到发布的 `true`，或等 `producer.join()` 返回。
 
-**最低通关**：能手推两次 `load + store` 为何漏计数，并指出读取 `payload` 的两条安全路径（`acquire` 命中 `true` / `join()` 返回后）。
+**最低通关**：能手推两次 `load + store` 为何漏计数，并指出读取 `payload` 的两条安全路径（`acquire` 命中 `true` `join()` 返回后）。
 
 > [!note]- 🔎 进阶拓展：自旋锁 TTAS 优化与 C++20 `std::atomic_ref<T>`
 > - **自旋锁为什么要做 TTAS（Test-and-Test-And-Set）优化？**
@@ -155,33 +155,70 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 重复出现的通用容器、线程与编译参数可查阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]，本节只补充本章新增或容易踩坑的原子接口与编译契约。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::atomic<T>`（`load` / `store` / `fetch_add` / `fetch_or`） | `<atomic>`（C++11） | 原子包装类型（要求 `T` 平凡可拷贝）；`fetch_add` 原子读改写返回**旧值** | 切忌把 `volatile` 当原子变量；大结构体（如 24B）会悄悄退化为 `libatomic` 哈希互斥锁池 |
-| `is_always_lock_free` vs `is_lock_free()` | `<atomic>`（**C++17** / C++11） | `T::is_always_lock_free` 为**编译期** `constexpr` 常量（推荐配 `static_assert`）；`obj.is_lock_free()` 为**运行期**探测 | 全标准库仅 `std::atomic_flag` 强制保证无锁；16B 结构体在 x86 未开 `-mcx16` 时前者常为 `false` |
-| `compare_exchange_weak(exp, des, order)` vs `strong` | `<atomic>`（C++11） | 硬件 CAS：若 `*this == exp` 则写入 `des` 返 `true`；**否则不修改 `*this` 且自动将最新值回写 `exp` 返 `false`** | **循环重试用 `weak`**（避免 ARM LL/SC 双重循环），单次判断用 `strong`；循环体内**严禁**再写 `exp = load()`；自定义 `struct` 须零 Padding |
-| `std::atomic_flag`（`test_and_set` / `clear` / `wait` / `notify_one`） | `<atomic>`（C++11；`wait`/`notify_one` 与默认清零构造为 **C++20**） | 标准唯一保证 100% 无锁的极简标志；实验 2 配合 `memory_order_acquire`/`release` 手写 `SpinLock` | C++17 必须显式写 `ATOMIC_FLAG_INIT` 且**无** `wait`/`notify_one` 成员函数 |
-| `std::atomic_ref<T>`（拓展提及） | `<atomic>`（**C++20**，C++17 无） | 对现有普通非原子对象施加临时原子操作视图 | 适合无法修改第三方 C 结构体声明的场景 |
-| `std::memory_order_relaxed` / `acquire` / `release` | `<atomic>`（C++11） | `relaxed` 仅保单变量原子性；`release`（发布写）与观察到该值的 `acquire`（获取读）配对建立 `happens-before` | 绝不能凭 x86 下误用 `relaxed` 仍运行正常就以为 ARM 上也安全 |
-| `std::this_thread::yield()` / `std::jthread` vs `std::thread` | `<thread>`（C++11 vs **C++20**） | `yield()` 仅提示调度器让出时间片，**不建立内存同步**；实验 2/3 用 C++20 `jthread`，实验 4 用 **C++17 `std::thread`** | 探测循环未命中 `ready == true` 时仍由 `join()` 兜底建立同步 |
-| `std::boolalpha` / `int32_t` / `int64_t` / `alignas(8)` | `<iostream>` / `<cstdint>` / 关键字 | `boolalpha` 输出 `true`/`false`；`alignas(8)` + 定宽整数确保 8B 紧凑无空洞 | `struct { char; int; }` 含 3B Padding 会导致 CAS 按位比对永远失败 |
-| `std::lock_guard` / `std::vector` / `std::exception_ptr` / `std::logic_error` / `std::string` | `<mutex>` / `<vector>` / `<exception>` / `<stdexcept>` / `<string>` | 实验 2 保护 `SpinLock` 临界区 / 托管 `jthread` 列表 / 实验 4 异常槽与字符串载荷 | `SpinLock` 满足 `BasicLockable`，可直接配 `std::lock_guard` |
+### `std::atomic<T>` 与无锁判定
 
-### 命令与参数拆解表
+用于将平凡可拷贝类型 `T` 包装为原子对象，并在编译期或运行期确认是否真正使用无锁硬件指令：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-06 && cd ~/cs-lab/con-06` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 exp1_lock_free_check.cpp -o exp1 && ./exp1` | 编译期检测 `is_always_lock_free`（实验 1 未建线程故无需 `-pthread`） |
-| `g++ -std=c++20 -O2 -pthread exp2_spinlock.cpp -o exp2 && ./exp2` | 实验 2/3 启用 `-std=c++20`（支持 `atomic_flag::wait` 与 `jthread`）+ `-pthread` |
-| `-mcx16`（说明提及） | x86-64 编译选项，启用 16 字节 `cmpxchg16b` 硬件双字 CAS 指令 |
-| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 4 的 Windows C++17 对照编译参数 |
+```cpp
+#include <atomic>
+#include <cstdint>
+#include <iostream>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+struct alignas(8) Packed { int32_t a; int32_t b; }; // 零填充 8B
+
+std::atomic<Packed> p{};
+static_assert(std::atomic<Packed>::is_always_lock_free); // 编译期判定（C++17）
+std::cout << std::boolalpha << p.is_lock_free() << '\n'; // 运行期探测（C++11）
+```
+
+- 头文件与版本：`<atomic>`（`is_lock_free()` 为 C++11，`is_always_lock_free` 为 **C++17**）；`<cstdint>` 定宽整数；`<iostream>` 的 `std::boolalpha` 让布尔值打印为 `true` `false`。
+- 关键注意点：`fetch_add` `fetch_or` 原子读改写返回**旧值**。切忌把 `volatile` 当原子变量；大结构体（如 24B）或未开 `-mcx16` 的 16B 结构体常会悄悄退化为 `libatomic` 哈希互斥锁池。
+
+### `compare_exchange_weak` 与 `compare_exchange_strong`
+
+硬件 CAS（比较并交换）原语：若 `*this == expected` 则写入 `desired` 并返回 `true`；否则不修改 `*this`，自动把最新值回写到 `expected` 并返回 `false`：
+
+```cpp
+int expected = cnt.load(std::memory_order_relaxed);
+while (!cnt.compare_exchange_weak(expected, expected + 1, std::memory_order_relaxed)) {
+    // 失败时 expected 已被自动更新为最新值，循环体内严禁再写 expected = cnt.load()
+}
+```
+
+- 头文件：`<atomic>`（C++11）。
+- 选型与易错点：**循环重试用 `weak`**（避免 ARM LL/SC 双重循环），单次判断用 `strong`。自定义 `struct` 必须零填充（如 `alignas(8)` + 定宽整数），否则 `struct { char; int; }` 中的 3B Padding 会导致按位比对永远失败。
+
+### `std::atomic_flag` 与 C++20 `atomic_ref`
+
+`std::atomic_flag` 是 C++ 标准唯一强制保证 100% 无锁的极简标志，适合实现自旋锁 `SpinLock`：
+
+```cpp
+#include <atomic>
+#include <mutex> // std::lock_guard 可直接托管满足 BasicLockable 的 SpinLock
+
+std::atomic_flag flag{}; // C++20 默认清零；C++17 需写 ATOMIC_FLAG_INIT
+while (flag.test_and_set(std::memory_order_acquire)) {}
+flag.clear(std::memory_order_release);
+```
+
+- 版本差异：`test_and_set` `clear` 为 C++11；默认清零构造及 `wait` `notify_one` 为 **C++20**（C++17 无）。`std::atomic_ref<T>` 也为 **C++20** 新增，可对无法修改声明的普通非原子对象施加临时原子视图。
+
+### 本章编译与运行命令
+
+```bash
+mkdir -p ~/cs-lab/con-06 && cd ~/cs-lab/con-06
+g++ -std=c++20 -O2 exp1_lock_free_check.cpp -o exp1 && ./exp1
+g++ -std=c++20 -O2 -pthread exp2_spinlock.cpp -o exp2 && ./exp2
+```
+
+- `-std=c++20`：实验 2 3 使用 `atomic_flag::wait` 与 `std::jthread`；实验 4 的 Windows 对照版本改用 `-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` 配合 `std::thread`。
+- `-pthread`：实验 1 未创建线程可省略，多线程实验必须加上以链接 POSIX 线程库。
+- `-mcx16`：x86-64 下启用 16 字节 `cmpxchg16b` 硬件双字 CAS 指令的编译选项（拓展提及）。
+- 本章复用的 `std::memory_order_relaxed` `acquire` `release`、`std::this_thread::yield()`、`std::jthread`、`std::lock_guard`、`std::vector`、`std::exception_ptr`、`std::logic_error`、`std::string` 详见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
 ---
 
@@ -398,7 +435,7 @@ g++ -std=c++20 -O2 -pthread exp3_cas_fetch_max.cpp -o exp3 && ./exp3
 
 ### 3.5 实验 4（C++17 对照短例）：`relaxed` 计数 + `release/acquire` 一次性发布与 `join()` 回退
 
-实验 1–3 中的 `atomic_flag::wait` 和 `std::jthread` 属于 **C++20 特性**。下面这段 **C++17 主线代码**使用 `std::thread`，演示：`completed` 仅计数用 `relaxed`，`ready` 负责发布普通 `payload` 与 `producer_error` 用 `release`/`acquire`，配合有界探测（`yield()` 仅提示调度、不建立同步）与 `join()` 双路径兜底。注意 **`if (observed && !producer_error)` 的短路顺序绝不能对调**，否则会在同步未建立时先读普通错误槽。
+实验 1–3 中的 `atomic_flag::wait` 和 `std::jthread` 属于 **C++20 特性**。下面这段 **C++17 主线代码**使用 `std::thread`，演示：`completed` 仅计数用 `relaxed`，`ready` 负责发布普通 `payload` 与 `producer_error` 用 `release` `acquire`，配合有界探测（`yield()` 仅提示调度、不建立同步）与 `join()` 双路径兜底。注意 **`if (observed && !producer_error)` 的短路顺序绝不能对调**，否则会在同步未建立时先读普通错误槽。
 
 ```cpp
 // C++17：原子计数不负责发布；release/acquire 发布一次不可变数据。
@@ -455,12 +492,12 @@ int main() {
 
 **预期输出**（退出码 `0`）：`count=2000 payload=published`
 
-| 阶段 / 代码位置 | `completed` | `ready` | `payload` / `producer_error` 可见性 | 同步依据 |
+| 阶段 代码位置 | `completed` | `ready` | `payload` `producer_error` 可见性 | 同步依据 |
 | :--- | :--- | :--- | :--- | :--- |
 | `producer` 写 `payload` 并累加 | 双方交错累加 | `false` | 仅 `producer` 访问，主线程不碰 | 发布尚未发生 |
 | `ready.store(true, release)` | 主线程可能仍在累加 | `true` | 成功写 `payload`，失败写 `producer_error` | 发布合同为“生产结束，可读值或错” |
 | 主线程 `acquire` 读到 `true` | 成功时 `2000`，失败时 `1000` | `true` | 可在 `join()` 前读错误槽与 `payload` | `release` 与观测到 `true` 的 `acquire` 同步 |
-| 1000 次探测均读到 `false` | 视调度而定 | `false` / `true` | **严禁**在 `join()` 前读 `payload` 或错误槽 | 读到 `false` 不建立同步 |
+| 1000 次探测均读到 `false` | 视调度而定 | `false` `true` | **严禁**在 `join()` 前读 `payload` 或错误槽 | 读到 `false` 不建立同步 |
 | `producer.join()` 返回后 | 成功 `2000`，失败 `1000` | `true` | 两路径合流，重抛错误或校验 `payload` | 线程完成同步（`join`） |
 
 > [!note] 验证与硬件内存模型边界说明
@@ -541,7 +578,7 @@ struct GoodFlags {
 >    `ok == false`，`a.load() == 10`，**`exp == 10`**。
 >    因为比较阶段发现 `a` 的当前值（`10`）不等于 `exp`（`5`），CAS 失败不写入 `20`，并把 `a` 的当前真实值 `10` 自动回写覆盖到引用参数 `exp` 中。
 > 2. **LL/SC 虚假失败与循环选型**：
->    - 在 ARM64（未开 LSE 时）、PowerPC、RISC-V 等采用 **LL/SC（Load-Linked / Store-Conditional）** 指令对的 CPU 上，原子更新分两步：先加载并标记独占缓存行，再条件写入。若两步之间发生上下文切换或同一缓存行其他地址被写入，独占标记丢失，硬件就会放弃写入返回 `false`（即虚假失败）。
+>    - 在 ARM64（未开 LSE 时）、PowerPC、RISC-V 等采用 **LL/SC（Load-Linked Store-Conditional）** 指令对的 CPU 上，原子更新分两步：先加载并标记独占缓存行，再条件写入。若两步之间发生上下文切换或同一缓存行其他地址被写入，独占标记丢失，硬件就会放弃写入返回 `false`（即虚假失败）。
 >    - `strong` 为了保证不虚假失败，在底层指令展开时自己内置了一个小重试循环；而我们的 CAS 更新逻辑本来就在外层套了 `while` 循环，直接用 `weak` 可以把两层循环合二为一，在 ARM 架构上生成更紧凑高效的机器码。
 > 3. **编译期静态保证 vs 运行期 CPU 特性探测**：
 >    - `is_always_lock_free` 是 C++17 引入的**编译期静态常量（`constexpr`）**，只有当目标架构下的**所有** CPU 型号都保证对该类型无锁时才为 `true`。
@@ -572,7 +609,7 @@ struct GoodFlags {
 ### CON-06-Q02 · 新学
 
 > [!question] 检查 2/6
-> 为什么实验 4 中 `completed` 用 `relaxed`，而 `ready` 用 `release`/`acquire`？
+> 为什么实验 4 中 `completed` 用 `relaxed`，而 `ready` 用 `release` `acquire`？
 
 > [!tip]- 回答后核对
 > `completed` 只统计独立增量，不为别的对象交接提供同步，所以 `relaxed` 的原子读改写足够；最终读取还发生在工作线程 `join()` 后。`ready` 要发布普通 `payload` 与错误槽，消费者在 `join()` 前读取它们必须通过观察该 `release` 的 `acquire` 建立同步关系，不能只靠标志原子性。
@@ -645,6 +682,50 @@ struct GoodFlags {
 | CON-06-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] C++ 内存模型中“数据竞争（Data Race）”的严格定义是什么？后果是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：两个或以上线程并发访问同一个内存位置，且至少有一个是写操作、至少有一个不是原子操作且彼此没有同步顺序关系（Happens-Before），即构成数据竞争；在 C++ 中后果是**未定义行为（UB）**。
+> - **原理解释**：未定义行为意味着不仅结果可能算错，编译器还可能基于“程序不存在数据竞争”的假设做激进优化（如把循环内的非原子变量读提到循环外），在 x86 上看似碰巧能跑的代码换到 ARM 或开启 `-O2` 就可能彻底死循环或崩溃。消除数据竞争的方法就是用互斥量（`<mutex>`）或原子操作（`<atomic>`）建立明确的同步关系。
+> - **常见误区**：以为对一个 `bool` 或 `int` 的普通读写“在 CPU 上是一条指令所以不会撕裂，不算数据竞争”；C++ 语言标准层面不管底层指令宽度，未同步的并发读写就是 UB。
+
+### 2. [易混辨析] `volatile` 和 `std::atomic<T>` 有什么本质区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`volatile` 只是告诉编译器不要把该变量缓存在寄存器里或删掉读写（用于硬件寄存器、MMIO 或信号处理），**不提供**原子性、线程可见性和防重排保证；多线程同步必须用 `std::atomic<T>`（`<atomic>`，C++11）。
+> - **原理解释**：`volatile int cnt = 0; cnt++;` 在多线程下依然会丢更新（读 改 写三步不是原子的），且 CPU 和编译器仍可能把 `volatile` 读写与周围的普通变量读写重排。只有 `std::atomic<T>` 才保证单次操作不可分割，并在默认 `memory_order_seq_cst` 下提供跨线程的内存序约束（底层按平台生成锁指令或内存屏障）。
+> - **常见误区**：受早年 Java 或 C# 教材影响，把 C++ 的 `volatile` 当成跨线程可见的标志位修饰符来用。
+
+### 3. [易混辨析] 原子变量 `a = a + 1` 和 `++a`（或 `a.fetch_add(1)`）是一样的吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**不一样**。`++a` 和 `a.fetch_add(1)` 是单条原子的读-改-写（RMW）操作；而 `a = a + 1` 被拆成“先原子读、再算加法、最后原子写”三步，多线程下会丢失自增。
+> - **原理解释**：假设初始 `a == 0`，两个线程同时执行 `a = a + 1`：双方可能都读到 `0`，各自算出 `1`，再分别写回 `1`，最终结果是 `1` 而不是 `2`。而 `fetch_add(1)`（以及重载的 `operator++` `operator+=`）在 x86 上通常编译为带 `lock` 前缀的原子指令（如 `lock xadd`），保证两次自增一定得到 `2`。
+> - **常见误区**：以为只要变量声明成了 `std::atomic<int>`，包含它的任意表达式就自动变成了整体原子事务。
+
+### 4. [基础必答] 什么样的类型 `T` 可以放进 `std::atomic<T>`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`T` 必须是**可平凡复制（Trivially Copyable）**的类型，且不能包含自定义的拷贝 移动 赋值或析构函数等复杂语义（如 `std::string` `std::vector` 不能直接放进 `std::atomic`）。
+> - **原理解释**：因为 `std::atomic<T>` 需要按位比较和拷贝对象表示（如 `memcpy` `memcmp` 或硬件 CAS 指令），像包含堆指针管理的类无法安全地只靠按字节替换完成拷贝。需要注意：就算结构体满足 trivially copyable，如果其大小超过硬件原生支持的原子宽度（如超过 8 字节或 16 字节），`std::atomic<T>` 仍然能编译通过，但标准库底层可能会静默退化为**内部哈希锁表**保护（可用 `is_lock_free()` 检测）。
+> - **常见误区**：以为 `std::atomic<BigStruct>` 一定无锁；很多时候它只是“编译过了”，性能却比显式 `std::mutex` 更差。
+
+### 5. [机制追问] “阻塞（Blocking）”“无锁（Lock-Free）”“无等待（Wait-Free）”三者是什么关系？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：它们描述的是多线程并发进度保证（Progress Guarantee）：无等待强于无锁，无锁强于阻塞。
+> - **原理解释**：**阻塞**（如互斥锁）下如果持锁线程被操作系统挂起，其他线程可能都无法推进。**无锁（Lock-Free）**保证只要有线程持续运行，整个系统在有限步内**至少有一个线程**能取得进展（如典型的 CAS 循环，单个线程可能反复重试但全局必有推进）。**无等待（Wait-Free）**更严格，保证**每一个线程**都能在有限步内完成自己的操作，不会饿死（例如 `fetch_add` 在支持硬件原子加的平台上）。
+> - **常见误区**：把“代码里没写 `std::mutex`”等同于无锁；如果手写一个 `while (flag.exchange(true))` 自旋锁，虽然没用 `mutex`，但它本质上仍是**阻塞**的（持锁者挂起则全员卡死）。
 
 <!-- cs-navigation-start -->
 ---

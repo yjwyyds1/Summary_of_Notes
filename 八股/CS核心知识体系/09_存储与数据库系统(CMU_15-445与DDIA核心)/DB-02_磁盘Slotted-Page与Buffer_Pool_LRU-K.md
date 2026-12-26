@@ -33,7 +33,7 @@ tags:
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
 
-关系型数据库（MySQL、PostgreSQL）以固定大小的 **Page（4KB / 8KB / 16KB）** 作为磁盘与内存交换的最小单位。如果直接用最朴素的方式设计页内布局和内存缓存，会立刻撞上三堵南墙：
+关系型数据库（MySQL、PostgreSQL）以固定大小的 **Page（4KB 8KB 16KB）** 作为磁盘与内存交换的最小单位。如果直接用最朴素的方式设计页内布局和内存缓存，会立刻撞上三堵南墙：
 
 1. **痛点一：变长记录删除或更新后，外部索引指针怎么保证不失效？**
    - 如果在页内从头到尾顺序紧密排列 `VARCHAR` 变长记录，一旦删除中间一条记录（如 50B），或者把一条 20B 记录改成 80B，就必须在页内搬移其他记录来消除空洞。
@@ -42,7 +42,7 @@ tags:
 
 2. **痛点二：一次全表扫描路过，为什么会把内存里的核心热数据全部挤出去？**
    - 如果用传统 **LRU（最近最少使用）** 管理内存缓冲池（Buffer Pool），某后台报表执行一次 `SELECT * FROM big_log` 全表扫描，瞬间读入数万个“这辈子只看一眼”的冷页。
-   - 因为冷页的“最后一次访问时间”最新，它们会霸占 LRU 链表头部，把真正高频访问的订单/用户热页全部踢出内存（即 **Sequential Flooding 顺序洪泛污染**）。
+   - 因为冷页的“最后一次访问时间”最新，它们会霸占 LRU 链表头部，把真正高频访问的订单 用户热页全部踢出内存（即 **Sequential Flooding 顺序洪泛污染**）。
    - **LRU-K 的核心思路**：不再看“最近第 1 次访问时间”，而是考察**“倒数第 $K$ 次访问时间”（Backward K-Distance）**。没被访问满 $K$ 次的页统一视为“未转正试用期（距离为 $+\infty$）”，淘汰时优先把只碰过 1 次的扫描冷页踢走。
 
 3. **痛点三：操作系统已经有 Page Cache 和 `mmap` 了，数据库为什么还要费劲自建 Buffer Pool？**
@@ -86,7 +86,7 @@ flowchart TD
     end
 ```
 
-| 物理区域 | 字节偏移范围（以 8KB = `0x2000` 页为例） | 字段位宽 / 单元结构 | 生长方向与核心职责 |
+| 物理区域 | 字节偏移范围（以 8KB = `0x2000` 页为例） | 字段位宽 单元结构 | 生长方向与核心职责 |
 | :--- | :--- | :--- | :--- |
 | **Page Header** | `0x0000 ~ 0x000B`（12B 示例头） | `page_lsn` (8B) + `slot_count` (2B) + `free_end` (2B) | 固定于页首，记录最新修改 LSN、槽位数与空闲区上界 |
 | **Slot Array** | `0x000C ~ lower` | 每个 `Slot` 4B：`offset` (2B) + `length` (2B) | **向高地址（右）顺序追加**，维护 `slot_id -> 页内偏移` 间接映射 |
@@ -153,7 +153,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- |
 | **传统 LRU (即 LRU-1)** | 最后 1 次访问时间戳 | 极差（一次全扫清空热数据） | $O(1)$ 哈希表 + 双向链表 | 简单键值内存缓存 |
 | **Clock (Second-Chance)** | 环形指针扫描 + 1-bit 引用位 | 较弱 | $O(1)$ 均摊，无链表中心锁竞争 | PostgreSQL Shared Buffers |
-| **LRU-K (如 LRU-2)** | 倒数第 $K$ 次访问时间戳 | **极强**（$<K$ 次距离为 $+\infty$） | 需记录每个页最近 $K$ 次历史 | CMU 15-445 BusTub / SQL Server |
+| **LRU-K (如 LRU-2)** | 倒数第 $K$ 次访问时间戳 | **极强**（$<K$ 次距离为 $+\infty$） | 需记录每个页最近 $K$ 次历史 | CMU 15-445 BusTub SQL Server |
 | **Midpoint Insertion LRU** | 新页入链表 5/8 冷区，够时间再访问才升热区 | **极强** | $O(1)$ 链表操作 + 停留时间阈值 | **MySQL InnoDB Buffer Pool** |
 
 > [!note]- 🔎 进阶拓展：PostgreSQL `pageinspect` 透视真实数据页 & Doublewrite 双写缓冲
@@ -164,32 +164,39 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数
 
-> [!note] 本章实现为**纯标准库、跨平台**内存 Slotted-Page 与 LRU-K 替换器（未直接调用 `O_DIRECT`/`fsync` 磁盘 I/O）；文中顺带提到的 PostgreSQL `pageinspect` 扩展 SQL 也一并列出。
+> [!note] 本章为纯标准库内存 Slotted-Page 与 LRU-K 替换器（未直接调用 `O_DIRECT` `fsync`）。通用容器与基础接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-### 头文件与 API 速查表
+### `alignas(Header)` 与 `std::memcpy`
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::deque<uint64_t>`（`push_back`/`pop_front`/`front`/`size`/`empty`） | `<deque>`（C++11） | 双端队列，保存每个缓冲帧最近最多 `K` 次访问的时间戳。`push_back` 与 `pop_front` 均为 `O(1)`。 | 比 `std::vector` 更适合定长滑动历史窗口（`vector` 头部删除是 `O(N)`）。 |
-| `std::unordered_map<int, Frame>`（`[]`/`erase`） | `<unordered_map>`（C++11） | `frame_id -> Frame` 哈希表映射。`erase(best)` 按键移除被驱逐帧（返回删除个数 `0`/`1`）。 | `RecordAccess`/`SetEvictable` 允许用 `frames_[fid]` 隐式建项；但只读查询是否存在必须用 `find()` / `contains()`(C++20)。 |
-| `std::memcpy(dst, src, n)` | `<cstring>`（C++98） | 把记录字节拷入 Slotted-Page 原始页缓冲 `data_ + free_end`。 | 源/目标不可重叠；避免通过 `reinterpret_cast` 写未对齐记录触发 UB。 |
-| `alignas(Header)` | 语言关键字（C++11） | 强制原始字节数组 `data_[PAGE_SIZE]` 按 `Header` 的对齐要求对齐，保证 `reinterpret_cast<Header*>(data_)` 合法。 | 未加 `alignas` 的 `uint8_t[]` 默认只有 1B 对齐。 |
-| `uint8_t` / `uint16_t` / `uint64_t` / `UINT64_MAX` | `<cstdint>`（C++11） | 固定位宽无符号页内偏移/时间戳与最大值哨兵（`UINT64_MAX`）。 | `uint16_t` 加法易回绕溢出！空间检查必须写成 `free_end >= next_slot_end && (free_end - next_slot_end) >= need`。 |
-| `assert(expr)` | `<cassert>`（C++98） | 验证 `sid < slot_count`、`s->length > 0` 与实验预期结果。 | 开启 `-DNDEBUG` 编译时会被移除，不可承载副作用或生产安全校验。 |
-| `std::string` / `const auto& [fid, f]` | `<string>` / C++17 结构化绑定 | `std::string(ptr, len)` 从页内原始字节构造返回值；结构化绑定直接解包 `unordered_map` 键值对。 | 构造返回串必须带 `len`（槽位内记录不存末尾 `'\0'`）。 |
+保证原始字节数组按 `Header` 对齐并安全拷贝记录字节：
 
-### 命令与 SQL 关键语法拆解表
+```cpp
+#include <cstring>
 
-| 命令 / 参数 / SQL 关键字 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/db-02 && cd ~/cs-lab/db-02` | `-p` 递归创建目录已存在不报错；`&&` 成功后进入。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra db02_storage.cpp -o db02_storage` | `-std=c++20` 启用 C++20（结构化绑定亦兼容 `-std=c++17`）；`-O2` 二级优化；`-Wall -Wextra` 严格警告（捕捉无符号比较等隐患）；`-o db02_storage` 输出名。 | — |
-| `./db02_storage` | 运行当前目录可执行文件，核对 `free=215B` 与 LRU-2 淘汰顺序 `2 -> 3 -> 1`。 | — |
-| `CREATE EXTENSION pageinspect;` / `SELECT lower, upper, special, pagesize FROM page_header(get_raw_page('users', 0));` | PostgreSQL 官方扩展 SQL（本章进阶拓展提及）：直接查看真实 8KB 堆页 `lower`（槽尾）/`upper`（数据头）双端指针。 | 需连接到真实 PostgreSQL 库并具扩展安装权限（`pageinspect` 为 contrib 扩展，通常无需额外安装软件包）。 |
+alignas(Header) uint8_t data_[PAGE_SIZE]{}; // 避免只有 1B 对齐
+std::memcpy(data_ + free_end, rec.data(), rec.size());
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- 头文件：`<cstring>`（C++98），`alignas` 为 C++11 关键字。
+- 易错点：源与目标区间不可重叠；`uint16_t` 偏移加法易回绕溢出，空间检查须写成 `free_end >= next_slot_end && (free_end - next_slot_end) >= need`；构造返回 `std::string(ptr, len)` 必须带 `len`（槽位内记录不存末尾 `'\0'`）。
+
+### `std::deque` 与 `std::unordered_map`（LRU-K）
+
+- `std::deque<uint64_t>`（`<deque>` C++11）：保存每个缓冲帧最近最多 `K` 次访问的时间戳，首尾增删均为 `O(1)`，比 `std::vector` 更适合定长滑动历史窗口。
+- `std::unordered_map<int, Frame>`（`<unordered_map>` C++11）：`erase(best)` 移除被驱逐帧；只读查询须用 `find()` 或 C++20 `contains()`。遍历时用 C++17 结构化绑定 `const auto& [fid, f]`。
+- 其余 `uint8_t` `uint16_t` `uint64_t` `UINT64_MAX`（`<cstdint>`）与 `assert`（`<cassert>`，`-DNDEBUG` 下会移除）见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
+
+### 本章编译命令与 PostgreSQL 拓展 SQL
+
+```bash
+mkdir -p ~/cs-lab/db-02 && cd ~/cs-lab/db-02
+g++ -std=c++20 -O2 -Wall -Wextra db02_storage.cpp -o db02_storage
+./db02_storage
+```
+
+- 拓展 SQL（需真实 PostgreSQL 库及扩展安装权限）：`CREATE EXTENSION pageinspect;` 后执行 `SELECT lower, upper, special, pagesize FROM page_header(get_raw_page('users', 0));`，可直接查看真实 8KB 堆页的槽尾 `lower` 与数据头 `upper` 双端指针。
 
 ---
 
@@ -546,6 +553,50 @@ Page* BufferPoolManager::FetchPage(page_id_t pid) {
 > 3. **Midpoint Insertion（冷热分区 LRU）**：InnoDB 把 LRU 链表按 `5:3` 切为 `young`（前 5/8 热区）和 `old`（后 3/8 冷区）。任何从磁盘新读入的数据页，只允许插在 `old` 区头部（即链表 5/8 处的中点）；只有当该页在 `old` 区存活时间超过 `innodb_old_blocks_time`（默认 `1000ms`）后**再次被访问**，才会晋升到 `young` 热区头部。全表扫描的冷页在 1 秒内只会被扫过一次，很快就会从 `old` 区尾部被淘汰，无法污染前 5/8 的热区。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 数据库为什么不直接把数据按“一条记录一个文件”交给操作系统管理，而要自己按“页（Page）”和 Buffer Pool 管理？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：操作系统不知道数据库的访问模式、事务刷盘顺序和锁语义；自建 **Buffer Pool + 固定大小页**（如 16KB）才能精准控制缓存淘汰、WAL 刷盘先后和并发闩（Latch）。
+> - **原理解释**：OS Page Cache 默认的 LRU 很容易被一次全表扫描冲刷掉热点索引页，且 `write()` 后何时真正落盘由内核决定，无法保证“日志页必须先于脏数据页落盘”的 WAL 协议。数据库自己管理缓冲池后，还能实现 `pin`（固定正在使用的页不被驱逐）和脏页批量异步刷盘。
+> - **常见误区**：误以为开启了操作系统文件缓存就等于数据库不需要缓冲池，或者同时把 Buffer Pool 和 OS Page Cache 撑满导致**双重缓存（Double Buffering）**浪费一半内存。
+
+### 2. [基础必答] 为什么磁盘数据库要采用 Slotted-Page（槽页）结构，而不是简单地把记录从页头往后紧凑排列？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Slotted-Page 把**对外逻辑定位（`page_id` + `slot_id`）**与**页内物理偏移量**解耦，允许记录在页内自由搬迁紧缩而无需更新外部索引指针。
+> - **原理解释**：页头向右增长存“槽位数组（记录每条 tuple 的起始偏移和长度）”，页尾向左增长存实际变长记录数据。当某条记录被删除后，页内碎片紧缩时只需挪动数据区并修改对应 slot 里的偏移量，外部的二级索引或锁表只要保存 `RecordID = (page_id, slot_id)` 就依然有效。
+> - **常见误区**：以为删掉一条记录后可以把后面的记录整体前移并把 slot 数组也一起左移缩下标——这样会导致外部引用该页的所有指针全部指错记录。
+
+### 3. [易混辨析] 传统 LRU 淘汰算法为什么容易发生“顺序洪泛（Sequential Flooding / 缓存污染）”，LRU-K 怎么解决它？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：传统 LRU 只要一个冷页被访问 **1 次**就把它放到热端，一次全表扫描会把所有真正的热点页全挤出去；**LRU-K** 根据页的**倒数第 $K$ 次访问时间**（如 $K=2$）做淘汰，只读 1 次的冷页不会立刻霸占热端。
+> - **原理解释**：LRU-K 为每个页记录最近 $K$ 次访问的时间戳（不足 $K$ 次的页距离记为 $+\infty$）。因此偶发的全表扫描页因为访问次数不足 $K$ 次，在需要驱逐时会被优先淘汰，从而保护了反复被命中的热点索引页。
+> - **常见误区**：把 LRU-K 误解成“访问频率越高越不淘汰的 LFU”——LFU 容易让历史上很热但现在早已过气的旧页赖在内存里不走，而 LRU-K 依然靠时间戳保留时效性。
+
+### 4. [机制追问] Buffer Pool 中 `pin_count`（固定计数）和 `is_dirty`（脏页标记）各自负责什么？如果一个脏页 `pin_count > 0` 能被淘汰吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`pin_count` 表示**当前有多少个线程正在读或写这个页**；`is_dirty` 表示该页自读入内存后**是否被修改过**；只要 `pin_count > 0` 就**绝对不能**被驱逐淘汰。
+> - **原理解释**：淘汰一个页意味着覆盖该内存帧里的数据。如果某个查询线程还在持有指向该页内容的指针（`pin_count > 0`），此时驱逐它会导致线程读到另一张表的数据甚至内存崩溃。只有 `pin_count == 0` 的帧才允许进入可淘汰列表；若同时 `is_dirty == true`，淘汰前必须先将其写回磁盘（并确保对应 WAL 已刷盘）。
+> - **常见误区**：只记“脏页刷盘”却漏记“必须先 `unpin` 才能淘汰”，或者查询提前返回异常路径时忘记调 `unpin`，导致 Buffer Pool 逐渐全部被锁死，报 `no free frames`。
+
+### 5. [易混辨析] 顺序 I/O 和随机 I/O 的性能差距为什么那么大？即使换了 SSD 也要尽量减少随机小写吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：机械硬盘（HDD）受制于磁头寻道和盘片旋转，顺序 I/O 可比随机 I/O 快几十上百倍；即便换用 SSD，随机小写仍会引发**写放大（Write Amplification）**和垃圾回收开销，因此顺序追加依然显著更优。
+> - **原理解释**：数据库架构的核心矛盾之一就是减少磁盘随机访问——B+ 树靠大页（16KB）和高扇出尽量降低树高以减少随机读；WAL 日志和 LSM-Tree 则把随机修改转换成磁盘末尾的顺序追加写，从而压榨出极高的写吞吐。
+> - **常见误区**：以为“现在服务器全是 NVMe SSD 了，顺序写和随机写已经没有任何区别”。
 
 ## 六、本课通关打卡
 

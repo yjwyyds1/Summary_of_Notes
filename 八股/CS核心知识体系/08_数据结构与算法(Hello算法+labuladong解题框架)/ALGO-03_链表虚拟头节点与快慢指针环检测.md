@@ -123,7 +123,7 @@ flowchart TD
 
 ### 2.4 链表高频双指针题型对比表
 
-| 高频题型 | 核心指针技巧 | 循环继续条件 | 时间 / 空间 | 关键防错细节 |
+| 高频题型 | 核心指针技巧 | 循环继续条件 | 时间 空间 | 关键防错细节 |
 | :--- | :--- | :--- | :--- | :--- |
 | **删除倒数第 $n$ 个节点** | 栈上 `dummy` + `fast` 先走 $n + 1$ 步 | `fast != nullptr` | $O(N) / O(1)$ | 起步点设为 `&dummy`，停下时 `slow` 正好在目标前驱 |
 | **寻找链表中点** | `slow` 走 1 步、`fast` 走 2 步 | `fast && fast->next` | $O(N) / O(1)$ | 链表归并排序切分时需停在偏左中点防止死递归 |
@@ -139,30 +139,72 @@ flowchart TD
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-### 1. 头文件与 C++ 接口速查表
+本课用到的 `vector`、`list`、`assert`、`std::cout` 和 `explicit` 见 [[ALGO-01_复杂度均摊分析与循环不变量]]。编译参数和目录命令也可回看该课的实验步骤。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::vector<ListNode>`（`reserve` / `emplace_back` / `push_back` / `operator[]` / `==`） | `<vector>`（C++98；`emplace_back` 为 C++11） | 本课用 `vector` 作对象池存放 `ListNode`，`reserve(5)` 锁定内存防止扩容 | **生死红线**：把节点地址 `&pool[i]` 存进 `next` 指针前必须先 `reserve` 足够容量；否则 `emplace_back` 搬迁内存会让全部旧 `next` 变悬垂指针 |
-| `assert(expr)` | `<cassert>`（C++98） | 运行期断言，检查 `fast != nullptr`、返回值与预期节点一致 | 加 `-DNDEBUG` 会被移除；检查指针空值时仍应依赖逻辑短路 `fast && fast->next` |
-| `std::cout` | `<iostream>`（C++98） | 标准输出流，打印节点值序列 | 链表遍历输出 `p->val` 后记得用 `'\n'` 换行 |
-| `std::list<T>` / `std::unordered_set<T>`（正文对照） | `<list>` / `<unordered_set>`（C++98 / C++11） | 正文用于对比：堆节点 Pointer Chasing 缓存惩罚，以及 $O(N)$ 哈希判环方案 | Floyd 快慢指针将判环空间从 `unordered_set` 的 $O(N)$ 压到 $O(1)$；工程顺序存储首选 `vector` |
-| `explicit` / `nullptr` | C++ 语言关键字（C++11 起支持 `nullptr`） | `explicit` 禁单参构造隐式转换；`nullptr` 为类型安全的空指针字面量 | 绝不再用 `NULL` 或整数 `0` 表示空指针（重载时易误配整型） |
-| 栈对象 `ListNode dummy(0, head)` vs `new`/`delete` | C++ 核心语法 | 栈上局部对象随函数返回自动销毁，零堆分配、零泄漏 | 排雷：`delete cur` 后不可再读 `cur->next`，必须在覆写或释放前先存 `nxt = cur->next` |
+### 提前为节点池预留容量
 
-### 2. 命令与参数拆解表
+下面的完整程序使用 `<vector>`，以 C++17 编译。先创建所有节点，再把节点地址连起来。
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/algo03-linked-list && cd ...` | 递归创建目录并进入；`-p` 已存在时不报错 | Windows PowerShell 5.1 下请用 `;` 替代 `&&` |
-| `g++ -std=c++20 -O2 -Wall -Wextra` | C++20 编译、二级优化、开启常见与额外告警 | 帮助捕获未初始化成员与隐式类型转换 |
-| `-g -fsanitize=address,undefined` | `-g` 写入行号；ASan 捕获 `heap-use-after-free` 与越界，UBSan 捕获空指针解引用等未定义行为 | 实验 3 去掉 `pool.reserve(5)` 时 ASan 可当场抓出悬垂指针访问 |
-| `-o exp1 && ./exp1` | 指定生成可执行文件名，编译成功后再运行 | 若使用 `exp1`、`exp2`、`exp3` 不同输出名，便于反复对照 |
+```cpp
+#include <cassert>
+#include <vector>
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+struct Node {
+    int value;
+    Node* next = nullptr;
+};
+
+int main() {
+    std::vector<Node> pool;
+    pool.reserve(2);
+    pool.push_back(Node{10});
+    pool.push_back(Node{20});
+    pool[0].next = &pool[1];
+    assert(pool[0].next->value == 20);
+}
+```
+
+`reserve(2)` 为两个节点预留空间，`&pool[1]` 取第二个节点的地址。后续增加元素超过容量可能触发重新分配，已有指针和引用随之失效。安全使用时应确认地址建立后，容器不会再发生使地址失效的操作。
+
+### `std::unordered_set` 记录走过的节点
+
+`<unordered_set>` 从 C++11 起提供无序集合。将下面的语句放在上一程序的 `main` 中，并在文件开头加入 `#include <unordered_set>`。
+
+```cpp
+std::unordered_set<Node*> visited;
+Node* current = &pool[0];
+bool first_visit = visited.insert(current).second;   // true
+bool second_visit = visited.insert(current).second;  // false
+```
+
+`insert` 返回一对值，`second` 表示这次是否插入了新元素。遍历链表时如果节点地址已经出现过，就能判定遇到环。这个办法需要额外空间，快慢指针判环使用常数额外空间。
+
+### `nullptr` 表示空指针
+
+```cpp
+Node* current = nullptr;
+if (current != nullptr && current->next != nullptr) {
+    // 只有 current 非空才会计算右侧条件
+}
+```
+
+此片段沿用上面的 `Node` 类型，并另放在一个函数内。`nullptr` 是 C++11 的空指针字面量。`&&` 从左向右短路，空指针不会被右侧解引用。
+
+### 在销毁节点前保存下一跳
+
+假设 `current` 指向由 `new Node` 创建的节点，可以这样释放。
+
+```cpp
+Node* next = current->next;
+delete current;
+current = next;
+```
+
+`delete` 后不能再读原节点的 `next`，所以先保存地址。示例中 `pool` 内的节点由 `vector` 管理，不能逐个 `delete`；函数内的局部哑节点也随作用域结束自动销毁。
+
+本节对照了 [vector::reserve](https://en.cppreference.com/w/cpp/container/vector/reserve) 和 [unordered_set::insert](https://en.cppreference.com/w/cpp/container/unordered_set/insert)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 我们将单链表三大高频难题拆分为 **3 个独立最小可运行实验**，每学透一个技巧就单独编译验证一次。
@@ -399,7 +441,7 @@ g++ -std=c++20 -g -fsanitize=address,undefined exp3_floyd_cycle.cpp -o exp3 && .
   ```
 - **原因说明**：哨兵节点只在当前函数栈帧内存活，栈上构造天然具备 RAII 异常与多分支返回安全性。
 
-### 4.3 踩坑 3：销毁或反转节点时先 `delete`/改指向，再读取 `cur->next`
+### 4.3 踩坑 3：销毁或反转节点时先 `delete` 改指向，再读取 `cur->next`
 
 - ❌ **错误写法**：
   ```cpp
@@ -444,6 +486,50 @@ g++ -std=c++20 -g -fsanitize=address,undefined exp3_floyd_cycle.cpp -o exp3 && .
 >    3. **都非空**：若 `loop1 == loop2`，把 `loop1` 当虚拟终点套用追问 2 即可；若 `loop1 != loop2`，让游标从 `loop1->next` 绕环走一圈，能碰到 `loop2` 说明共用同一环（相交），碰不到则是两个独立环（不相交）。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 链表题中为什么经常引入虚拟头节点（Dummy Node / 哨兵节点）？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：虚拟头节点让原链表的**真实头节点拥有了一个合法的前驱节点**，从而把“删改头节点”和“删改普通节点”合并成同一套逻辑。
+> - **原理解释**：如果不加虚拟头节点，在删除值为 `target` 的节点、合并两个有序链表、两两交换节点等题目中，头节点本身可能被删掉或替换，必须单独写 `if (head == nullptr)` 或 `if (head->val == target)`。在前面挂一个 `ListNode dummy(0, head);` 后，统一操作 `cur->next`，最后返回 `dummy.next` 即可。
+> - **常见误区**：在堆上 `new ListNode(0)` 却忘记 `delete` 导致内存泄漏。在 C++ 中优先把 `dummy` 定义为**栈上局部对象**，函数返回时自动析构回收。
+
+### 2. [基础必答] 快慢指针判环（Floyd 判圈算法）中，如果快指针一次走 2 步、慢指针一次走 1 步，它们一定会在环内相遇吗？会不会跳过？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**一定会在环内相遇，绝不会跳过**。
+> - **原理解释**：当慢指针进入环后，快指针必然也在环内。此时以慢指针为参照系，快指针每轮相对慢指针前进 `2 - 1 = 1` 步。由于相对距离每次严格减 1，且环长度有限，距离必然归零，不会出现“一步跨过”的情况。
+> - **常见误区**：误以为“快指针走得越快越好”。如果快指针每次走 3 步、慢指针走 1 步，相对速度为 2；在环长为偶数且初始距离为奇数时，二者可能会永远错开或需要绕多圈才能相遇。
+
+### 3. [机制追问] 快慢指针相遇后，如何证明“一个指针回到头节点、另一个留在相遇点，同速前进必在环入口相遇”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：利用快指针路程是慢指针的 2 倍，可推出**头到入口的距离等于相遇点沿环走回入口的距离（加整数圈）**。
+> - **原理解释**：设头节点到环入口距离为 $a$，入口到相遇点距离为 $b$，环剩余弧长为 $c$（环长 $L = b + c$）。首次相遇时，慢指针走了 $a + b$，快指针走了 $a + b + kL$（$k \ge 1$ 为多绕的圈数）。由 $2(a + b) = a + b + kL$ 化简得 $a = kL - b = (k - 1)L + c$。因此两指针同时以步长 1 分别从头节点与相遇点出发，走 $a$ 步后必定在环入口相遇。
+> - **常见误区**：忘记快指针在环内可能已经转了不止一圈（漏掉 $kL$），导致公式推导只对“环很大”的特例成立。
+
+### 4. [基础必答] 如何一次性找单链表的倒数第 $k$ 个节点？要注意哪些边界？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：使用**前后指针拉开固定间距 $k$**，只需遍历链表一遍（$O(N)$ 时间、$O(1)$ 空间）。
+> - **原理解释**：让 `fast` 先走 $k$ 步（途中若提前遇到 `nullptr`，说明链表长度不足 $k$，直接返回空）；然后 `fast` 与 `slow` 同步每次走 1 步，直到 `fast == nullptr`，此时 `slow` 恰好停在倒数第 $k$ 个节点。若是“删除倒数第 $k$ 个节点”，则应让 `slow` 从虚拟头节点 `dummy` 出发并多拉开 1 步，方便停在待删节点的前驱。
+> - **常见误区**：不检查 `k <= 0` 或 `k` 大于链表长度就直接解引用 `fast->next`，引发空指针崩溃。
+
+### 5. [易混辨析] 反转单链表的迭代法和递归法有什么区别？工程代码通常选哪一种？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：迭代法用三个指针 `prev cur next` 原地改指针，空间 $O(1)$；递归法代码更短但占用 $O(N)$ 调用栈，**工程中首选迭代法**。
+> - **原理解释**：迭代法的核心顺序是先保存 `ListNode* next = cur->next;`，再执行 `cur->next = prev;`（反转指针），然后整体右移 `prev = cur; cur = next;`。递归法在极端长链表（如几十万个节点）上可能直接触发栈溢出（Stack Overflow）。
+> - **常见误区**：反转时先改了 `cur->next = prev` 却没提前保存原 `cur->next`，导致后续整条链表断链丢失。
 
 ## 六、本课通关打卡
 

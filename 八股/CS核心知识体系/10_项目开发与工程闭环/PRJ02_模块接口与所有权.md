@@ -75,31 +75,94 @@ main 拥有 line
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-> 本课为模块边界与所有权设计课（无独立内嵌 `#include` 代码块），下表对应正文引用的 `实验工程/include/kv.hpp`、`src/kv.cpp`、`src/cli.cpp` 中核心标准库接口与测试入口。
+本课结合 `实验工程/include/kv.hpp`、`src/kv.cpp` 和 `src/cli.cpp` 解释对象所有权。`std::optional` 和异常基础见 [[PRJ01_需求与验收]]，`std::unordered_map` 的查找见 [[ALGO-02_数组前缀和差分与双指针滑动窗口]]。
 
-### 1. 头文件与 C++ 接口速查表
+### `std::string_view` 借用输入，`std::string` 持有副本
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::string_view` | `<string_view>`（C++17） | 非拥有式字符串只读视图（指针 + 长度），供 `parse(line)` 零拷贝读取输入 | **致命坑**：绝不能把指向复用缓冲区 `line` 的 `string_view` 放进 `history` 或作为返回值跨行保存，否则悬垂/内容被覆盖 |
-| `std::string` | `<string>`（C++98） | 拥有自身字符缓冲区的字符串，供 `Request` / `Result` / `Record` 独立持有寿命 | 当需要跨作用域或异步保存数据时，应从 `string_view` 拷贝为 `std::string` |
-| `std::optional<std::string>` | `<optional>`（C++17） | 保留“成功且值为 `-`”与“`NOT_FOUND` 无值”的语义差异 | 文本协议用 `-` 占位，程序内部必须配合状态码 `Code` 与 `optional` 双重区分 |
-| `std::unordered_map`（`.swap()`） | `<unordered_map>`（C++11） | 存放业务 `data` 与去重 `history`；在副本准备完成后执行 `swap` 提交 | 默认分配器下 `swap` 不抛异常，保证单线程进程内两表切换原子性；但它**不提供跨线程同步或磁盘持久化** |
-| `std::invalid_argument` | `<stdexcept>`（C++98） | `Store(config)` 构造函数检测到上下限非法时抛出，拒绝生成半合法对象 | 符合 C++ Core Guidelines“构造即建立不变量”原则 |
-| `CommitGate` 回调 | 工程接口（`include/kv.hpp`） | 提交前钩子函数；返回 `false` 丢弃副本并返回 `FAULT` | 调用前提是**非重入**：不可在回调内再次调用 `Store::apply` |
+```cpp
+#include <cassert>
+#include <string>
+#include <string_view>
 
-### 2. 命令与参数拆解表
+int main() {
+    std::string line = "GET";
+    std::string_view view = line;
+    std::string saved(view);
+    line[0] = 'S';
+    assert(view == "SET");
+    assert(saved == "GET");
+}
+```
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `ctest --test-dir $build -R 'core.operations'` | 在 `$build` 构建目录按正则 `-R` 筛选并运行单元测试 `core.operations` | `-R` 为正则匹配，写完整前缀/边界避免误跑多余用例 |
-| `core.idempotency` / `core.fault` | 分别验证同 ID 重放与载荷冲突判定、提交前 `CommitGate` 拒绝不污染原状态 | 建议配合 `--output-on-failure` 在失败时直接打印断言原因 |
-| 英文 `TEMP` 副本验证 | 排查 `same_payload` 改动时仅改 TEMP 副本，不污染仓库共享源码 | 若直接修改 `src/` 未同步镜像，校验脚本 `source.mirrors` 会报错 |
+`<string_view>` 从 C++17 提供只读视图。`view` 指向 `line` 的字符，因此修改原字符串会改变它看到的内容；`saved` 拥有自己的副本。原字符串销毁、重分配或被复用后，不能再依赖旧视图保留原请求。工程中的 `parse(line)` 借用输入，生成的 `Request` 保存自己的字符串。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `std::optional<std::string>` 区分空值和文字
+
+```cpp
+#include <cassert>
+#include <optional>
+#include <string>
+
+int main() {
+    std::optional<std::string> found = "-";
+    std::optional<std::string> missing = std::nullopt;
+    assert(found && *found == "-");
+    assert(!missing);
+}
+```
+
+第一个变量有值，值恰好是字符 `-`；第二个变量没有值。工程的 `Result` 同时用状态码和 `optional` 表示结果，格式化文本时的占位符不应覆盖这种区别。
+
+### `unordered_map::swap` 交换两份状态
+
+```cpp
+#include <cassert>
+#include <string>
+#include <unordered_map>
+
+int main() {
+    std::unordered_map<std::string, int> active{{"a", 1}};
+    auto staged = active;
+    staged["a"] = 2;
+    active.swap(staged);
+    assert(active.at("a") == 2);
+    assert(staged.at("a") == 1);
+}
+```
+
+`swap` 交换两个映射的内容。工程先准备候选数据和历史记录，再完成提交。在工程当前使用的默认分配器等类型条件下，两次交换不抛异常；这套单线程提交安排本身不提供线程同步或持久化。
+
+### `std::invalid_argument` 拒绝无效配置
+
+```cpp
+#include <stdexcept>
+int capacity = 0;
+if (capacity <= 0) {
+    throw std::invalid_argument("capacity out of range");
+}
+```
+
+片段需放入函数中，并由调用方捕获异常。`<stdexcept>` 的 `invalid_argument` 表示参数不满足约定。`Store` 构造函数在配置无效时抛出该异常。
+
+### `CommitGate` 模拟提交前失败
+
+```cpp
+using CommitGate = std::function<bool()>;
+```
+
+工程中的类型别名来自 `<functional>`。回调返回 `false` 时，`Store::apply` 丢弃候选状态并返回 `FAULT`。回调不能重新调用同一个 `Store::apply`。在测试 `core.fault` 中可以观察拒绝后旧数据是否保留。
+
+### 运行指定核心测试
+
+```powershell
+ctest --test-dir $build -R '^core\.operations$' --output-on-failure
+```
+
+`ctest` 运行构建目录注册的测试，`--test-dir` 指向构建目录，`-R` 用正则筛选测试名。`^` 和 `$` 限定完整名称，`\.` 匹配点号。`--output-on-failure` 在失败时显示测试输出。将名称换为 `core\.idempotency` 或 `core\.fault` 可分别验证重放和故障注入。
+
+本节对照 [std::string_view](https://en.cppreference.com/w/cpp/string/basic_string_view) 和 [unordered_map::swap](https://en.cppreference.com/w/cpp/container/unordered_map/swap)，2026-12-24 核验。
 
 ---
-
 ## 动手步骤
 
 1. 依次阅读 `include/kv.hpp`、`src/kv.cpp`、`src/cli.cpp` 及各自同名 md。画出谁拥有 Request、谁拥有 Store，标出所有借用。
@@ -107,13 +170,13 @@ main 拥有 line
 3. 在临时练习副本中增加一个合法 key 值为 `-` 的 GET 场景，证明不能把文本 `-` 本身当作不存在。
 4. 阅读 `core.fault`：先让 gate 拒绝新 SET，再允许同 ID 重试。逐次记录 data/history 的大小。随后拒绝更新与删除，核对旧值还在。
 5. 找到 `same_payload`，解释为什么同时比较操作、key、value。把其中一个比较在 TEMP 副本里删掉，运行 `core.idempotency`，观察测试是否抓到错误，然后恢复。
-6. 写出未来接入 TCP 的最小改动表：新建传输层解析/分帧与连接管理，复用 Request/Result/Store；同时给 Store 增加完整串行化策略。不要直接让多个 worker 无锁调用同一 Store。
+6. 写出未来接入 TCP 的最小改动表：新建传输层解析 分帧与连接管理，复用 Request/Result/Store；同时给 Store 增加完整串行化策略。不要直接让多个 worker 无锁调用同一 Store。
 
 ## 验收
 
 你应能在不读 main 的情况下说清楚 apply 的结果、失败和寿命约定；应能解释“单张 unordered_map 的操作是安全的”为什么不足以证明整个业务安全。`core.operations`、`core.idempotency`、`core.fault` 均通过，且镜像检查能比较全部注释与代码。
 
-将模块图给同学看，让他指出在哪里加入 JSON 格式输出。正确落点是边界格式化/适配层，而不是让 Store 开始依赖终端或 JSON 库。
+将模块图给同学看，让他指出在哪里加入 JSON 格式输出。正确落点是边界格式化 适配层，而不是让 Store 开始依赖终端或 JSON 库。
 
 ## 常见错误及修正
 
@@ -130,6 +193,50 @@ main 拥有 line
 
 - [C++ Core Guidelines：I.2、I.11、R.1、E.6](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)：阅读接口、所有权和 RAII 的规则；用自己的对象寿命图解释一次借用为何安全。
 - [WG21 C++17 工作草案 N4659](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2017/n4659.pdf)：按稳定章节名查阅 `[string.view]`、`[container.requirements.general]`、`[unord.map]`。草案是语言依据，指南是工程建议；不要把不断更新的网页草案新增特性当作 C++17 已有能力。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] C++17 中的 `std::string_view`（`<string_view>`）相比 `const std::string&` 有什么优点和致命风险？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::string_view` 只是“**指针 + 长度**”的非拥有视图，切片和传参零拷贝；致命风险是**不延长底层字符串生命周期**，原对象销毁或重新分配后会变成**悬空视图（Dangling View）**。
+> - **原理解释**：传一个字面量 `"hello"` 或 `std::string` 的子串给 `const std::string&` 可能触发临时对象构造和堆内存分配；而 `std::string_view` 只拷贝两个字（通常 16 字节）。但它**不保证以 `\0` 结尾**，也不能直接传给要求 C 字符串的 `fopen` 等接口。
+> - **常见误区**：在函数里返回局部 `std::string` 的 `std::string_view`，或者把解析行缓冲区切出来的 `std::string_view` 直接存进结构体跨越读取周期使用。
+
+### 2. [基础必答] 为什么 C++ 接口设计中应尽量遵循“谁拥有资源，谁负责释放”（RAII）？`std::unique_ptr` 和 `std::shared_ptr`（`<memory>`）怎么选？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：优先使用**独占所有权的 `std::unique_ptr`**（零额外开销，析构自动释放）；只有在生命周期确实需要**多方共同持有且无法确定谁最后结束**时，才使用引用计数的 `std::shared_ptr`。
+> - **原理解释**：`std::unique_ptr` 禁止拷贝只允许移动（`std::move`），从类型系统上强迫设计者想清楚“所有权到底在谁手里”。`std::shared_ptr` 会引入原子引用计数开销，并且双方互相持有 `shared_ptr` 时会产生**循环引用导致内存泄漏**（需用 `std::weak_ptr` 打破环）。
+> - **常见误区**：为了省事把所有对象指针全写成 `std::shared_ptr`，既掩盖了真实的所有权归属，又增加了无谓的原子计数和排查泄漏难度。
+
+### 3. [易混辨析] 函数接口应该直接向 `std::cout` 打印错误文字，还是返回结构化的结果对象？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：核心业务逻辑模块**应该返回结构化结果**（如包含状态码、值或错误信息的 `struct`），把“怎么格式化展示给人类”留给最外层入口（如 CLI 或 HTTP 层）。
+> - **原理解释**：如果核心存储函数里直接 `std::cout << "error\n"`，那么一旦明天要把 CLI 入口换成 TCP 服务、或者在单元测试里断言错误类型，调用方就完全拿不到可编程判断的错误结果，只能去解析脆弱的字符串。
+> - **常见误区**：把业务计算、状态修改和终端打印混写在一个大函数里，导致模块无法复用、也难以写单元测试。
+
+### 4. [机制追问] 在修改多个内存数据结构（例如同时更新 `data` 和 `history` 两张 `std::unordered_map`）时，为什么不能“改完一张再改另一张”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：如果改完第一张表后发生异常或业务校验失败，两张表就会陷入**部分提交的不一致状态**；正确做法是先在临时副本上准备好或先校验完所有条件，最后做**强异常安全的提交（如 Copy-and-Swap）**。
+> - **原理解释**：例如 `std::unordered_map::insert` 可能因内存不足抛出 `std::bad_alloc` 异常。若先改了 `data` 再改 `history` 时失败，后续请求就会看到“数据已经改了、去重历史却没记上”的诡异状态。先拷贝或构造完整新状态，确认全部成功后再通过不抛异常的 `swap` 切换，就能保证“要么全生效、要么全不变”。
+> - **常见误区**：只检查业务参数合法性，忘了容器插入本身在内存紧张或故障注入点上也可能失败。
+
+### 5. [易混辨析] 什么是“头文件依赖最小化”？什么时候用前置声明，什么时候必须 `#include`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：头文件里只包含**定义接口签名所必需**的头文件；只有当类型仅以指针或引用形式出现、编译器不需要知道其内存大小时，才能用**前置声明（Forward Declaration）**代替 `#include`。
+> - **原理解释**：如果某个类成员是值类型 `Foo f;` 或需要继承 `Foo`、调用 `f.bar()`，编译器必须知道 `Foo` 的完整定义，因此必须 `#include "foo.hpp"`。把仅在实现里用到的重型头文件挪到 `.cpp` 文件中，能大幅缩短编译时间并打破循环依赖。
+> - **常见误区**：把所有依赖一股脑全塞进公共 `common.hpp` 里，结果改一行内部注释就引发整个项目全量重编译。
 
 <!-- cs-navigation-start -->
 ---

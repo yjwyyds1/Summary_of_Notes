@@ -46,7 +46,7 @@ tags:
 - **写时复制（Copy-on-Write, CoW）**：`fork()` 时只给父子进程发同一份讲义的“只读权限”；谁只看不改就一直共享，谁先落笔写某页，才单独复印那 **1 页** 给自己改。
 
 > [!summary] ⚡ 核心结论
-> 1. **虚拟承诺 vs 物理兑现**：`malloc()` / `mmap()` 只在内核 `VMA` 划出地址范围，不填页表；首次触碰才触发 **Page Fault** 分配物理页框。
+> 1. **虚拟承诺 vs 物理兑现**：`malloc()` `mmap()` 只在内核 `VMA` 划出地址范围，不填页表；首次触碰才触发 **Page Fault** 分配物理页框。
 > 2. **CoW 靠硬件只读拦截**：`fork()` 复制页表后把可写页表项 `W` 位清零；谁写谁触发异常，物理页引用计数 `> 1` 才拷贝新页，`== 1` 直接恢复 `W=1`。
 > 3. **次缺页 vs 主缺页差十万倍**：纯内存就能解决（零页分配、CoW）叫 **Minor Fault（微秒级）**；要从磁盘 Swap 读回的叫 **Major Fault（毫秒级）**。
 > 4. **工程不用精确 LRU**：每次访存都进内核改链表代价不可接受，工程改用 **Clock（二次机会）** 或 **Linux 双链表 LRU** 抗扫盘污染。
@@ -79,7 +79,7 @@ flowchart TD
 1. **硬件拦截并记录现场**：MMU 发现 `Valid=0` 或违背写权限，立即中止当前指令，把出错的虚拟地址 `VA` 存入专用控制寄存器，然后通过异常向量陷入内核 `do_page_fault()`。
 2. **查内核 VMA 账本判身份**：内核用 `VA` 去当前进程的红黑树 `mm_struct->mmap`（记录所有合法 `VMA` 区间）里查找；若找不到，说明是野指针越界，直接发 `SIGSEGV` 杀掉进程。
 3. **区分三种合法缺页原因**：如果 `VA` 落在合法 `VMA` 内，内核检查是“首次触碰的匿名页”、“`VMA` 可写但 PTE 被临时设为只读的 CoW 页”，还是“PTE 里存着磁盘偏移量的已换出 Swap 页”。
-4. **分配/拷贝并回填页表**：若是首次触碰，向伙伴系统申请 1 个 4KB 空闲物理页并清零（防泄露上一个进程的数据），把物理页号填入 PTE 置 `Valid=1`，刷新本核 TLB。
+4. **分配 拷贝并回填页表**：若是首次触碰，向伙伴系统申请 1 个 4KB 空闲物理页并清零（防泄露上一个进程的数据），把物理页号填入 PTE 置 `Valid=1`，刷新本核 TLB。
 5. **返回用户态重执行原指令**：执行 `iretq`（x86）或 `sret`（RISC-V）回到用户态，**CPU 会重新执行刚才触发异常的那同一条访存指令**；这一次 TLB/页表命中，指令无感成功通过。
 
 ### 2.2 写时复制（CoW）：`fork()` 后父子进程页表如何动态分裂
@@ -101,7 +101,7 @@ flowchart TD
 
 - **精确 LRU 的致命开销**：要做到“每次访问都把该页移到链表头”，必须在每一次内存读写时拦截并修改链表指针——现代 CPU 访存是纳秒级且全由硬件 MMU 完成，根本不通知软件，做不到也扛不住。
 - **Clock（二次机会）算法**：硬件 MMU 在每次访问某页时，顺手把该 PTE 的 `A`（Accessed）硬件位自动置 `1`。内核扫描环形时钟表盘：遇到 `A=1` 就清零给它“第二次机会”继续走；遇到 `A=0` 说明一整轮没人碰过，直接淘汰。
-- **Linux Active / Inactive 双链表 LRU**：单链表 LRU 或标准 Clock 有个软肋——如果运维运行 `grep -r` 顺序扫一个 50GB 冷文件，只读 1 次的冷页会占满表头，把数据库真正的热数据全挤出去（**缓存污染**）。
+- **Linux Active Inactive 双链表 LRU**：单链表 LRU 或标准 Clock 有个软肋——如果运维运行 `grep -r` 顺序扫一个 50GB 冷文件，只读 1 次的冷页会占满表头，把数据库真正的热数据全挤出去（**缓存污染**）。
 
 Linux 的解法是设置两条链表：**新读入的页一律先放在 `Inactive` 链表**，只有当它在被淘汰前**再次被访问到**，才会被晋升到 `Active` 链表；一次性扫盘的冷数据永远进不了 `Active`，热工作集安然无恙。
 
@@ -110,10 +110,10 @@ Linux 的解法是设置两条链表：**新读入的页一律先放在 `Inactiv
 | **OPT（最优）** | 淘汰未来最久不用的页 | 需预知未来 | 仅作理论天花板标尺 |
 | **FIFO** | 先进先出队列淘汰 | 无 | 存在 **Belady 异常**（内存加大缺页反而变多） |
 | **精确 LRU** | 每次访存都移到链表头 | 无 | 访存不进内核，软件无法零开销维护 |
-| **Clock / 二次机会** | 环形指针扫 PTE `A` 位：`1` 清 `0`，`0` 淘汰 | MMU 置位 `A` 位 | 低开销近似 LRU，经典 OS 标配 |
+| **Clock 二次机会** | 环形指针扫 PTE `A` 位：`1` 清 `0`，`0` 淘汰 | MMU 置位 `A` 位 | 低开销近似 LRU，经典 OS 标配 |
 | **Linux 双链表 LRU** | 新页进 `Inactive`，二次访问才晋升 `Active` | `A` 位 + `PG_referenced` | 抗**一次性顺序大文件扫描**污染缓存 |
 
-### 2.4 渐进心算：4 字节教学页与进程/线程共享视图
+### 2.4 渐进心算：4 字节教学页与进程 线程共享视图
 
 进入真实的 4KB Linux 页表实验前，可以先用 **4 字节一页** 的小算术把虚拟地址切分和“进程隔离 vs 同空间共享”分两步走通：
 
@@ -131,49 +131,49 @@ Linux 的解法是设置两条链表：**新读入的页一律先放在 `Inactiv
 > [!question]- 分别检查值与身份
 > 不能。两份独立副本也可以都存 `'X'`。必须再比较指针身份 `parent.pages.at(2) == child.pages.at(2)`：改地址 `6` 只触及页 1，因此页 2 指针应相等（仍共享），页 1 指针应不等（已分离）。
 
-| 易混维度 | 概念 / API A | 概念 / API B | 核心差异与常见误区 |
+| 易混维度 | 概念 API A | 概念 API B | 核心差异与常见误区 |
 | :--- | :--- | :--- | :--- |
-| CPU/MMU 事件 | TLB 未命中（需查页表装入转换） | 缺页异常 / 非法访问信号 | 按需分配、文件页载入和 CoW 缺页可修复后继续；均不等于“切线程” |
+| CPU/MMU 事件 | TLB 未命中（需查页表装入转换） | 缺页异常 非法访问信号 | 按需分配、文件页载入和 CoW 缺页可修复后继续；均不等于“切线程” |
 | 内存映射标志 | `MAP_PRIVATE`（私有写时复制） | `MAP_SHARED`（更新对其他映射者可见） | `MAP_SHARED` 只给可见性，**不自动解决互斥、消息完整性或持久化** |
 | 内存统计 | 虚拟分配大小（如 `malloc` 申请量） | 驻留物理内存量（RSS） | 按需分页下两者不等价，不能单凭申请大小推导 RSS |
 | 智能指针语义 | `std::shared_ptr` 控制块引用计数安全 | 所指页内数据的并发读写安全 | 模型用 `shared_ptr` 仅表达共享关系；无锁并发写普通数据仍触发数据竞争 UB |
-| 观测对象 | `cat /proc/$$/maps`（`$$` 是当前 shell PID） | 目标探针进程的实际 `maps` | `maps` 展示虚拟区域与 `p`/`s` 权限，不直接列物理页号，不能靠虚拟地址相等证明共享物理页 |
+| 观测对象 | `cat /proc/$$/maps`（`$$` 是当前 shell PID） | 目标探针进程的实际 `maps` | `maps` 展示虚拟区域与 `p` `s` 权限，不直接列物理页号，不能靠虚拟地址相等证明共享物理页 |
 
 **最低通关**：能画出父子两张页表及它们指向的页对象，并说明给同一张表取引用别名会怎样。
 
-> [!note]- 🔎 进阶拓展：硬件故障寄存器 `CR2` / `stval` 与 TLB Shootdown 细节
-> 1. **故障地址寄存器**：x86-64 发生 Page Fault 时，硬件自动把触发异常的线性地址写入 `CR2` 寄存器，并把错误码压栈（第 0 位 `P` 表示页是否存在，第 1 位 `W` 表示是否由写操作引发）；RISC-V 则写入 `stval` 寄存器并在 `scause` 区分 Instruction / Load / Store Page Fault。
+> [!note]- 🔎 进阶拓展：硬件故障寄存器 `CR2` `stval` 与 TLB Shootdown 细节
+> 1. **故障地址寄存器**：x86-64 发生 Page Fault 时，硬件自动把触发异常的线性地址写入 `CR2` 寄存器，并把错误码压栈（第 0 位 `P` 表示页是否存在，第 1 位 `W` 表示是否由写操作引发）；RISC-V 则写入 `stval` 寄存器并在 `scause` 区分 Instruction Load Store Page Fault。
 > 2. **CoW 时的跨核 TLB Shootdown**：`fork()` 把父进程 PTE 的 `W` 位清零后，如果父进程在其他 CPU 核上还有旧的 TLB 缓存（里面记着 `W=1`），父进程就会绕过只读保护直接改写共享页！因此内核修改父进程 PTE 后，必须向其他运行过该进程的 CPU 核发送核间中断（IPI）执行 **TLB Shootdown**（刷掉旧缓存）。
 > 3. **内存颠簸（Thrashing）**：当所有活跃进程频繁访问的**工作集（Working Set）**总和超过物理内存时，A 换出 B 的热页 → B 触发 Major Fault 等磁盘读回并踢出 C 的热页 → 进程全部堵在 `D`（不可中断睡眠）状态，CPU 利用率暴跌而 `iowait` 飙升。
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]；`mmap` `getrusage` `sysconf` 详见 [[CSAPP-09_虚拟内存多级页表TLB与mmap分配器]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `mmap(addr, len, prot, flags, fd, offset)` | `<sys/mman.h>`（**Linux/POSIX**，Windows 无） | 建立虚拟内存映射（`PROT_READ\|PROT_WRITE`；`MAP_PRIVATE\|MAP_ANONYMOUS` 匿名私有用 `fd=-1`，`MAP_SHARED` 关闭 CoW，`MAP_POPULATE` 预分配消缺页）；**成功返地址，失败返 `MAP_FAILED`（`(void*)-1`）并置 `errno`** | Windows 等价 `VirtualAlloc`；切勿写成 `if (buf == NULL)` 判错 |
-| `munmap(addr, len)` / `mlock(addr, len)` | `<sys/mman.h>`（Linux/POSIX） | `munmap` 解除映射并释放物理页；`mlock`（踩坑修复提及）锁住物理页防止被换出到 Swap（受 `RLIMIT_MEMLOCK` 限制）；成功 `0`，失败 `-1` 并置 `errno` | `munmap` 在多线程下触发跨核 TLB Shootdown |
-| `getrusage(RUSAGE_SELF, &ru)` | `<sys/resource.h>`（Linux/POSIX） | 读取当前进程资源统计，其中 `ru.ru_minflt` 为次缺页（纯内存解决）、`ru.ru_majflt` 为主缺页（读盘）；成功 `0`，失败 `-1` 并置 `errno` | 同族 `RUSAGE_CHILDREN` 统计已回收子进程 |
-| `sysconf(_SC_PAGESIZE)` | `<unistd.h>`（Linux/POSIX） | 动态返回系统页大小（x86-64 通常 `4096`，ARM64 Mac 通常 `16384`）；失败返 `-1` | 切勿写死 `4096` |
-| `fork()` / `_exit(0)` / `waitpid(pid, NULL, 0)` | `<unistd.h>` / `<sys/wait.h>`（Linux/POSIX） | `fork` 克隆页表并将可写页标只读（CoW）；子进程退场调 `_exit(0)` 不冲刷父缓冲；父进程 `waitpid` 回收防僵尸 | `fork` 前务必 `fflush(stdout)` 防日志打印两遍 |
-| `std::array<char, 4>` / `std::map` / `std::shared_ptr::unique()` | `<array>` / `<map>` / `<memory>`（**C++17** 模拟实验 3） | **纯单线程模拟模型**；注意 **`std::shared_ptr::unique()` 在 C++17 已废弃、C++20 已彻底移除**，且不能用于多线程判断写安全 | C++20 只能看 `use_count()`（多线程下仍存在竞态）；模型不等同真实 `mmap`/`fork` |
-| `printf` / `fflush` / `perror` / `std::size_t` / `std::cout` | `<stdio.h>`（实验 1/2）；`<cstddef>` / `<iostream>`（实验 3） | 打印缺页统计与错误描述 / C++17 模拟模型地址索引与输出 | `fork()` 前必 `fflush(stdout)` 防双倍打印 |
+### `mmap` `munmap` `mlock`（`<sys/mman.h>`，Linux POSIX）
 
-### 命令与参数拆解表
+- `mmap`：`PROT_READ` `PROT_WRITE` 权限，`MAP_PRIVATE` `MAP_ANONYMOUS` 匿名私有（`fd=-1`），`MAP_SHARED` 关闭 CoW，`MAP_POPULATE` 预分配消缺页。**失败返 `MAP_FAILED`（`(void*)-1`）而非 `NULL`**。
+- `munmap` 释放映射（多线程触发跨核 TLB Shootdown）；`mlock` 锁物理页防 Swap（受 `RLIMIT_MEMLOCK` 限制）。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/os04-cow && cd ~/cs-lab/os04-cow` | 递归建目录并切换进入 |
-| `cat << 'EOF' > file.c ... EOF` | Here-Document 写入文本到文件；`'EOF'` 加单引号禁止 Shell 展开 `$`/反斜杠 |
-| `gcc -O2 -Wall exp1_demand_paging.c -o exp1_demand_paging` | 二级优化 + 常用警告编译生成可执行文件 |
-| `sed -i 's/OLD/NEW/' file.c` | 原地（`-i`，in-place）正则替换文本（macOS BSD `sed` 需写成 `sed -i ''`） |
-| `/usr/bin/time -v ./exp2_cow_fork` | 必须写全路径 `/usr/bin/time` 调用 GNU time；`-v`（verbose）打印完整资源账单（RSS、Major/Minor page faults） |
-| `getconf PAGESIZE` / `ps -o pid,ppid,nlwp,comm -p <PID>` | 真机辅助观测：查看真实页大小 / 指定 PID 的线程数（`nlwp`）；`/proc/<PID>/maps` 看虚拟区间与 `p`/`s` 标志 |
+### `getrusage` `sysconf` 与 `fork` `_exit` `waitpid`
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- `getrusage(RUSAGE_SELF, &ru)` 读 `ru_minflt` 次缺页与 `ru_majflt` 主缺页；`sysconf(_SC_PAGESIZE)` 动态取页大小。
+- `fork()` 克隆页表并将可写页标只读（CoW）；`fork` 前务必 `fflush(stdout)` 防双倍打印；子进程用 `_exit(0)` 退场，父进程用 `waitpid` 回收。
+
+### C++17 模拟实验 3 说明
+
+使用 `<array>` `<map>` `<memory>` 的纯单线程模拟模型。**注意**：`std::shared_ptr::unique()` 在 C++17 已废弃、C++20 已彻底移除，不能用于多线程写安全判断。
+
+### 本章编译与观测命令
+
+- `mkdir -p ~/cs-lab/os04-cow && cd ~/cs-lab/os04-cow`：创建并进入实验目录。
+- `cat << 'EOF' > file.c ... EOF`：Here-Document 写入文本，`'EOF'` 加单引号禁止 Shell 展开 `$` 与反斜杠。
+- `gcc -O2 -Wall exp1_demand_paging.c -o exp1_demand_paging`：编译 C 实验程序。
+- `sed -i 's/OLD/NEW/' file.c`：原地正则替换（macOS BSD `sed` 需写 `sed -i ''`）。
+- `/usr/bin/time -v ./exp2_cow_fork`：写全路径调用 GNU time，`-v` 打印 RSS 与 Major Minor page faults 账单。
+- `getconf PAGESIZE` 与 `ps -o pid,ppid,nlwp,comm -p <PID>`：查看真实页大小与指定 PID 线程数（`nlwp`）。
 
 ---
 
@@ -352,7 +352,7 @@ gcc -O2 -Wall exp2_cow_fork.c -o exp2_cow_fork
 
 - **参数逐个解释**：
   - `/usr/bin/time`：注意必须写全路径（不要直接写 `time`，因为 Shell 内置的简化版 `time` 不支持 `-v`）。
-  - `-v`（verbose）：打印内核 `wait4()` 返回的完整进程资源统计报告，包含主/次缺页总数和最大常驻内存 RSS。
+  - `-v`（verbose）：打印内核 `wait4()` 返回的完整进程资源统计报告，包含主 次缺页总数和最大常驻内存 RSS。
 - **预期终端输出**（截取关键几行）：
   ```text
   [1] Child READ  8192 pages : +0 minor faults (sum=532480)
@@ -367,7 +367,7 @@ gcc -O2 -Wall exp2_cow_fork.c -o exp2_cow_fork
 - **关键字段怎么看**：
   - `[1] +0 minor faults`：子进程读 8192 页零缺页，因为只读权限与 `Present=1, W=0` 完全匹配，父子共享同一份物理页。
   - `[2] +8192 minor faults`：子进程写 `'B'` 踩中 `W=0`，触发 8192 次写时复制，每次拷贝出新 4KB 页。
-  - `Major page faults: 0` / `Minor page faults: 16440`：父进程按需分配 8192 次 + 子进程 CoW 8192 次 + 进程启动基础缺页，全程零磁盘 I/O。
+  - `Major page faults: 0` `Minor page faults: 16440`：父进程按需分配 8192 次 + 子进程 CoW 8192 次 + 进程启动基础缺页，全程零磁盘 I/O。
 
 #### 4. 微实验验证 `MAP_SHARED` 不走 CoW
 
@@ -377,8 +377,8 @@ gcc -O2 -Wall exp2_cow_fork.c -o exp2_cow_fork
 
 ### 实验 3（C++17 单线程模拟模型）：4 字节教学页与 CoW 隔离推演
 
-> [!warning] 模拟模型与版本/平台边界
-> 以下代码是**纯 C++17 单线程内存模型**，页大小固定为 `4` 字节，**未调用 `mmap`/`fork`、未创建真实线程**。注意 `std::shared_ptr::unique()` 仅适用于 **C++17 单线程模型**（在 C++20 中已移除），绝不能用来判断多线程并发写是否安全。本例已在 Windows `g++ 13.1.0`（`-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`）编译运行通过（退出码 `0`），**不等同于 Linux 真实页表/CoW 实测**。真实 Linux 探针可用 `getconf PAGESIZE`、`ps -o pid,ppid,nlwp,comm -p <PID>` 及目标进程的 `/proc/<PID>/maps` 观测。
+> [!warning] 模拟模型与版本 平台边界
+> 以下代码是**纯 C++17 单线程内存模型**，页大小固定为 `4` 字节，**未调用 `mmap` `fork`、未创建真实线程**。注意 `std::shared_ptr::unique()` 仅适用于 **C++17 单线程模型**（在 C++20 中已移除），绝不能用来判断多线程并发写是否安全。本例已在 Windows `g++ 13.1.0`（`-std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread`）编译运行通过（退出码 `0`），**不等同于 Linux 真实页表/CoW 实测**。真实 Linux 探针可用 `getconf PAGESIZE`、`ps -o pid,ppid,nlwp,comm -p <PID>` 及目标进程的 `/proc/<PID>/maps` 观测。
 
 ```cpp
 #include <array>
@@ -454,7 +454,7 @@ shared-view parent=C child=B
 ```
 **原因**：按需分页把物理页分配与清零延迟推迟到业务热路径；`MAP_POPULATE` + `mlock` 能把缺页毛刺消灭在启动期，并防止热页被换出成毫秒级主缺页。
 
-### 4.2 踩坑 2：坑位 2：Redis / 数据库宿主机开启透明大页（THP），引发 CoW 内存暴涨
+### 4.2 踩坑 2：坑位 2：Redis 数据库宿主机开启透明大页（THP），引发 CoW 内存暴涨
 
 ```diff
 - # ❌ 错误：默认开启 2MB 透明大页，BGSAVE fork 后写 1 字节被迫拷贝整整 2MB
@@ -464,7 +464,7 @@ shared-view parent=C child=B
 ```
 **原因**：CoW 的拷贝粒度等于页大小；在 2MB THP 下，分散写入 1 万个小 Key 会触发 `10000 × 2MB ≈ 20GB` 拷贝，瞬间打爆内存并拉高主线程延迟。
 
-### 4.3 踩坑 3：坑位 3：`fork()` 之前忘记 `fflush(stdout)`，导致终端/重定向日志打印两遍
+### 4.3 踩坑 3：坑位 3：`fork()` 之前忘记 `fflush(stdout)`，导致终端 重定向日志打印两遍
 
 ```diff
   printf("Starting worker...\n"); // 当输出被重定向到文件时，stdio 默认是全缓冲！
@@ -479,7 +479,7 @@ shared-view parent=C child=B
 
 1. 为什么 `exp2_cow_fork.c` 中子进程只读 8192 个页面时，缺页增量是 `0` 而不是 `8192`？
 2. 什么是内存**颠簸（Thrashing）**？为什么发生颠簸时 CPU 利用率会暴跌到个位数？
-3. 为什么 Linux 的页面置换采用 **Active / Inactive 双链表 LRU**，而不是标准单指针 Clock 或单链表 LRU？
+3. 为什么 Linux 的页面置换采用 **Active Inactive 双链表 LRU**，而不是标准单指针 Clock 或单链表 LRU？
 
 > [!tip]- 💡 点击查看解析
 > **1. 子进程只读 0 缺页的原因**
@@ -500,7 +500,7 @@ shared-view parent=C child=B
 
 ## 六、本课通关打卡
 
-- [ ] 我能独立画出从 CPU 访存到 Page Fault 判定（SIGSEGV / 按需零页 / CoW / Swap）的完整 5 步流转。
+- [ ] 我能独立画出从 CPU 访存到 Page Fault 判定（SIGSEGV 按需零页 CoW Swap）的完整 5 步流转。
 - [ ] 我已分别运行 `exp1_demand_paging` 和 `exp2_cow_fork`，并用 `/usr/bin/time -v` 亲眼看到 `Minor` 缺页与 `MAP_POPULATE` 消峰效果。
 - [ ] 我能讲清 Redis 为何禁用透明大页（THP）、`fork()` 前为何要 `fflush(stdout)`，以及双链表 LRU 如何抗扫盘污染。
 
@@ -573,7 +573,7 @@ shared-view parent=C child=B
 基于上文**实验 3（C++17 4 字节教学页与 CoW 模拟模型）**的代码进行改写：
 
 > [!question] 一个练习
-> 给模型再映射虚拟页 `2`，先把地址 `9` 写 `'X'`，再复制 `child`。`child` 仅修改地址 `6`。验证父子地址 `6` 分别 `'A'`/`'B'`、地址 `9` 都为 `'X'`，并比较两个表中页指针：页 `1` 应已分离、页 `2` 仍共享。最后经 `parent` 引用视图（`thread_view`）改地址 `9` 为 `'Y'`，解释结果。
+> 给模型再映射虚拟页 `2`，先把地址 `9` 写 `'X'`，再复制 `child`。`child` 仅修改地址 `6`。验证父子地址 `6` 分别 `'A'` `'B'`、地址 `9` 都为 `'X'`，并比较两个表中页指针：页 `1` 应已分离、页 `2` 仍共享。最后经 `parent` 引用视图（`thread_view`）改地址 `9` 为 `'Y'`，解释结果。
 
 > [!hint]- 卡住时先看提示
 > 思路：按步骤记录页 `1` 和页 `2` 各自指向的 `Page` 指针；写时复制发生前父子共享同一指针，`child` 写入页 `1` 后应只替换页 `1` 的指针，页 `2` 仍保持共享。
@@ -594,6 +594,50 @@ shared-view parent=C child=B
 | OS-04-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 什么是写时复制（Copy-on-Write）？为什么它能让 `fork()` 后紧跟 `exec()` 的场景几乎零内存拷贝？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`fork()` 创建子进程时并不立刻拷贝物理内存页，而是让父子共享同一批物理页并把页表标为只读；直到任意一方写入触发缺页异常时，才真正复制那一页。
+> - **原理解释**：Shell 启动新命令通常是 `fork()` 后紧接着调用 `execve()`（`<unistd.h>`），新程序马上会丢弃原有的地址空间。如果 `fork()` 时傻乎乎把几百 MB 物理内存全复制一遍，马上又扔掉，纯属巨大浪费；CoW 让只有被真正修改的个别页（如栈顶）才发生拷贝。
+> - **常见误区**：以为 CoW 只在“读多写少”时有效——即使父子都要写不同页面，延迟到实际写那一刻按页拷贝也比一次性全量拷贝更快、更省峰值内存。
+
+### 2. [基础必答] 当物理内存已满又发生缺页时，操作系统常见的四种页面置换算法（FIFO LRU Clock LFU）各有什么特点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：FIFO 换出最早进来的页，LRU 换出最久未访问的页，Clock 用访问位循环扫描近似 LRU，LFU 换出总访问次数最少的页。
+> - **原理解释**：FIFO 实现最简单但无视热点；LRU 最贴合时间局部性但每次访存都维护链表开销太大，硬件无法承受；Clock（二次机会算法）只需每页 1 个引用位和一个环形指针，成本低且效果接近 LRU；LFU 能保住长期热点但容易被历史上曾经很热、现在已冷却的页面占住槽位。
+> - **常见误区**：以为 Linux 内核每次内存访问都会真的去挪动双向链表实现精确 LRU——实际只能借助页表 accessed bit 近似估算。
+
+### 3. [易混辨析] FIFO 页面置换算法为什么会出现 Belady 异常？LRU 算法会出现吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：FIFO 不满足“栈性质”（分配 $k$ 帧时驻留的页面集合未必是分配 $k+1$ 帧时的子集），所以给更多物理内存反而可能缺页更多；LRU 满足栈性质，不会出现 Belady 异常。
+> - **原理解释**：在 LRU 中，任何时刻内存里留下的都是“最近访问过的 $k$ 个不同页面”，增加 1 个页帧只会严格多留 1 个更旧的页面，绝不会把原本该命中的页面提前踢走。而 FIFO 只看进驻顺序，多 1 个页帧后淘汰节奏打乱，可能在特定访问序列下把刚要用的页换出去。
+> - **常见误区**：凭直觉以为“物理内存越大，任何置换算法的缺页率都一定单调下降”。
+
+### 4. [机制追问] 缺页异常发生后，如果目标页在磁盘交换分区（Swap），内核的处理流程和匿名零页缺页有什么不同？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：匿名零页缺页（次缺页）只需分配一个物理页帧并清零，纯内存微秒级完成；Swap 缺页（主缺页 Major Fault）必须发起磁盘 I/O 把页面读回内存，进程要阻塞等待毫秒级。
+> - **原理解释**：匿名页刚 `malloc` 或 `mmap`（`<sys/mman.h>`）时还没有实际内容，首次写入触发缺页只需挂上零页即可；而被换出到 Swap 的页里存有旧数据，内核要先从页表项里的 Swap 槽位号发起块设备读操作，期间调度其他进程运行，等磁盘中断完成再唤醒它并恢复页表。
+> - **常见误区**：把所有 `Page Fault` 都当成磁盘 I/O 性能灾难——真正拖垮服务延迟的是主缺页（Major Fault），普通的首次触页（Minor Fault）没有磁盘读写。
+
+### 5. [易混辨析] 进程和线程的本质区别是什么？为什么线程切换通常比进程切换快得多？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：进程是操作系统资源分配的基本单位（拥有独立地址空间与文件描述符表），线程是 CPU 调度的基本单位（共享所属进程内存，仅各自拥有栈、寄存器和 TLS）；同进程切线程不用换页表和刷 TLB。
+> - **原理解释**：跨进程切换必须修改 `%cr3` 切换到新进程的页表，导致大量 TLB 项失效，随后访存频繁触发昂贵的页表遍历；同进程切换线程只需保存恢复栈指针 `%rsp` 和通用寄存器，页表、堆、全局变量和打开的文件全部沿用。
+> - **常见误区**：以为线程之间完全隔离互不影响——其实同进程任何一个线程出现野指针越界或未捕获的 `SIGSEGV`，都会把整个进程连同所有兄弟线程一起带崩。
 
 <!-- cs-navigation-start -->
 ---

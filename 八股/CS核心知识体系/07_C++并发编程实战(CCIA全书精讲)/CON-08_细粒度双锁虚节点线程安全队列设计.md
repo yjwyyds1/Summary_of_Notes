@@ -114,9 +114,9 @@ flowchart TD
 
 | 队列架构 | 读写并发度 | 临界区耗时与异常安全 | 内存分配特征 | 核心适用场景 |
 | :--- | :--- | :--- | :--- | :--- |
-| **单锁阻塞队列（CON-04）** | 低（读写互斥串行） | 锁内拷贝/扩容，临界区较长 | 低（底层 `std::deque` 块分配） | 中低并发、代码要求极简的业务 |
-| **细粒度双锁虚节点队列（本课）** | **高（生产与消费并行）** | **极高（分配/析构全在锁外，锁内仅指针赋值）** | 中（每元素 1 次 `node` 分配） | **高并发 MPMC 线程池、日志与消息总线** |
-| **无锁队列（Michael-Scott / 环形）** | 极高（无内核态阻塞） | 极高（依赖 CAS 与帮助推进机制） | 需配合 SMR 安全内存回收（CON-10） | 超低延迟高频交易撮合、硬实时音视频流 |
+| **单锁阻塞队列（CON-04）** | 低（读写互斥串行） | 锁内拷贝 扩容，临界区较长 | 低（底层 `std::deque` 块分配） | 中低并发、代码要求极简的业务 |
+| **细粒度双锁虚节点队列（本课）** | **高（生产与消费并行）** | **极高（分配 析构全在锁外，锁内仅指针赋值）** | 中（每元素 1 次 `node` 分配） | **高并发 MPMC 线程池、日志与消息总线** |
+| **无锁队列（Michael-Scott 环形）** | 极高（无内核态阻塞） | 极高（依赖 CAS 与帮助推进机制） | 需配合 SMR 安全内存回收（CON-10） | 超低延迟高频交易撮合、硬实时音视频流 |
 
 > [!note]- 🔎 进阶拓展：`wait_for_data()` 关联 `head_mutex_` 会有条件变量唤醒丢失吗？
 > 在 CCIA 原书实现中，`data_cond_.wait(head_lock, ...)` 关联的是 `head_mutex_`，而生产者 `push()` 修改 `tail_` 时锁的却是 `tail_mutex_`。
@@ -131,30 +131,47 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 头文件与 C++/POSIX 接口速查表
+> [!note] 通用互斥锁、条件变量与容器用法见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译与 TSan 参数见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::unique_ptr<node>` / `std::make_unique<node>()` | `<memory>`（C++11/14） | 独占单向链表后继节点所有权；锁外预分配新虚节点，弹出后移至锁外销毁 | **大坑**：默认析构沿 `next` 递归易爆 8MB 线程栈，必须手写 `while (head_) head_ = std::move(head_->next);` |
-| `std::shared_ptr<T>` / `std::make_shared<T>` | `<memory>`（C++11） | 存节点数据指针（虚节点为空指针无需默认构造 `T`），锁外分配保证强异常安全 | 返回 `shared_ptr<T>` 移动零异常，避免 `pop` 拷贝返回值抛异常丢数据 |
-| `std::mutex` / `std::lock_guard` / `std::unique_lock` | `<mutex>`（C++11；C++17 CTAD） | 头尾双锁 `head_mutex_`、`tail_mutex_` 各自加 **`alignas(64)`** 防伪共享；`wait_for_data()` 按移动语义返回已锁定的 `unique_lock` | **锁序铁律**：`push` 只锁 `tail_mutex_`；`pop` 严格按 `head_mutex_` → `tail_mutex_`，**绝不能**在锁 `head_mutex_` 前先调 `get_tail()` |
-| `std::condition_variable`（`wait` / `notify_one`） | `<condition_variable>`（C++11） | 关联 `head_mutex_` 阻塞等待 `head_.get() != get_tail()`；`push` 解锁 `tail_mutex_` 后调 `notify_one()` | 拓展提醒：双锁分离下极端时序存在唤醒丢失窗口，工程可用 `wait_for(head_lock, 1ms, ...)` 或空→非空时短暂持头锁通知 |
-| `alignas(64)` | C++11 关键字（无需头文件） | 强制头尾两把锁各自独占独立 64B 缓存行，消除高频并发加解锁引发的 MESI 伪共享乒乓 | Apple Silicon (M 系列) 缓存行是 128B，极致场景可用 `alignas(128)` |
-| `std::atomic<T>::fetch_add` / `load` | `<atomic>`（C++11） | 实验 `main()` 中用 `relaxed` 统计认领消费计数与校验和 | 生产/消费同步本身由双锁 `mutex` 建立 |
-| `std::jthread` / `std::vector::emplace_back` / `reserve` | `<thread>`（**C++20**）/ `<vector>` | 启动并自动汇合 2 生产 + 2 消费线程；C++17 环境须改用 `std::thread` 并手动 `join()` | `reserve(4)` 预分配避免 `vector` 扩容搬移 |
-| `std::cout` | `<iostream>`（C++98，跨平台） | 打印压测数学守恒校验结果 | 汇总打印放在所有 `jthread` 汇合之后 |
+### `std::unique_ptr<node>` 与迭代析构
 
-### 命令与参数拆解表
+独占单向链表后继节点所有权；锁外预分配新虚节点，弹出后移至锁外销毁：
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-08 && cd ~/cs-lab/con-08` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread con08_fine_queue.cpp -o con08 && ./con08` | `-std=c++20` 启用 `jthread`；`-O2` 二级优化；`-pthread` 链接线程库；校验 `1250025000` 守恒 |
-| `g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_tsan && ./con08_tsan` | `-fsanitize=thread` 启用 **TSan** 验真零数据竞争与零死锁锁序逆转（Linux/macOS 支持） |
+```cpp
+// ~Queue() 中必须手写迭代释放，避免默认递归析构爆 8MB 线程栈
+while (head_) {
+    head_ = std::move(head_->next);
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- 头文件：`<memory>`（`std::unique_ptr` C++11，`std::make_unique` C++14）。
+- 配套 `std::shared_ptr<T>` `std::make_shared<T>`：存节点数据指针（虚节点为空无需默认构造 `T`），锁外分配并在 `pop` 时零异常移出返回值。
+
+### 双锁 `alignas(64)` 与锁序铁律
+
+让头尾两把 `std::mutex` 各自独占一条 64B 缓存行，消除高频并发加解锁引发的 MESI 伪共享乒乓（Apple Silicon 缓存行 128B，可用 `alignas(128)`）：
+
+```cpp
+alignas(64) std::mutex head_mutex_;
+alignas(64) std::mutex tail_mutex_;
+```
+
+- 头文件：`<mutex>`（C++11，C++17 支持 `std::lock_guard` CTAD），`alignas` 为 C++11 关键字。
+- 锁序铁律：`push` 只锁 `tail_mutex_`；`pop` 严格按 `head_mutex_` 再 `tail_mutex_` 加锁，**绝不能**在锁 `head_mutex_` 前先调用 `get_tail()`。
+- `std::condition_variable`（`<condition_variable>`）：关联 `head_mutex_` 阻塞等待 `head_.get() != get_tail()`；`push` 解锁 `tail_mutex_` 后调 `notify_one()`。双锁分离在极端时序下存在唤醒丢失窗口，工程可用 `wait_for` 兜底或在空转非空时短暂持头锁通知。
+
+### 本章编译与 TSan 命令
+
+```bash
+mkdir -p ~/cs-lab/con-08 && cd ~/cs-lab/con-08
+g++ -std=c++20 -O2 -pthread con08_fine_queue.cpp -o con08 && ./con08
+g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_tsan && ./con08_tsan
+```
+
+- `-std=c++20` 启用 `std::jthread`（C++17 需改用 `std::thread` 并手动 `join()`）；`-fsanitize=thread` 在 Linux macOS 上验真零数据竞争与零死锁锁序逆转。
+- 其余 `std::atomic<T>::fetch_add` `load`（`relaxed` 计数）、`std::vector::reserve` `emplace_back`、`std::cout` 见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
 ---
 
@@ -164,7 +181,7 @@ flowchart TD
 
 ### 3.1 核心模块逐段拆解
 
-#### 模块 1：节点定义、缓存行对齐与防爆栈构造/析构
+#### 模块 1：节点定义、缓存行对齐与防爆栈构造 析构
 
 ```cpp
 struct node {
@@ -410,7 +427,7 @@ g++ -std=c++20 -O2 -pthread con08_fine_queue.cpp -o con08
 - **参数与符号逐个解释**：
   - `-std=c++20`：启用 C++20 标准（代码中使用了 C++20 的 `std::jthread` 自动汇合线程）。
   - `-O2`：开启二级编译优化，让编译器充分内联智能指针操作与指令重排，检验高并发下的真实稳定性。
-  - `-pthread`：在编译与链接阶段同时引入 POSIX 线程库（Linux 下使用 `std::thread` / `std::jthread` 必加）。
+  - `-pthread`：在编译与链接阶段同时引入 POSIX 线程库（Linux 下使用 `std::thread` `std::jthread` 必加）。
   - `-o con08`：指定输出的二进制可执行文件名为 `con08`。
 - **预期输出**：编译成功时终端无任何报错或警告输出，当前目录下生成 `con08`。
 
@@ -469,7 +486,7 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_t
 
 ### 4.2 踩坑 2：在 `tail_mutex_` 锁内分配内存，或在 `head_mutex_` 锁内析构旧节点
 
-- **错误原因**：操作系统堆内存分配（`malloc` / `new`）和释放（`free` / `delete`）自身内部也有全局或线程缓存锁，且可能触发页表映射或用户对象复杂构造/析构，耗时动辄数百纳秒甚至微秒级。把它们放进锁内会让细粒度锁退化成慢速锁，而且锁内 `new` 一旦抛出 `std::bad_alloc` 还会威胁异常安全性。
+- **错误原因**：操作系统堆内存分配（`malloc` `new`）和释放（`free` `delete`）自身内部也有全局或线程缓存锁，且可能触发页表映射或用户对象复杂构造 析构，耗时动辄数百纳秒甚至微秒级。把它们放进锁内会让细粒度锁退化成慢速锁，而且锁内 `new` 一旦抛出 `std::bad_alloc` 还会威胁异常安全性。
 
 ```diff
   void push(T new_value) {
@@ -510,7 +527,7 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_t
 > [!tip]- 💡 点击查看解析
 > 1. 有三个工程原因：
 >    1. **虚节点无需构造 `T`**：队列构造和每次 `push` 都要创建空壳虚节点，存 `shared_ptr<T>` 只需默认初始化为空指针，不要求业务类型 `T` 具备默认构造函数，也没有白白构造哑元对象的开销。
->    2. **锁外分配，锁内零拷贝**：`push` 可以在加 `tail_mutex_` 之前先调 `make_shared<T>` 完成堆分配和拷贝/移动；进锁后只需移交智能指针控制块，临界区与 `T` 的大小和构造复杂度完全解耦。
+>    2. **锁外分配，锁内零拷贝**：`push` 可以在加 `tail_mutex_` 之前先调 `make_shared<T>` 完成堆分配和拷贝 移动；进锁后只需移交智能指针控制块，临界区与 `T` 的大小和构造复杂度完全解耦。
 >    3. **避免 `pop` 返回时的二次拷贝与异常陷阱**：`wait_and_pop()` 直接按值返回 `shared_ptr<T>` 不会抛异常，完美规避了“弹出元素后再拷贝返回时抛异常导致数据永久丢失”的老问题。
 > 2. 死锁（AB-BA）的必要条件是存在**循环等待锁序**（一个线程先锁 A 再锁 B，另一个线程先锁 B 再锁 A）。
 >    在本设计中：
@@ -521,6 +538,50 @@ g++ -std=c++20 -O1 -g -fsanitize=thread -pthread con08_fine_queue.cpp -o con08_t
 >    当核心 0 上的消费者高频加解锁 `head_mutex_`，而核心 1 上的生产者高频加解锁 `tail_mutex_` 时，虽然它们逻辑上是两把完全独立的锁，但底层 CPU 的 MESI 缓存一致性协议会以整条 Cache Line 为单位不断使对方的 L1 缓存失效（**伪共享 False Sharing**），导致双锁并行吞吐量断崖式下跌！加上 `alignas(64)` 后，头尾两个热区各自独占一条缓存行，多核并行威力才能真正释放（详见 [[CON-11_Cache伪共享对齐与并发性能剖析]]）。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 细粒度双锁队列为什么要多维护一个“虚节点（Dummy Node）”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：虚节点把队列的“头端”和“尾端”在结构上彻底解耦，让 `push()` 只改 `tail_`、`pop()` 只改 `head_`，即使队列刚从空变成有 1 个元素，两把锁也不会撞到同一个节点指针。
+> - **原理解释**：如果没有虚节点，当队列为空时 `head_` 和 `tail_` 都是 `nullptr`，第一个 `push()` 必须同时修改 `head_` 和 `tail_`；最后一个 `pop()` 也必须同时把二者置空，结果 `push` 和 `pop` 仍然不得不抢同一把锁。引入一个永远不存有效数据的尾哨兵节点后，`push` 永远是“给当前 `tail_` 填数据并挂上新的空哨兵”，`pop` 永远是“摘走 `head_` 并把 `head_` 推进到 `next`”，从而真正做到生产与消费并行。
+> - **常见误区**：以为引入虚节点是为了“避免 `new` 节点”；实际上每个元素入队仍需分配新的哨兵节点，它的真正作用是消除空队列边界下头尾指针的耦合。
+
+### 2. [易混辨析] 粗粒度单锁队列和细粒度双锁队列的并发度差在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：单锁队列同一时刻只允许一个线程执行入队或出队；双锁队列允许**一个生产者和一个消费者同时并行**操作队尾与队头。
+> - **原理解释**：当生产和消费速率都较高时，单锁队列的互斥量成为全局瓶颈。双锁队列将锁拆成 `head_mutex_` 和 `tail_mutex_`：多个生产者之间仍通过 `tail_mutex_` 互斥，多个消费者之间仍通过 `head_mutex_` 互斥，但**生产者与消费者之间**只要队列非空就可以互不阻塞地推进（仅在 `pop` 检查是否空队列时极短暂地读取一下 `tail_`）。
+> - **常见误区**：误以为双锁队列是“无锁（Lock-Free）”队列；它内部依然使用了 `std::mutex`（`<mutex>`），属于细粒度加锁（Fine-Grained Locking）设计。
+
+### 3. [基础必答] 在带虚节点的双锁队列里，怎么判断队列是否为空？为什么读 `tail_` 要单独加锁？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：判空条件是 `head_.get() == get_tail()`；`get_tail()` 必须临时加 `tail_mutex_` 再读取 `tail_`，否则会与 `push()` 更新 `tail_` 构成数据竞争。
+> - **原理解释**：初始状态下 `head_` 和 `tail_` 指向同一个虚节点，所以队列为空；每次 `push` 往当前尾节点填数据并把 `tail_` 移到新哨兵后，`head_` 就与 `tail_` 分离。消费者持 `head_mutex_` 后调用 `get_tail()`（内部仅做加 `tail_mutex_` 读指针 解锁），拿到那一瞬间的尾指针快照；因为生产者只会往后追加节点而不会回退 `tail_`，只要此刻 `head_ != tail_`，那么至少存在一个已经完整入队的节点可供安全弹出。
+> - **常见误区**：觉得读取一个指针很快所以跳过 `tail_mutex_` 直接写 `head_.get() == tail_`；在 C++ 内存模型下，普通指针的并发读写就是未定义行为（Data Race）。
+
+### 4. [机制追问] `push()` 为什么要在获取 `tail_mutex_` **之前**就先分配好数据对象和新的虚节点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：把堆内存分配（`std::make_shared` `std::make_unique`）与用户类型构造移到锁外，既能大幅缩短持锁时间提高并发度，又能保证异常发生时队列状态不受污染。
+> - **原理解释**：`new` 和用户对象 `T` 的构造函数耗时不确定且可能抛出异常。如果先在锁外构造好 `new_data` 和新虚节点 `new_node`，进入 `tail_mutex_` 临界区后就只剩几条极快的指针赋值操作（而且都是 `noexcept` 不抛异常的），不仅减少锁竞争，还能让队列天然满足强异常安全。
+> - **常见误区**：在 `lock_guard` 之后再调用 `std::make_shared<T>(std::move(value))`，白白让其他线程陪着等待内存分配和构造过程。
+
+### 5. [易混辨析] 锁粒度是拆得越细越好吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不是。锁粒度过细会增加每次操作的加解锁总开销、增大内存占用与死锁维护难度，还容易因为多把锁挨在同一个缓存行里诱发伪共享。
+> - **原理解释**：设计细粒度锁（例如双锁队列或分段锁容器）只有在确实通过基准测试发现“单锁竞争成为主要瓶颈”时才有收益。如果并发线程很少或者临界区本身极短，一把简单的 `std::mutex` 往往更快、更稳、更易维护。
+> - **常见误区**：项目还没压测就盲目给每个结构体字段都配一把独立的 `std::mutex`，结果既增加了死锁风险又拖慢了单线程路径。
 
 ## 六、本课通关打卡
 

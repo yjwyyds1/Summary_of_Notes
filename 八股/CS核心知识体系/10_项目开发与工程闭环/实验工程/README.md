@@ -109,12 +109,12 @@ id DELETE key
 | 同一进程内同ID、同操作/key/value | 返回第一次结果并置replayed=1，不再执行，包括旧GET值与旧失败结果 |
 | 同ID、不同任一载荷字段 | CONFLICT，原数据和原历史不变 |
 | 新key且当前数据条目已达cap | CAPACITY；更新已存在key允许；DELETE可释放数据条目 |
-| 新ID且history已满 | HISTORY_FULL；不执行、不自动清理；已有ID重放/冲突判断仍有效 |
+| 新ID且history已满 | HISTORY_FULL；不执行、不自动清理；已有ID重放 冲突判断仍有效 |
 | NOT_FOUND或CAPACITY | 首次结果记入history；条件变化后同ID仍是旧结果，重新发起用新ID |
 | INVALID、CONFLICT、HISTORY_FULL、提交前FAULT | 不新增history；CONFLICT不覆盖旧记录 |
 | 重启 | **data和history全部丢失，无跨重启幂等保证** |
 
-检查顺序为合法性→旧ID重放/冲突→新ID历史容量→计算业务容量与结果→提交前gate→统一提交。cap与history是条目数限制，不是精确内存配额。无自动过期或淘汰，因此达到history后只能继续重放旧请求或结束会话；不要把重启清空当恢复方案。
+检查顺序为合法性→旧ID重放 冲突→新ID历史容量→计算业务容量与结果→提交前gate→统一提交。cap与history是条目数限制，不是精确内存配额。无自动过期或淘汰，因此达到history后只能继续重放旧请求或结束会话；不要把重启清空当恢复方案。
 
 每个新ID通过副本准备两张map后交换，开销O(N+H)及字符串复制；重放不重新执行。这个直观方案服务于一致性教学，未声称高吞吐。分配或回调异常发生在交换前时保留原状态，异常继续传播；CLI对意外异常输出固定诊断并退出3。
 
@@ -150,7 +150,7 @@ worker测试只消费整数1/2/3，close后排空并join，断言数量3、总�
 
 ## 测试与镜像维护
 
-11个CTest入口：core.parser、operations、idempotency、capacity、fault、config；queue.basic、wakeups、worker；cli.integration；source.mirrors。单元/镜像8秒超时，集成外层30秒，单个CLI子进程3秒；queue辅助操作2秒deadline，关闭后检查1秒内就绪。
+11个CTest入口：core.parser、operations、idempotency、capacity、fault、config；queue.basic、wakeups、worker；cli.integration；source.mirrors。单元 镜像8秒超时，集成外层30秒，单个CLI子进程3秒；queue辅助操作2秒deadline，关闭后检查1秒内就绪。
 
 集成含成功、ID冲突、数据满及history满重放、错误日志、无效命令、长行后恢复、CRLF/EOF、空输入、静默成功、错误配置、重复配置、两个进程重启与help。测试不用assert，Release仍执行断言。没有分配器级、真实断电、TCP或数据库注入，也未运行sanitizer。
 

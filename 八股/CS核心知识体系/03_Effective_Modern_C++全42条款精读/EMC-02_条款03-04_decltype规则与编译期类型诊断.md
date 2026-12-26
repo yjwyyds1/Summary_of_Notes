@@ -46,7 +46,7 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **`decltype` 两条核心规则**：对未加括号的变量名或类成员访问，直接返回其**声明类型**；对其他左值表达式（如 `(x)`、`c[i]`），一律返回 **`T&`**。
 > 2. **`decltype(auto)` 的用途与致命陷阱**：含义是“要推导（`auto`），但按 `decltype` 规则推”；绝不能在函数末尾写成 `return (local_var);`，否则必返悬空引用。
-> 3. **为什么 `typeid().name()` 会撒谎**：C++ 标准明确规定 `typeid` 会剥离操作数的引用性与顶层 `const`/`volatile`，仅适合运行期识别多态对象动态类型。
+> 3. **为什么 `typeid().name()` 会撒谎**：C++ 标准明确规定 `typeid` 会剥离操作数的引用性与顶层 `const` `volatile`，仅适合运行期识别多态对象动态类型。
 > 4. **三大精准类型诊断手段**：未定义类模板 `TD<decltype(x)>` 编译报错、Boost.TypeIndex、或 C++20 零依赖 `std::source_location::current().function_name()`。
 
 ---
@@ -94,7 +94,7 @@ C++14 引入 `decltype(auto)` 时，很多人被名字搞晕。记住一句口�
 
 ### 2.3 Item 4：为什么 `typeid().name()` 会撒谎？三大精准诊断方案
 
-为什么新手最爱用的 `std::cout << typeid(crx).name()` 不可靠？因为 C++ 标准明确规定：**`typeid(expr)` 在处理操作数时，行为等同于“模板按值传参”——会强行剥离引用性（`&` / `&&`）以及顶层 `const` / `volatile`**！
+为什么新手最爱用的 `std::cout << typeid(crx).name()` 不可靠？因为 C++ 标准明确规定：**`typeid(expr)` 在处理操作数时，行为等同于“模板按值传参”——会强行剥离引用性（`&` `&&`）以及顶层 `const` `volatile`**！
 
 ```mermaid
 flowchart TD
@@ -116,13 +116,13 @@ flowchart TD
 2. **C++20 `std::source_location` 法（适合写进单测和日志）**：写一个模板函数 `template<typename T> constexpr std::string_view exact_type_name()`，通过 `std::source_location::current().function_name()` 截取编译器生成的函数签名里的 `T = ...` 片段，100% 保真且无需第三方库。
 3. **Boost.TypeIndex（跨平台标准库级方案）**：调用 `boost::typeindex::type_id_with_cvr<T>().pretty_name()`，专门在底层绕过 `typeid` 剥离规则，输出人类可读的完整类型名。
 
-| 机制 / 工具 | 是否保留 `&` / `&&` | 是否保留顶层 `const` | 触发时机 | 典型适用场景 |
+| 机制 工具 | 是否保留 `&` `&&` | 是否保留顶层 `const` | 触发时机 | 典型适用场景 |
 | :--- | :---: | :---: | :--- | :--- |
-| **`auto` 变量/返回** | 否（剥离） | 否（剥离） | 编译期 | 常规值语义变量、配合 `const auto&` 防拷贝 |
+| **`auto` 变量 返回** | 否（剥离） | 否（剥离） | 编译期 | 常规值语义变量、配合 `const auto&` 防拷贝 |
 | **`decltype(auto)`** | **是** | **是** | 编译期 | 泛型包装函数透传返回类型、镜像变量声明 |
 | **`TD<T>` 未定义模板** | **是** | **是** | 编译期报错 | 零依赖快速确认某行复杂表达式真实类型 |
 | **`typeid(x).name()`** | **否** | **否** | 运行期 (RTTI) | 仅用于检查多态基类指针指向的**动态派生类型** |
-| **`source_location` / Boost** | **是** | **是** | 运行期（保真） | 单测日志、教学实验、复杂模板元编程调试 |
+| **`source_location` Boost** | **是** | **是** | 运行期（保真） | 单测日志、教学实验、复杂模板元编程调试 |
 
 > [!note]- 🔎 进阶拓展：C++11 尾置返回对比 & `typeid` 的合法归宿
 > - **C++11 vs C++14 包装器写法**：在没有 `decltype(auto)` 的 C++11 年代，必须用尾置返回类型重复写一遍表达式：`template<typename C, typename I> auto authAndAccess(C& c, I i) -> decltype(c[i]) { return c[i]; }`；C++14 用 `decltype(auto)` 彻底消除了这种代码重复。
@@ -195,7 +195,7 @@ int main() {
 g++ -std=c++20 -Wall -Wextra -O2 exp1_decltype_rules.cpp -o exp1 && ./exp1
 ```
 
-- `-std=c++20`：`std::source_location` 是 C++20 标准库新增头文件，必须开启 C++20 才可用（需 GCC 11+ / Clang 16+）。
+- `-std=c++20`：`std::source_location` 是 C++20 标准库新增头文件，必须开启 C++20 才可用（需 GCC 11+ Clang 16+）。
 - `-Wall -Wextra -O2`：开启常用与额外告警，启用二级优化。
 - `-o exp1 && ./exp1`：编译生成 `exp1` 并紧接着运行。
 
@@ -356,7 +356,7 @@ decltype(auto) access_good(Container&& c, Index i) {
 
 **踩坑原因**：`Container&` 会拒绝绑定右值临时容器（如 `access_bad(std::vector<int>{1, 2}, 0)` 编译失败），必须使用万能引用与 `std::forward`。
 
-### 4.3 踩坑 3：试图给 `decltype(auto)` 叠加 `const` / `&` 修饰符
+### 4.3 踩坑 3：试图给 `decltype(auto)` 叠加 `const` `&` 修饰符
 
 ```cpp
 // ❌ 错误写法：编译直接报错，decltype(auto) 不能附加任何 cv 或引用修饰符
@@ -379,7 +379,7 @@ decltype(auto) val = expr;
 > [!tip]- 💡 点击查看解析
 > 1. **`auto` vs `decltype(auto)`**：`a` 走按值规则剥掉 `&` 和 `const`，类型为 `int`；`b` 套用 `decltype(crx)` 规则直接保留声明类型，为 `const int&`。
 > 2. **括号陷阱**：`x` 是标识符，走规则 A 返回声明类型 `int`；`(x)` 是带括号的左值表达式，走规则 B 返回 `int&`。如果 `decltype(auto)` 函数写成 `return (x);`，就会变成返回局部变量引用导致悬空 UB。
-> 3. **`typeid` 失真与合法用途**：标准规定 `typeid` 会丢弃最外层引用和顶层 `const`/`volatile`，导致 `const Widget&` 与 `Widget` 结果一致；它仅适用于在运行期检查带有虚函数的多态对象的**动态派生类型**（RTTI）。
+> 3. **`typeid` 失真与合法用途**：标准规定 `typeid` 会丢弃最外层引用和顶层 `const` `volatile`，导致 `const Widget&` 与 `Widget` 结果一致；它仅适用于在运行期检查带有虚函数的多态对象的**动态派生类型**（RTTI）。
 
 ---
 

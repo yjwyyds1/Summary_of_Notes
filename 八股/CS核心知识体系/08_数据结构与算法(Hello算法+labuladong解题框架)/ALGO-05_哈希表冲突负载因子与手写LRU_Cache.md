@@ -95,7 +95,7 @@ flowchart TD
 
 ### 2.3 分步机理二：四大机制横向对比表
 
-| 机制 / 策略 | 底层物理布局 | 查找 / 更新耗时 | 内存与缓存表现 | 致命弱点与工程对策 |
+| 机制 策略 | 底层物理布局 | 查找 更新耗时 | 内存与缓存表现 | 致命弱点与工程对策 |
 | :--- | :--- | :--- | :--- | :--- |
 | **链地址法 (`std::unordered_map`)** | 桶数组 + 堆上离散链表节点 | 均摊 $O(1)$，恶化 $O(N)$ | 节点含指针开销大，Cache Miss 高 | GCC `std::hash<int>` 是恒等映射，易遭同余碰撞攻击，需配 **SplitMix64** |
 | **开放寻址 (`absl::flat_hash_map`)** | 单块连续键值对数组 + 状态字节 | 均摊 $O(1)$（常数极小） | 无链表指针，完美契合 L1/L2 Cache | Rehash 后原有元素地址全部失效；删除需维护 Tombstone 墓碑 |
@@ -103,37 +103,108 @@ flowchart TD
 | **InnoDB 冷热双区 LRU** | 5/8 Young 热区 + 3/8 Old 冷区 | `get / put` 严格 $O(1)$ | 隔离批处理扫描对热数据的污染 | 新读入页先插 Old 区头部，停留超 `1000ms` 再次被访问才晋升 Young 区 |
 
 > [!note]- 🔎 进阶拓展：为什么 C++ `std::unordered_map` 被吐槽慢？Google SwissTable 是怎么用 SIMD 提速 4 倍的？
-> - **C++ 标准的“引用稳定性”历史包袱**：C++ 标准强制规定 `std::unordered_map` 在触发 `rehash` 扩容后，指向原有元素的指针和引用**绝对不能失效**。这一条死规定直接判了开放寻址法死刑，迫使所有 STL 实现都只能为每个元素单独在堆上分配节点。
-> - **Google SwissTable (`absl::flat_hash_map`) 的 SIMD 魔法**：它使用开放寻址，并把数组每 16 个槽位分为一组（Group），配套 16 字节的控制数组（Control Bytes，每字节存 `EMPTY/DELETED` 标志或 7 bit 哈希指纹 `H2`）。查找时，直接用一条 **SSE2 `_mm_cmpeq_epi8` SIMD 指令**，在 **1 个 CPU 时钟周期内同时比对 16 个槽位的哈希指纹**，吞吐量比 `std::unordered_map` 快 3~5 倍！
+> - **引用稳定性**：`std::unordered_map` 重新分桶会使迭代器失效，但指向已有元素的指针和引用仍有效。移除元素时，指向该元素的引用和指针失效。标准规定这些可观察行为，具体存储结构由实现决定。
+> - **开放寻址的实现选择**：一些哈希表把元素放入槽位并批量检查槽位状态，以改善查找局部性。不同实现的接口、指针稳定性和性能各有区别，实际速度需要结合数据、平台和编译设置测量。
 
 ---
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-### 1. 头文件与 C++ 接口速查表
+本课使用的 `vector`、`assert`、`std::cout` 和编译命令可回看 [[ALGO-01_复杂度均摊分析与循环不变量]]。`unordered_map` 的 `reserve`、`find` 和 `operator[]` 见 [[ALGO-02_数组前缀和差分与双指针滑动窗口]]。本课进一步用映射保存节点地址。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::unordered_map<int, Node*, SafeIntHash>`（`reserve` / `find` / `end` / `erase` / `size` / `operator[]`） | `<unordered_map>`（C++11） | 链地址法哈希表；自定义第三个模板参数替换默认 `std::hash<int>` 防同余碰撞攻击 | `reserve(cap * 2 + 1)` 锁低负载因子防运行期 Rehash；`find` 未命中返回 `end()`；C++17 可用 `try_emplace`，C++20 可用 `contains`；**`operator[]` 查不到会默认插入** |
-| `std::unique_ptr<Node>` / `std::make_unique<Node>(...)` / `.get()` | `<memory>`（C++14 提供 `make_unique`） | 独占式智能指针，节点放进 `vector` 由 RAII 自动释放；`.get()` 仅借用裸指针，**不转移所有权** | `nodes_.reserve(cap)` 后，即使外部存的是 `Node*`，因节点位于堆上独立地址，不会随 `vector` 内部指针搬迁而失效；但禁止外部 `delete node` |
-| `std::vector<T>`（`reserve` / `push_back` / `back`） | `<vector>`（C++98） | 存储 `unique_ptr<Node>` 的所有权池，析构时自动回收全部节点 | 本类含 `Node head_, tail_` 自引用地址，故显式 `= delete` 拷贝构造与拷贝赋值，防浅拷贝破坏链表指针 |
-| `std::chrono::steady_clock::now().time_since_epoch().count()` | `<chrono>`（C++11） | 取单调时钟时间戳作 `SplitMix64` 随机盐值 | 相比 `system_clock`，`steady_clock` 不会因系统校时回跳 |
-| `uint64_t` | `<cstdint>`（C++11） | 固定 64 位无符号整数，保证 `splitmix64` 溢出回绕行为明确 | 无符号溢出是标准定义的模 $2^{64}$ 运算，区别于有符号 `int` 溢出的 UB |
-| `assert(expr)` / `std::cout` | `<cassert>` / `<iostream>`（C++98） | 断言与标准输出流，用于验证 `get`/`put` 后链表顺序 | `dump_order` 打印时以 `'\n'` 结尾 |
-| `std::list::splice` / `std::shared_mutex` / `std::mutex` / `std::hash`（正文追问） | `<list>` / `<shared_mutex>`（C++17）/ `<mutex>`（C++11）/ `<functional>`（C++11） | `splice(lst.begin(), lst, it)` 零拷贝移动节点且**不使迭代器失效**；分片锁用 `std::mutex` | LRU 的 `get()` 会修改链表顺序，属**写操作**，故 `shared_mutex` 读写锁无法提升并发读吞吐 |
+### `unordered_map::erase` 删除指定键
 
-### 2. 命令与参数拆解表
+`<unordered_map>` 从 C++11 提供无序映射。下面片段可放在 `main` 内，头文件放在文件开头。
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/algo05-lru-cache && cd ...` | `-p` 递归创建目录且已存在时不报错；`&&` 成功后切换目录 | PowerShell 5.1 下请用 `;` 替代 `&&` |
-| `g++ -std=c++20 -O2 -Wall -Wextra` | C++20 编译、二级优化、开启常用与额外告警 | 本代码同样兼容 `-std=c++17`（使用了 C++17 `if (auto it = ...; ...)`） |
-| `-o algo05 && ./algo05` | 指定输出二进制文件名为 `algo05`，编译成功后立刻运行 | `./` 显式从当前目录执行 |
+```cpp
+#include <unordered_map>
+std::unordered_map<int, int> positions{{1, 10}, {2, 20}};
+auto removed = positions.erase(1);  // removed 为 1
+// positions.size() 是 1
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+按键删除时，`erase` 返回删除元素的数量。键不存在时返回零。LRU 淘汰节点时，要同步从映射中移除它的键。
+
+### `unordered_map::try_emplace` 只在键不存在时插入
+
+下面继续使用 `positions`，需要 C++17。
+
+```cpp
+auto result = positions.try_emplace(2, 99);
+// result.second 为 false，已有的值仍是 20
+```
+
+返回值的 `first` 是指向对应元素的迭代器，`second` 表示是否插入。C++20 还可以用 `positions.contains(2)` 判断键是否存在。
+
+### `std::unique_ptr` 保存独占所有权
+
+`<memory>` 中的 `unique_ptr` 拥有一个对象。`make_unique` 从 C++14 起可用。
+
+```cpp
+#include <memory>
+struct Node { int value; };
+auto owner = std::make_unique<Node>(Node{42});
+Node* borrowed = owner.get();  // borrowed->value 为 42
+```
+
+`get()` 返回观察用的裸指针，所有权仍由 `owner` 保持。`owner` 销毁或重置后，借用指针不能继续访问对象，也不能由借用者 `delete`。本课将 `unique_ptr<Node>` 放入 `vector`，即使 `vector` 重新分配，单独创建的节点地址也不因智能指针移动而改变。
+
+### `std::list::splice` 移动已有节点
+
+`<list>` 的 `splice` 能在相同链表中移动节点。
+
+```cpp
+#include <list>
+std::list<int> order{1, 2, 3};
+auto item = order.begin();
+++item;                               // 指向 2
+order.splice(order.begin(), order, item);  // order 变为 [2, 1, 3]
+```
+
+三个参数分别是目标位置、来源链表、要移动的节点。该操作将节点移到目标位置之前，移动后的 `item` 仍指向同一节点。LRU 可用它把刚访问的节点移到最近使用的一端。
+
+### `std::chrono::steady_clock` 测量时间间隔
+
+`<chrono>` 从 C++11 提供稳态时钟。
+
+```cpp
+#include <chrono>
+auto start = std::chrono::steady_clock::now();
+// 在这里执行需要测量的工作
+auto elapsed = std::chrono::steady_clock::now() - start;
+```
+
+`now()` 返回时间点，两个时间点相减得到时间间隔。稳态时钟适合测量经过时间。若用 `time_since_epoch().count()` 获得计数，其起点与单位由时钟实现决定。
+
+### `std::uint64_t` 表示 64 位无符号值
+
+```cpp
+#include <cstdint>
+std::uint64_t value = 1;
+value += 2;  // 3
+```
+
+`<cstdint>` 在实现提供精确 64 位无符号整数时定义该类型。其加减乘法按模 2 的 64 次方回绕。本课哈希函数利用这一无符号运算性质。
+
+### `std::mutex` 保护共享修改
+
+`<mutex>` 中的互斥量从 C++11 起可用。
+
+```cpp
+#include <mutex>
+std::mutex mutex;
+int counter = 0;
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    ++counter;
+}  // 离开作用域时自动解锁
+```
+
+构造 `lock_guard` 时加锁，作用域结束时解锁。LRU 读取命中后会改变访问顺序，多个线程共享实例时这一步也要纳入同步范围。`std::shared_mutex` 位于 `<shared_mutex>`，从 C++17 起支持共享锁与独占锁。
+
+本节参考 [list::splice](https://en.cppreference.com/w/cpp/container/list/splice)、[unique_ptr](https://en.cppreference.com/w/cpp/memory/unique_ptr) 和 [unordered_map::try_emplace](https://en.cppreference.com/w/cpp/container/unordered_map/try_emplace)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 手写工业级 LRU Cache 是一道约 80 行的完整数据结构大题。我们**先按 3 个核心功能模块拆开逐段讲透每一行指针操作的生死顺序**，最后再拼装成完整可一键编译运行的程序！
@@ -481,13 +552,57 @@ After put(3,300) [update]  | MRU -> [3:300] [1:10] -> LRU
 >    - 每次命中 `it` 时，调用 **`lst_.splice(lst_.begin(), lst_, it->second);`**。`splice` 只在底层把该链表节点的指针重新接驳到 `lst_.begin()`，**不拷贝数据、不重新分配内存、也不使哈希表里存的迭代器失效**，严格 $O(1)$。
 > 2. **为什么读写锁对 LRU 无效 & 分片锁（Sharded LRU）架构**：
 >    - **读写锁无效**：LRU 的 `get(key)` 虽然逻辑上是“读缓存”，但它**必须修改双向链表的指针顺序**（`move_to_front`）！这意味着每次 `get` 都是写操作，必须拿独占写锁，全局锁会让多核 CPU 退化成单线程排队。
->    - **工业界正解（LevelDB / RocksDB ShardedLRUCache）**：将容量拆分为 $2^k$（如 16 或 64）个独立的子 `LRUCache` 分片，根据 `hash(key)` 的高 4 位路由到对应分片，每个分片各自持有一把 `std::mutex`，锁冲突直接降低 16~64 倍。
+>    - **工业界正解（LevelDB RocksDB ShardedLRUCache）**：将容量拆分为 $2^k$（如 16 或 64）个独立的子 `LRUCache` 分片，根据 `hash(key)` 的高 4 位路由到对应分片，每个分片各自持有一把 `std::mutex`，锁冲突直接降低 16~64 倍。
 > 3. **LFU Cache 的双哈希表 + 频次桶双向链表设计**：
 >    - 第一张哈希表 `key_to_node`：`key -> Node*`（存 `key, val, freq`）。
 >    - 第二张哈希表 `freq_to_list`：`freq -> DoublyLinkedList`（把所有访问频次相同的节点挂在同一个双向链表桶里，桶内按最近访问顺序排列），同时维护一个标量 `min_freq`。
 >    - 每次访问节点使其 `freq` 从 $f$ 升到 $f+1$ 时，从 `freq_to_list[f]` 摘下（若该桶变空且 $f == \text{min\_freq}$，则 `min_freq++`），头插到 `freq_to_list[f+1]`；满容淘汰时直接摘掉 `freq_to_list[min_freq]` 的尾节点，全程严格 $O(1)$！
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 为什么哈希冲突无法彻底避免？工程上最常见的两种冲突解决方式是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：根据**鸽巢原理（抽屉原理）**，可能的键空间远大于哈希表桶数组容量，所以冲突必然存在；主流解决方式是**拉链法（Chaining）**和**开放寻址法（Open Addressing）**。
+> - **原理解释**：拉链法在每个桶里挂一条链表（节点过多时可升级为红黑树，避免恶意碰撞退化到 $O(N)$），删除简单、负载因子可大于 1。开放寻址法把所有元素直接存进连续数组，冲突时按线性探查或二次探查找下一个空槽，CPU 缓存局部性更好，但负载因子必须严格小于 1，且删除不能直接置空，需打“墓碑（DELETED）”标记以免截断探查链。
+> - **常见误区**：误以为换一个“更好的哈希函数”就能让冲突率归零，或者在开放寻址法里直接把删除的槽位清空成 `EMPTY`。
+
+### 2. [易混辨析] 负载因子（Load Factor）是什么？为什么过大时必须触发 Rehash（扩容重建）？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：负载因子 $\alpha = \text{元素总数} / \text{桶数量}$；它衡量哈希表的拥挤程度，过高会让平均链长或探查步数飙升，查找从 $O(1)$ 退化接近 $O(N)$。
+> - **原理解释**：当 $\alpha$ 超过阈值（如 `std::unordered_map` 默认 `max_load_factor()` 为 `1.0`）时，容器会申请更大的新桶数组（通常约 2 倍或质数），并对旧表里的每个键重新按新桶数取模放入新桶。单次 `rehash` 是 $O(N)$，但均摊到多次插入仍是 $O(1)$。
+> - **常见误区**：以为只要 `reserve(n)` 就绝对不发生哈希冲突。`reserve(n)` 只是提前留够桶避免扩容重算（以及由此导致的迭代器失效），并不能消除键之间的哈希碰撞。
+
+### 3. [基础必答] 手写 LRU 缓存时，为什么必须用“哈希表 + 双向链表”，而不能用“哈希表 + 单向链表”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：哈希表提供 $O(1)$ 键到节点的定位，**双向链表**才能在已知节点指针时以 $O(1)$ 摘除节点并移动到链表头部。
+> - **原理解释**：每次 `get(key)` 命中或 `put(key, val)` 更新已有键时，都要把对应节点从链表中间摘除并插到“最近使用”端。摘除节点必须修改其**前驱节点的 `next` 指针**；单向链表没有 `prev` 指针，只能从头遍历 $O(N)$ 查找前驱，而双向链表直接访问 `node->prev` 即可 $O(1)$ 完成。
+> - **常见误区**：只存 `key -> value` 在哈希表里、另外维护一个只存 `key` 的链表，结果 `get` 时还得在链表里线性查找 `key`。正确做法是哈希表直接存 **`key -> 链表节点指针或迭代器`**。
+
+### 4. [易混辨析] C++ 的 `std::unordered_map`（`<unordered_map>`）和 `std::map`（`<map>`）怎么选？`operator[]` 有什么常见陷阱？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：不需要键有序且追求平均 $O(1)$ 点查时用 `std::unordered_map`；需要键有序、范围查询（`lower_bound`）或最坏 $O(\log N)$ 稳定延迟时用 `std::map`（底层红黑树）。
+> - **原理解释**：`std::unordered_map` 基于哈希表，`std::map` 基于平衡二叉搜索树。使用 `m[key]` 读取一个**不存在的键**时，两者都会**默认插入**一个 `(key, 默认值)` 新条目，既污染表大小又在 `const` 引用上无法编译！只做查询不希望插入时，应使用 `find(key)`（C++17 通用）或 `contains(key)`（C++20 新增）。
+> - **常见误区**：把 `std::unordered_map::operator[]` 当成只读查询写进热路径或判断逻辑里，导致内存莫名增长。
+
+### 5. [机制追问] 在手写 LRU 的双向链表中，为什么节点里除了 `val` 还要存 `key`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：当缓存满、需要淘汰链表尾部“最久未使用”的节点时，必须靠 `node->key` 反向去哈希表里删除对应条目。
+> - **原理解释**：`put` 触发容量上限淘汰时，我们是直接通过 `tail->prev` 拿到最久未使用的链表节点。此时如果不把 `key` 存在节点结构体中，就没法知道要执行 `map.erase(evicted->key)`，哈希表里就会残留指向已释放节点的悬空指针。
+> - **常见误区**：为了“省一个字段”不在节点里存 `key`，结果淘汰时无法同步清理哈希表。
 
 ## 六、本课通关打卡
 

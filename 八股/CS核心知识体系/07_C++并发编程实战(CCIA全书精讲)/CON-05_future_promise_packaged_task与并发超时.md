@@ -40,14 +40,14 @@ tags:
 
 **`std::future` 家族的核心思路**：把它想象成**“餐厅取餐系统”**。
 1. **堆上共享状态（Shared State）** 就是餐厅中间的**智能取餐柜**（里面内置了互斥锁、条件变量、引用计数，以及一个能存返回值 `T` 或异常 `std::exception_ptr` 的格子）。
-2. **生产者三剑客（`async` / `packaged_task` / `promise`）** 是后厨厨师，负责把做好的菜（或“食材售罄”的异常）塞进取餐柜并按下就绪按钮。
+2. **生产者三剑客（`async` `packaged_task` `promise`）** 是后厨厨师，负责把做好的菜（或“食材售罄”的异常）塞进取餐柜并按下就绪按钮。
 3. **`std::future<T>`** 是你手里的**一次性取餐小票**——你随时可以用 `wait_for(20ms)` 看看好了没，或者用 `get()` 阻塞取出结果（若后厨塞的是异常，`get()` 会在你的线程里原样重抛出来！）。
 
 > [!summary] ⚡ 核心结论
 > 1. **`std::future` 是独占的一次性小票**：`fut.get()` 采用移动语义取走结果，**只能调用 1 次**；第二次调用会直接抛出 `std::future_error(no_state)`。
 > 2. **生产者三剑客各司其职**：`std::async(launch::async, ...)` 一键派生临时异步线程；`std::packaged_task` 把函数打包塞进**线程池队列**；`std::promise` 在异步网络/IO 回调里**手动设置值或异常**。
 > 3. **一写多读必须转 `std::shared_future`**：多个线程同时等待同一个异步结果时，必须调用 `fut.share()` 转为 `shared_future`，且**每个线程必须持有按值拷贝的独立副本**。
-> 4. **超时控制唯一指定 `steady_clock`**：所有 `wait_for` / `wait_until` 必须基于单调递增时钟 `std::chrono::steady_clock`，严禁用受 NTP 校时回拨影响的 `system_clock`。
+> 4. **超时控制唯一指定 `steady_clock`**：所有 `wait_for` `wait_until` 必须基于单调递增时钟 `std::chrono::steady_clock`，严禁用受 NTP 校时回拨影响的 `system_clock`。
 
 ---
 
@@ -108,7 +108,7 @@ flowchart TD
 
 ### 2.4 三大异步生产者与两类时钟对比速查表
 
-| 原语 / 时钟 | 是否建线程 | `~future()` 是否阻塞 | 核心适用场景 |
+| 原语 时钟 | 是否建线程 | `~future()` 是否阻塞 | 核心适用场景 |
 | :--- | :--- | :--- | :--- |
 | `std::async(launch::async, fn)` | 自动创建线程 | **是（最后一个 `future` 析构时阻塞 `join`）** | 极简单的临时后台任务（高并发服务端慎用，防线程爆炸） |
 | `std::packaged_task<R(Args...)>` | 不创建线程 | 否 | **线程池标准积木**：打包任务投递进队列，由工作线程调用 `task()` |
@@ -139,7 +139,7 @@ int answer = result.get();
 
 **最低通关**：能分清 `packaged_task`、`future` 和工作线程各自负责什么，并判断有界任务队列何时能接纳第 3 个任务。
 
-> [!note]- 🔎 进阶拓展：多阶段总超时预算与 C++20 `std::latch` / `std::barrier`
+> [!note]- 🔎 进阶拓展：多阶段总超时预算与 C++20 `std::latch` `std::barrier`
 > - **多阶段超时为什么优先用 `wait_until(deadline)`？**
 >   假设一次请求内部要依次等待 A、B 两个异步结果，且要求**总耗时不超过 50ms**。如果分别写 `f1.wait_for(50ms)` 和 `f2.wait_for(50ms)`，最坏会等 100ms（加上中间线程调度甚至更久）。正确做法是在开头算好一个绝对截止点 `auto deadline = std::chrono::steady_clock::now() + 50ms;`，后续所有步骤统一调用 `f1.wait_until(deadline)` 和 `f2.wait_until(deadline)`。
 > - **C++20 更轻量的发令枪**：如果你只需要“主线程一声令下，N 个线程同时起跑”而不需要传递数据或异常，C++20 的 `<latch>`（一次性门栓 `std::latch`）和 `<barrier>`（可复用栅栏 `std::barrier`）直接基于原子计数 + `futex` 实现，省去了 `promise<void>` 的堆内存分配开销。
@@ -148,33 +148,135 @@ int answer = result.get();
 
 ## 本章用到的头文件、系统调用与命令参数速查
 
-### 头文件与 C++/POSIX 接口速查表
+线程、锁和条件变量见 [[CON-01_线程管控jthread与stop_token协作取消]]、[[CON-02_互斥锁lock_guard_unique_lock与scoped_lock防死锁]] 和 [[CON-04_condition_variable防虚假唤醒与阻塞队列]]。`promise` 和 `wait_for` 的基础用法也见 [[PRJ04_测试分层与故障注入]]。下面的完整程序使用 C++17。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::future<T>`（`get()` / `wait_for()` / `wait_until()` / `share()`） | `<future>`（C++11） | 独占一次性结果通道；`get()` 移动取值或重抛异常（**仅限 1 次**，二次抛 `future_error(no_state)`）；`wait_for` 返 `future_status`（`ready`/`timeout`/`deferred`） | 仅 `std::async(launch::async, ...)` 产出的**最后一个** `future` 析构时会隐式阻塞 `join()`；`promise`/`packaged_task` 产出的不会 |
-| `std::shared_future<T>` | `<future>`（C++11） | 由 `fut.share()` 转出，支持多线程并发 `get()`（返回 `const T&`） | **大坑**：单个 `shared_future` 对象非线程安全！多线程必**按值拷贝副本** `[sf = shared_cfg]` |
-| `std::packaged_task<R(Args...)>` | `<future>`（C++11） | 包装可调用对象并绑定共享状态（**自身不建线程**）；仅可移动不可拷贝，调 `operator()` 执行并写入值/异常 | **务必在 `std::move(task)` 之前调 `get_future()`**；线程池核心积木 |
-| `std::promise<T>`（`set_value` / `set_exception` / `get_future`） | `<future>`（C++11） | 手动写入一次性值或 `exception_ptr`；重复设值抛 `promise_already_satisfied` | 未设值就析构会自动填入 `future_error(broken_promise)` 并唤醒消费者，防死锁 |
-| `std::async(std::launch::async, fn)`（正文与踩坑提及） | `<future>`（C++11） | 便捷派生后台线程返回 `future`；**漏传 `launch::async`** 默认可能选 `deferred` 惰性同步执行（`wait_for` 死循环） | **勿丢弃返回值**（临时 `future` 在分号处当场析构阻塞退化为串行）；高并发服务端优先用线程池 |
-| `std::chrono::steady_clock`（vs `system_clock`） | `<chrono>`（C++11） | 物理单调递增时钟（`CLOCK_MONOTONIC`），并发超时唯一指定时钟 | `system_clock` 受 NTP 校时回拨影响，**严禁用于 `wait_until`**；多阶段总预算用同一 `deadline` + `wait_until` |
-| `std::current_exception()` / `std::runtime_error` | `<exception>` / `<stdexcept>`（C++11/98） | 在 `catch (...)` 中打包当前活跃异常为 `std::exception_ptr` 交给 `promise::set_exception` | Lambda 移入 `promise` 并修改其状态时须加 `mutable` 修饰 |
-| `std::deque<T>` / `std::jthread` vs `std::thread` | `<deque>` / `<thread>`（C++11 vs **C++20**） | 实验 1–3 用 C++20 `std::jthread`；实验 4 用 **C++17 `std::thread`** + 有界 `deque`（容量 2） | 类内工作线程 `thread_` 须声明在 `mutex_`/`tasks_`/`closed_` **之后**，确保构造启动时前序成员已就绪 |
-| `std::latch` / `std::barrier`（进阶拓展提及） | `<latch>` / `<barrier>`（**C++20**，C++17 无） | 轻量级一次性门栓 / 可复用栅栏同步原语 | 仅需发令枪无需传递值/异常时，比 `promise<void>` 更省堆分配 |
-| `std::cout` / `std::atomic` / `std::string` / `std::vector` / `std::condition_variable` / `std::mutex` / `std::move` | `<iostream>` / `<atomic>` / `<string>` / `<vector>` / `<condition_variable>` / `<mutex>` / `<utility>` | 实验 3/4 中的输出、就绪计数、字符串载荷、线程列表、有界 `Worker` 队列锁与条件变量、所有权移动 | `Worker` 类禁用拷贝（`= delete`），确保线程生命周期唯一归属 |
+### `std::future::get` 接收结果
 
-### 命令与参数拆解表
+```cpp
+#include <cassert>
+#include <future>
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-05 && cd ~/cs-lab/con-05` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -pthread src.cpp -o out && ./out` | 实验 1–3 使用 `-std=c++20`（启用 `jthread`）；`-O2` 二级优化；`-pthread` 链接线程库 |
-| `g++ -std=c++17 -O0 -g -Wall -Wextra -Wpedantic -pthread` | 实验 4 的 Windows C++17 对照编译参数 |
+int main() {
+    std::promise<int> producer;
+    std::future<int> result = producer.get_future();
+    producer.set_value(42);
+    int value = result.get();
+    assert(value == 42);
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+`<future>` 的 `get()` 等待结果就绪并取得值。如果生产端保存了异常，`get()` 会重新抛出异常。普通 `future` 的 `get()` 消费共享状态，之后不应再次调用；可用 `valid()` 检查状态。
+
+### `std::future::wait_for` 有限等待
+
+```cpp
+#include <cassert>
+#include <chrono>
+#include <future>
+
+int main() {
+    std::promise<int> producer;
+    auto result = producer.get_future();
+    auto status = result.wait_for(std::chrono::milliseconds(1));
+    assert(status == std::future_status::timeout);
+    producer.set_value(5);
+}
+```
+
+结果尚未提供时，带时限的 `wait_for` 返回 `timeout`；就绪时返回 `ready`。延迟执行的 `async` 任务可能返回 `deferred`。`wait_until` 接受时间点，多阶段共享总等待预算时可复用同一个 `steady_clock` 截止时间。
+
+### `std::shared_future` 让多处读取同一个结果
+
+```cpp
+#include <cassert>
+#include <future>
+
+int main() {
+    std::promise<int> producer;
+    std::shared_future<int> result = producer.get_future().share();
+    auto second = result;
+    producer.set_value(8);
+    assert(result.get() == 8);
+    assert(second.get() == 8);
+}
+```
+
+`share()` 把普通 `future` 的状态转给 `shared_future`。后者可以复制，每个副本都能读取同一结果。跨线程使用时可给每个线程自己的副本，并确保返回值引用的使用不超过共享状态寿命。
+
+### `std::packaged_task` 包装可调用任务
+
+```cpp
+#include <cassert>
+#include <future>
+#include <thread>
+#include <utility>
+
+int main() {
+    std::packaged_task<int(int)> task([](int n) { return n * 2; });
+    auto result = task.get_future();
+    std::thread worker(std::move(task), 3);
+    worker.join();
+    int value = result.get();
+    assert(value == 6);
+}
+```
+
+`packaged_task<int(int)>` 包装接收一个 `int`、返回 `int` 的任务。调用任务时结果或异常进入共享状态，包装器本身不创建线程。这里先取得 `future`，再将只能移动的任务交给线程执行。
+
+### `promise::set_exception` 传递失败
+
+```cpp
+#include <cassert>
+#include <exception>
+#include <future>
+#include <stdexcept>
+
+int main() {
+    std::promise<int> producer;
+    auto result = producer.get_future();
+    try { throw std::runtime_error("failed"); }
+    catch (...) { producer.set_exception(std::current_exception()); }
+    try { (void)result.get(); }
+    catch (const std::runtime_error&) { return 0; }
+    return 1;
+}
+```
+
+`set_exception` 接收 `exception_ptr`，让接收端调用 `get()` 时重新抛出异常。每个 `promise` 的共享状态只能成功设置一次；生产端在未设置结果时销毁会使接收端观察到 `broken_promise`。
+
+### `std::async` 启动异步任务
+
+```cpp
+#include <cassert>
+#include <future>
+
+int main() {
+    auto result = std::async(std::launch::async, [] { return 6; });
+    int value = result.get();
+    assert(value == 6);
+}
+```
+
+`launch::async` 请求异步执行并返回 `future`。省略启动策略时实现可选择延迟执行。异步任务关联的最后一个 future 在释放共享状态时可能等待任务结束，因此保留返回值并明确等待时机。
+
+### `std::latch` 等待一次性事件
+
+```cpp
+#include <latch>
+#include <thread>
+
+int main() {
+    std::latch ready(1);
+    std::jthread worker([&] { ready.count_down(); });
+    ready.wait();
+}
+```
+
+`<latch>` 和 `jthread` 需要 C++20。计数减至零后等待结束；`latch` 是一次性的。`<barrier>` 提供可重复阶段同步的工具。编译与 `-pthread` 见 [[CON-01_线程管控jthread与stop_token协作取消]]。
+
+本节对照 [std::future](https://en.cppreference.com/w/cpp/thread/future)、[std::packaged_task](https://en.cppreference.com/w/cpp/thread/packaged_task) 和 [std::async](https://en.cppreference.com/w/cpp/thread/async)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 为了让你彻底看清每个原语的独立用法，我们不做大锅炖，而是拆成 **3 个独立小实验**，每个实验只有 20 多行核心代码，逐个编译运行并验证输出！
@@ -459,10 +561,10 @@ int main() {
 
 **预期输出**（退出码 `0`）：`value=42 exception=1 rejected=1`
 
-| 阶段 / 语句 | `tasks_` 长度 | `closed_` | `shared state` 与线程状态 | 核心解释 |
+| 阶段 语句 | `tasks_` 长度 | `closed_` | `shared state` 与线程状态 | 核心解释 |
 | :--- | :--- | :--- | :--- | :--- |
 | `Worker worker;` | `0` | `false` | `thread_` 启动进 `run()` | 前序成员已构造完，队列空故在 `ready_` 等待 |
-| `submit(good)` / `submit(bad)` | `1` → `2` | `false` | 返回 `good`、`bad` 两个 `future` | 容量 `2` 不含正在执行的那一项 |
+| `submit(good)` `submit(bad)` | `1` → `2` | `false` | 返回 `good`、`bad` 两个 `future` | 容量 `2` 不含正在执行的那一项 |
 | `worker.shutdown()` | 排空至 `0` | `true` | 锁外 `thread_.join()` | `bad` 抛 `runtime_error` 被 `packaged_task` 捕获，工作线程不崩溃 |
 | `good.get()` | `0` | `true` | 消费 `42` 后失效 | 普通 `std::future::get()` 仅能调用一次 |
 | `bad.get()` | `0` | `true` | 在 `main` 栈重抛 `runtime_error` | 跨线程传异常，非外层 `catch` 隔空捕获 |
@@ -534,7 +636,7 @@ void worker_good(std::shared_future<int> sf) { // ✅ 按值拷贝，每个线�
 
 > [!tip]- 💡 点击查看解析
 > 1. **三剑客区别与服务端选型**：
->    - `std::async` 自动管理线程创建；`std::packaged_task` 把一个可调用函数包装成异步任务对象（自己不建线程，调用 `operator()` 时才执行并填充结果）；`std::promise` 则不绑定任何函数，完全靠代码手动调用 `set_value()` / `set_exception()`。
+>    - `std::async` 自动管理线程创建；`std::packaged_task` 把一个可调用函数包装成异步任务对象（自己不建线程，调用 `operator()` 时才执行并填充结果）；`std::promise` 则不绑定任何函数，完全靠代码手动调用 `set_value()` `set_exception()`。
 >    - 在 Linux (GCC `libstdc++`) 下，每次调用 `std::async(std::launch::async, ...)` 都会直接调用 `pthread_create` 新建内核线程，既无线程复用也无并发上限保护，高并发突发流量下会瞬间耗尽系统线程配额抛 `std::system_error(EAGAIN)`。因此生产环境一律使用固定大小的线程池配合 `std::packaged_task`（详见 [[CON-12_工作窃取线程池完整工程实现]]）。
 > 2. **`~future()` 阻塞的唯一特例**：
 >    - **不是所有 `future` 析构都阻塞！** 由 `std::promise` 或 `std::packaged_task` 创建的 `future` 析构时**绝不阻塞**（只递减共享状态引用计数）。
@@ -641,6 +743,50 @@ void worker_good(std::shared_future<int> sf) { // ✅ 按值拷贝，每个线�
 | CON-05-EX |  |  |  |
 
 0＝不会，1＝需答案，2＝主结论正确但漏边界，3＝能解释并完成变式。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] `std::async` 的启动策略 `launch::async` 和 `launch::deferred` 有什么区别？默认策略有什么坑？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::launch::async` 强制异步在新线程执行；`std::launch::deferred` 延迟到调用 `get()` 或 `wait()` 时才在当前线程同步执行；默认策略是二者的按位或，由标准库自行决定。
+> - **原理解释**：`std::async` 定义在 `<future>`（C++11 起）。如果不传启动策略，默认就是 `std::launch::async | std::launch::deferred`，这意味着在不同编译器或不同负载下，任务可能根本没开新线程。更隐蔽的坑是：如果使用 `wait_for()` 轮询一个可能处于 `deferred` 状态的 `future`，它会永远返回 `std::future_status::deferred`，写 `while (fut.wait_for(...) != ready)` 就会死循环。
+> - **常见误区**：以为不传启动策略的 `std::async(fn)` 一定会在后台立刻跑起来；如果确实要求并发执行，必须显式传入 `std::launch::async`。
+
+### 2. [易混辨析] `std::future::get()` 为什么只能调用一次？多个线程想同时等待同一结果怎么办？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::future<T>` 代表对异步结果的**独占所有权**，调用 `get()` 会把结果移动出来（move）并清空共享状态绑定；多消费者读取应通过 `.share()` 转成可拷贝的 `std::shared_future<T>`。
+> - **原理解释**：`std::future` 不可拷贝、只能移动，其 `get()` 返回值类型是 `T`（避免不必要拷贝并支持 move-only 类型），因此只能取一次，第二次调用会抛出 `std::future_error` 或触发未定义行为（可用 `valid()` 检查）。调用 `auto sf = fut.share();` 后，每个线程各自拷贝一份 `std::shared_future<T>`，其 `get()` 返回 `const T&`（`void` 特化返回 `void`），支持多线程并发安全读取同一份结果。
+> - **常见误区**：在两个线程里同时对同一个 `std::future` 实例调用 `get()`；这是严重的数据竞争和重复取结果错误。
+
+### 3. [机制追问] `std::promise` 如何把工作线程里抛出的异常传递回主线程？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：在工作线程的 `catch` 块里调用 `prom.set_exception(std::current_exception())`，主线程在调用 `fut.get()` 时该异常会被重新抛出。
+> - **原理解释**：`std::promise` 与 `std::future` 共享同一个堆上状态块，里面既能存值也能存 `std::exception_ptr`（`<exception>`）。如果不主动捕获并转发异常，工作线程里未捕获的异常会直接触发 `std::terminate()` 终止整个进程；通过 `set_exception`（或直接用 `std::packaged_task` `std::async` 自动捕获）就能把异常安全地带回消费者线程，并在 `fut.get()` 处用普通 `try catch` 处理。
+> - **常见误区**：在子线程里抛出异常却指望主线程的 `try { fut.get(); } catch (...)` 自动接到，忽略了 `promise` 手动管理时必须自己 `catch` 并调用 `set_exception`。
+
+### 4. [基础必答] `future::wait_for()` 和 `wait_until()` 返回的三种 `std::future_status` 分别代表什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：三种状态是 `ready`（结果已就绪）、`timeout`（等待超时但结果未就绪）、`deferred`（任务处于延迟执行策略，尚未启动）。
+> - **原理解释**：`wait_for(duration)` 接收相对时长（如 `std::chrono::milliseconds(50)`，`<chrono>`），`wait_until(time_point)` 接收绝对截止时间点（推荐搭配单调时钟 `std::chrono::steady_clock`，避免系统校时跳变影响超时判定）。只有当返回 `std::future_status::ready` 时，紧接着调用 `get()` 才不会继续阻塞。
+> - **常见误区**：把 `wait_for` 返回 `timeout` 误认为“异步任务已经被取消了”；它只是**当前线程不等了**，后台任务仍然会继续运行直到完成。
+
+### 5. [易混辨析] 什么时候 `future::valid()` 会返回 `false`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：默认构造的空 `future`、被 `std::move` 转移走所有权的 `future`、被 `.share()` 转走的 `future`，以及已经调用过 `get()` 的 `future`，其 `valid()` 均为 `false`。
+> - **原理解释**：`valid()` 仅用于判断当前 `std::future` 对象是否还关联着有效的共享状态（Shared State），它**不代表**异步计算已经完成。想知道结果是否算好了，应该用 `wait_for(0s) == std::future_status::ready` 探测。
+> - **常见误区**：把 `if (fut.valid())` 当成“任务已完成、可以非阻塞取结果”的判断条件，结果依然阻塞在 `fut.get()` 上。
 
 <!-- cs-navigation-start -->
 ---

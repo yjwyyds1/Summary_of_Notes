@@ -96,7 +96,7 @@ flowchart TD
 
 | 条款 | 核心原则 | 经典翻车点 | 现代 C++20 最佳实践 |
 | :--- | :--- | :--- | :--- |
-| **Item 35** | 优先基于任务编程 | 裸 `std::thread` 异常直接杀进程、易超额订阅 | 常规并发优先 `std::async` / 线程池 |
+| **Item 35** | 优先基于任务编程 | 裸 `std::thread` 异常直接杀进程、易超额订阅 | 常规并发优先 `std::async` 线程池 |
 | **Item 36** | 异步必指 `std::launch::async` | 默认策略遇 `wait_for` 陷入 100% CPU 死循环 | 封装 `reallyAsync(...)` 强制 `launch::async` |
 | **Item 37** | 所有路径让线程不可联结 | 早退或抛异常导致 `std::thread` 析构 `terminate` | 直接使用 **C++20 `std::jthread`** |
 | **Item 38** | 留意 `future` 析构阻塞 | 丢弃 `std::async` 返回值导致分号处同步阻塞 | 显式持有 `future` 到需要等待的时刻再析构 |
@@ -106,7 +106,7 @@ flowchart TD
 > [!note]- 🔎 进阶拓展：汇编指令实证与 `ThreadRAII` 成员顺序法则
 > - **GCC `-O2` 下 `atomic` 与 `volatile` 的汇编差异（Item 40）**：
 >   - `volatile int v; v++;` 生成 3 条拆开的非原子指令（`mov eax, [v]` → `add eax, 1` → `mov [v], eax`），两核同时读旧值就会丢更新。
->   - `std::atomic<int> a; a++;` 在 x86-64 下生成单条带总线/缓存锁的 `lock add DWORD PTR [a], 1`，同时保证原子性与全内存屏障。
+>   - `std::atomic<int> a; a++;` 在 x86-64 下生成单条带总线 缓存锁的 `lock add DWORD PTR [a], 1`，同时保证原子性与全内存屏障。
 > - **手写 `ThreadRAII` 时的成员声明顺序铁律（Item 37）**：
 >   - 如果项目还在用 C++11/17 必须自己封装 `std::thread`，**必须把 `std::thread` 放在类成员列表的最后一行**。否则构造时线程先启动会踩中尚未初始化的其他成员，析构时先销毁其他成员又会让后台线程访问悬空字段。
 
@@ -179,7 +179,7 @@ g++ -std=c++20 -Wall -Wextra -O2 -pthread exp1_async_strategy.cpp -o exp1
 
 - `-std=c++20`：启用 C++20 标准。
 - `-Wall -Wextra -O2`：开启全面警告与二级优化。
-- `-pthread`：链接 POSIX 线程库并开启编译器多线程支持（Linux 下使用 `std::thread` / `std::async` 必须指定，否则运行时可能抛出 `Operation not permitted`）。
+- `-pthread`：链接 POSIX 线程库并开启编译器多线程支持（Linux 下使用 `std::thread` `std::async` 必须指定，否则运行时可能抛出 `Operation not permitted`）。
 - `-o exp1`：指定输出可执行文件名 `exp1`。
 
 ```bash
@@ -290,7 +290,7 @@ g++ -std=c++20 -Wall -Wextra -O2 -pthread exp3_void_event.cpp -o exp3
 [worker 2] 收到开闸信号，启动!
 ```
 
-- **输出解读**：即便先执行 `goSignal.set_value()` 再启动 `w1`/`w2`，由于共享状态已被置为就绪，`sf.wait()` 依然会立即返回，彻底告别条件变量的“早发丢信号”问题。
+- **输出解读**：即便先执行 `goSignal.set_value()` 再启动 `w1` `w2`，由于共享状态已被置为就绪，`sf.wait()` 依然会立即返回，彻底告别条件变量的“早发丢信号”问题。
 
 ---
 

@@ -44,7 +44,7 @@ tags:
 - **`auto` 遇到花括号 `{1, 2}` 的唯一例外**：变量初始化 `auto x = {1, 2}` 会触发特例推成 `std::initializer_list<int>`；但**函数返回值 `auto`** 和**泛型 Lambda 形参 `auto`** 走的其实是模板规则，遇到花括号直接报错。
 
 > [!summary] ⚡ 核心结论
-> 1. **模板推导三大分支**：① `ParamType` 是指针/普通引用（忽略实参引用，保留底层 `const`，数组不退化）；② `ParamType` 是万能引用 `T&&`（左值推为 `T&`，右值按分支①）；③ `ParamType` 按值传递（剥离引用与顶层 `const`/`volatile`，数组和函数退化为指针）。
+> 1. **模板推导三大分支**：① `ParamType` 是指针 普通引用（忽略实参引用，保留底层 `const`，数组不退化）；② `ParamType` 是万能引用 `T&&`（左值推为 `T&`，右值按分支①）；③ `ParamType` 按值传递（剥离引用与顶层 `const` `volatile`，数组和函数退化为指针）。
 > 2. **数组长度编译期提取**：利用分支①不退化特性，写出 `template<typename T, std::size_t N> constexpr std::size_t arraySize(T (&)[N]) noexcept`。
 > 3. **`auto` 映射法则**：`const auto& rx = expr;` 在规则上完全等价于构造模板 `f(const T& param)` 并传入 `expr`。
 > 4. **花括号 `{...}` 例外边界**：`auto x = {1}` 推为 `initializer_list<int>`；C++17 起 `auto x{1}` 推为 `int`（多元素报错）；函数返回 `auto` 与泛型 Lambda `auto` 拒绝推导花括号。
@@ -72,7 +72,7 @@ f(expr); // 编译器同时推导出两个类型：T 和 ParamType
 2. **模式匹配求 `T`**：拿剥掉引用后的 `expr` 类型去跟 `ParamType` 对齐，缺什么就由 `T` 补什么。
    - 若形参是 `T& param`，传入 `const int cx`，则 `T` 必须推成 `const int`（这样 `ParamType` 才是 `const int&`，不会丢掉只读保护）。
    - 若形参已是 `const T& param`，传入 `const int cx`，因为形参自带 `const`，所以 `T` 只需推成 `int`，`ParamType` 依然是 `const int&`。
-3. **关键特权（数组/函数不退化）**：因为引用能精确绑定原对象，传入数组 `const char name[13]` 给 `T (&param)[N]` 时，`T` 推为 `const char`、`N` 推为 `13`，尺寸信息完整保留。
+3. **关键特权（数组 函数不退化）**：因为引用能精确绑定原对象，传入数组 `const char name[13]` 给 `T (&param)[N]` 时，`T` 推为 `const char`、`N` 推为 `13`，尺寸信息完整保留。
 
 #### 分支 2：`ParamType` 是万能引用 `T&&`（无 `cv` 修饰）
 
@@ -86,7 +86,7 @@ f(expr); // 编译器同时推导出两个类型：T 和 ParamType
 按值传递的本质是**在函数栈上创建一份全新副本**。既然是副本，外面原变量能不能修改，和副本自身能不能重赋值互不相干，因此推导分三步：
 
 1. **忽略实参引用**：若 `expr` 是引用，先忽略 `&`。
-2. **剥离顶层 `const` / `volatile`**：原对象不可改，不代表副本也不能改；但如果是指针 `const char* const ptr`，只剥掉最右边修饰指针本身的**顶层 `const`**，左边保护字符串内容的**底层 `const` 必须保留**（最终 `T = const char*`）。
+2. **剥离顶层 `const` `volatile`**：原对象不可改，不代表副本也不能改；但如果是指针 `const char* const ptr`，只剥掉最右边修饰指针本身的**顶层 `const`**，左边保护字符串内容的**底层 `const` 必须保留**（最终 `T = const char*`）。
 3. **数组与函数退化为指针**：按值传递无法直接拷贝整块原生数组或函数体，于是 `const char name[13]` 自动退化为 `const char*`，`void someFunc(int, double)` 自动退化为 `void (*)(int, double)`。
 
 ```mermaid
@@ -145,7 +145,7 @@ flowchart TB
 
 > [!note]- 🔎 进阶拓展：4 步人肉编译器推演法 & CppInsights 还原
 > - **Step 1（翻译为模板）**：把 `auto` 替换为 `T`，修饰符写进 `ParamType`（如 `const auto&` $\to$ `const T&`）。
-> - **Step 2（判定分支）**：普通指针/引用走 Case 1，无 `cv` 修饰的 `T&&` 走 Case 2，按值走 Case 3。
+> - **Step 2（判定分支）**：普通指针 引用走 Case 1，无 `cv` 修饰的 `T&&` 走 Case 2，按值走 Case 3。
 > - **Step 3（双向模式匹配）**：
 >   - `const char* const ptr` 匹配 `T`（按值）时，从右向左剥掉顶层 `const`（指针本身），保留底层 `const`，故 `T = const char*`。
 >   - `const int cx`（左值）匹配 `T&&` 时，Case 2 强制 `T = const int&`，经引用折叠得 `ParamType = const int&`。
@@ -223,7 +223,7 @@ T is_const=0, is_pointer=1, pointee_is_const=1
 
 ---
 
-### 实验 2：数组/函数退化 vs 引用保留，编译期求 `arraySize`（分支 1 vs 3）
+### 实验 2：数组 函数退化 vs 引用保留，编译期求 `arraySize`（分支 1 vs 3）
 
 将下面代码保存为 `exp2_array_func.cpp`。对比数组和函数在按值与按引用传入时的退化差异。
 
@@ -393,7 +393,7 @@ constexpr std::size_t arraySize(T (&)[N]) noexcept { return N; }
 
 ## 六、本课通关打卡
 
-- [ ] 能不查资料推导出模板推导三大分支（指针/引用、万能引用、按值传递）的 `T` 与 `ParamType`，并分清顶层/底层 `const`
+- [ ] 能不查资料推导出模板推导三大分支（指针 引用、万能引用、按值传递）的 `T` 与 `ParamType`，并分清顶层 底层 `const`
 - [ ] 能讲清楚 `auto x = {1}`、`auto x{1}`（C++17+）以及函数返回 `auto` 遇到 `{1, 2}` 时的行为差异
 - [ ] 已分步编译运行 `exp1_by_val.cpp`、`exp2_array_func.cpp` 与 `exp3_uref_braces.cpp`，实证数组不退化与万能引用左右值分叉
 
@@ -405,8 +405,6 @@ constexpr std::size_t arraySize(T (&)[N]) noexcept { return N; }
 
 ### 自动类型推导 · auto (Automatic Type Deduction)
 
-[全部实验](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../02_现代C++从零到工业级实战/06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 已编译运行
-
 #### 机制与边界
 
 const int n=1 时 auto a=n 得到副本，auto& b=n 保留 const 引用。auto x={1} 推导 initializer_list，而 auto y{1} 在 C++17 推导 int。
@@ -416,7 +414,7 @@ const int n=1 时 auto a=n 得到副本，auto& b=n 保留 const 引用。auto x
 #### 执行图解
 
 ```mermaid
-flowchart LR
+flowchart TD
     N0["const源"]
     N0 --> N1["auto副本去顶层限定"]
     N1 --> N2["auto引用保留限定"]

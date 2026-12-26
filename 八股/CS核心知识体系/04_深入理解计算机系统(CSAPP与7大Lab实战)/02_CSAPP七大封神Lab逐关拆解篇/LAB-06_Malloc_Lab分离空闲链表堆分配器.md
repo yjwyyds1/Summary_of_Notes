@@ -32,7 +32,7 @@ tags:
 
 ## 一、为什么需要这个设计？（从痛点到直觉）
 
-操作系统一次只按 **4KB 整页** 批发内存（`sbrk` / `mmap`），就像房东只肯整栋楼出租；而应用程序却需要零散租用 24B、64B、180B 的小单间（`malloc`）。用户态堆分配器就是夹在中间的“二房东”。
+操作系统一次只按 **4KB 整页** 批发内存（`sbrk` `mmap`），就像房东只肯整栋楼出租；而应用程序却需要零散租用 24B、64B、180B 的小单间（`malloc`）。用户态堆分配器就是夹在中间的“二房东”。
 
 如果二房东管理混乱，立刻会遇到两个致命痛点：
 - **查房慢如蜗牛（吞吐崩塌）**：把所有已分配块和空闲块串在一条链表里，每次 `malloc` 都要从头扫到尾（$O(N)$），十万次小分配能把 CPU 活活耗死。
@@ -88,8 +88,8 @@ flowchart TD
 
 | 块类型 | `bp - 4` (Header) | `bp + 0 .. bp + 15` | 中间区域 | 块尾 `bp + size - 8` |
 | :--- | :--- | :--- | :--- | :--- |
-| **已分配块（去脚部版）** | `size \| prev_alloc \| A=1` | 用户 Payload 数据 | 用户 Payload 数据 | **无 Footer（省 4B）** |
-| **空闲块（原地借链表）** | `size \| prev_alloc \| A=0` | `prev_ptr (8B)` + `next_ptr (8B)` | 未使用空间 | `Footer (4B): size \| A=0` |
+| **已分配块（去脚部版）** | <code>size &#124; prev_alloc &#124; A=1</code> | 用户 Payload 数据 | 用户 Payload 数据 | **无 Footer（省 4B）** |
+| **空闲块（原地借链表）** | <code>size &#124; prev_alloc &#124; A=0</code> | `prev_ptr (8B)` + `next_ptr (8B)` | 未使用空间 | <code>Footer (4B): size &#124; A=0</code> |
 
 **为什么已分配块可以砍掉 Footer？** 因为合并时我们只会去读**空闲邻居**的大小。只要把前一块的分配状态写进当前块 Header 的 `prev_alloc` 位，当 `prev_alloc == 1`（前块正在使用）时直接跳过合并，根本不会去读前块的 Footer；只有 `prev_alloc == 0` 才确认前块空闲且必有 Footer，此时退后 8 字节读取即可！
 
@@ -108,11 +108,11 @@ flowchart TD
 | **隐式空闲链表** | $O(N_{\text{all}})$ | $O(1)$ | ~55 / 100 | 教学入门演示 |
 | **显式双向空闲链表** | $O(N_{\text{free}})$ | $O(1)$ | ~82 / 100 | 简单嵌入式 RTOS 堆 |
 | **分离空闲链表 (SegList)** | **$O(1)$ 均摊** | **$O(1)$** | **95–98 / 100** | **glibc `ptmalloc2` (Smallbins/Largebins)** |
-| **Slab / Thread-Local Cache** | **$O(1)$ 无锁** | **$O(1)$ 无锁** | 生产级多核架构 | **TCMalloc / jemalloc / mimalloc** |
+| **Slab Thread-Local Cache** | **$O(1)$ 无锁** | **$O(1)$ 无锁** | 生产级多核架构 | **TCMalloc jemalloc mimalloc** |
 
 > [!note]- 🔎 进阶拓展：`mm_realloc` 零拷贝三步曲、高并发 `tcache` 与 `mm_checkheap`
 > - **满分级 `mm_realloc` 三步曲**：① 若新尺寸更小则就地分割；② 若新尺寸更大，先看物理下一块是否空闲（或恰好紧挨堆尾 `Epilogue` 可直接 `mem_sbrk` 续接），够大就原地吞并，**0 次 `memcpy`**；③ 实在不行再 `malloc + memcpy + free`。
-> - **多线程工程演进**：CMU Lab 是单线程环境；高并发 C++ 服务如果共用全局 `seg_lists[]` 会死在锁竞争上，因此 `jemalloc`/`TCMalloc` 为每个线程配备无锁 **Thread-Local Cache（tcache）**，大块（如 `>= 128KB`）直接走 `mmap`/`munmap` 独立归还 OS。
+> - **多线程工程演进**：CMU Lab 是单线程环境；高并发 C++ 服务如果共用全局 `seg_lists[]` 会死在锁竞争上，因此 `jemalloc` `TCMalloc` 为每个线程配备无锁 **Thread-Local Cache（tcache）**，大块（如 `>= 128KB`）直接走 `mmap` `munmap` 独立归还 OS。
 > - **调试神器 `mm_checkheap()`**：调试期每次操作后全堆扫描，自动校验对齐、Header == Footer、无连续未合并空闲块，以及“链表里空闲块数量 == 全堆空闲块数量”。
 
 ---
@@ -466,7 +466,7 @@ g++ -std=c++20 -O2 -Wall -Wextra lab06_seg_malloc.cpp -o lab06
 
 1. **为什么堆开头要放 `Prologue`、结尾要放 `Epilogue`，且都永久标记为“已分配”？**
 2. **`free(p)` 没传长度参数，分配器怎么知道要释放多少字节？**
-3. **为什么高并发 C++ 服务常用 jemalloc / TCMalloc 替换默认的 glibc `ptmalloc2`？**
+3. **为什么高并发 C++ 服务常用 jemalloc TCMalloc 替换默认的 glibc `ptmalloc2`？**
 ---
 
 > [!tip]- 💡 点击查看解析

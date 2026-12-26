@@ -42,9 +42,9 @@ tags:
 > [!summary] ⚡ 核心结论
 > 1. **为什么朴素双检锁（DCLP）必死**：`ptr = new T()` 在底层分为 ① 分配内存、② 在内存上运行 `T()` 构造函数、③ 把地址赋给 `ptr`。编译器和弱内存序 CPU 允许把 **① $\rightarrow$ ③ $\rightarrow$ ②** 重排！当线程 A 刚执行完 ③ 还没执行 ② 时，线程 B 在外层无锁判断 `ptr != nullptr` 为真，直接拿去调成员函数，当场踩中未初始化的虚表或野指针崩溃！
 > 2. **安全一次性初始化两件套**：
->    - **全局/函数级唯一单例**：直接用 C++11 **局部 `static` 变量（Magic Statics）**，编译器自动生成带内存屏障的 `__cxa_guard`，初始化后每次读取仅需 ~1ns。
+>    - **全局 函数级唯一单例**：直接用 C++11 **局部 `static` 变量（Magic Statics）**，编译器自动生成带内存屏障的 `__cxa_guard`，初始化后每次读取仅需 ~1ns。
 >    - **每个类实例各自独立的懒加载**：用成员变量 **`std::once_flag` + `std::call_once`**（若初始化抛异常，`once_flag` 自动复位并让下一个等待线程接力重试）。
-> 3. **C++17 读写锁标准配对**：在 `std::shared_mutex` 上，**读线程**用 **`std::shared_lock`**（可多核并发同时进入），**写线程**用 **`std::unique_lock` / `std::lock_guard`**（独占清场）。
+> 3. **C++17 读写锁标准配对**：在 `std::shared_mutex` 上，**读线程**用 **`std::shared_lock`**（可多核并发同时进入），**写线程**用 **`std::unique_lock` `std::lock_guard`**（独占清场）。
 > 4. **读写锁两大红线**：① **严禁在持有 `shared_lock` 读锁期间直接申请 `unique_lock` 写锁**（100% 当场自死锁）；② **极短临界区（如只读 1 个 `int`）不要用 `shared_mutex`**，因为读者每次加解锁都要原子修改内部读者计数器，多核 Cache Line 乒乓反而比普通 `std::mutex` 更慢！
 
 ---
@@ -127,9 +127,9 @@ flowchart TD
 | 对比维度 | 函数内 `static` (Magic Statics) | `std::once_flag` + `std::call_once` | 手写裸指针双检锁 (Broken DCLP) |
 | :--- | :--- | :--- | :--- |
 | **线程安全性** | **100% 安全 (C++11 起)** | **100% 安全 (C++11 起)** | **未定义行为 (UB，指令重排崩溃)** |
-| **实例粒度** | 全局 / 函数级唯一（整个进程共 1 份） | **可作为类成员变量（每个对象实例各自 1 份）** | - |
+| **实例粒度** | 全局 函数级唯一（整个进程共 1 份） | **可作为类成员变量（每个对象实例各自 1 份）** | - |
 | **初始化抛异常行为** | 自动调用 `__cxa_guard_abort`，**下次调用可重试** | `once_flag` 保持未完成态，**唤醒下一线程接力重试** | 锁释放但指针或状态可能残留脏数据 |
-| **完成后 Fast-Path 开销** | 极低（1 次 `memory_order_acquire` 读字节） | 极低（1 次原子读 thread-local / 状态字） | - |
+| **完成后 Fast-Path 开销** | 极低（1 次 `memory_order_acquire` 读字节） | 极低（1 次原子读 thread-local 状态字） | - |
 
 ### 2.4 C++17 `std::shared_mutex` 读写锁机理与性能边界
 
@@ -148,7 +148,7 @@ flowchart TD
 **工程架构师必须掌握的 `shared_mutex` 性能真相（为什么不能无脑把所有 `mutex` 都换成 `shared_mutex`）**：
 - 每一个读线程在进入 `std::shared_lock lk(rw_mtx_);` 时，底层都必须对 `rw_mtx_` 内部的 **`reader_count`（读者计数器）执行一次带 `LOCK` 前缀的原子自增（Atomic RMW 写操作）**，离开时再执行一次原子自减！
 - 如果你的读临界区**极短**（比如只是进去读 1 个 `int` 或 1 个指针，业务代码只需 1 纳秒），当 32 个 CPU 核心同时并发加读锁时，32 个核心会疯狂争抢修改 `rw_mtx_` 所在的**同一个 64B 缓存行（Cache Line）**，引发剧烈的 MESI 缓存一致性风暴（Cache Line 乒乓，详见 [[CON-11_Cache伪共享对齐与并发性能剖析]]），实测吞吐量反而比普通 `std::mutex` 慢 2~5 倍！
-- **适用边界黄金法则**：只有当**读比写多 10 倍以上**，且**单次读临界区本身有实质性计算开销**（例如在较大的 `std::map` / 树结构中遍历查找、做多字段一致性校验或拷贝几 KB 数据，耗时数百纳秒以上）时，`std::shared_mutex` 的多核并行收益才会远超缓存行同步开销！
+- **适用边界黄金法则**：只有当**读比写多 10 倍以上**，且**单次读临界区本身有实质性计算开销**（例如在较大的 `std::map` 树结构中遍历查找、做多字段一致性校验或拷贝几 KB 数据，耗时数百纳秒以上）时，`std::shared_mutex` 的多核并行收益才会远超缓存行同步开销！
 
 > [!note]- 🔎 进阶拓展：局部 `static` 退出期析构顺序坑与极短读的 RCU 替代方案
 > - **Magic Statics 在 `main()` 退出后的析构陷阱**：函数内 `static Singleton s;` 会在 `main()` 返回后自动调用 `~Singleton()` 析构。若被 `detach()` 的后台线程或更晚析构的全局对象在析构期又调用了 `get_instance()`，就会踩中已销毁的 `s`（UAF）！需要活到进程最后一刻的全局基础设施可写成 `static Singleton* s = new Singleton(); return *s;`（依赖 OS 回收进程内存，刻意不析构）。
@@ -158,31 +158,76 @@ flowchart TD
 
 ## 本章用到的头文件、系统调用与命令参数速查
 
-### 头文件与 C++/POSIX 接口速查表
+线程启动、原子计数与 `unique_lock` 见 [[CON-01_线程管控jthread与stop_token协作取消]] 和 [[CON-02_互斥锁lock_guard_unique_lock与scoped_lock防死锁]]，`map::find` 见 [[PRJ04_测试分层与故障注入]]。本节新增两个与共享读和一次性初始化有关的例子。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::shared_mutex` | `<shared_mutex>`（**C++17**；C++14 为 `shared_timed_mutex`） | 读写锁（读-读共享、读-写与写-写互斥）；Linux 底层基于 `pthread_rwlock_t` | **红线**：严禁持读锁原地升写锁（100% 自死锁）；极短临界区（只读 1 个 `int`）因 `reader_count` 缓存行乒乓反而比 `std::mutex` 慢 |
-| `std::shared_lock<M>` | `<shared_mutex>`（C++14） | 共享读锁 RAII 管理器（构造调 `lock_shared()`，析构调 `unlock_shared()`） | 读接口必须**按值返回副本**，严禁返回容器元素引用导致锁外 UAF |
-| `std::unique_lock<M>` | `<mutex>`（C++11） | 配合 `std::shared_mutex` 获取**独占写锁**（亦可用 `std::lock_guard`） | 升级为写锁时：先释放 `shared_lock` → 加 `unique_lock` → **二次检查**键是否存在 |
-| `std::once_flag` / `std::call_once(flag, fn, args...)` | `<mutex>`（C++11） | 实例级线程安全一次性初始化；若 `fn` 抛异常，`flag` 保持未完成态并唤醒下一等待线程**接力重试** | `once_flag` **必须是成员变量或全局/`static`**，绝不能写成函数内普通局部变量 |
-| 局部 `static` 变量（Magic Statics） | C++11 语言特性（GCC 底层 `__cxa_guard_*`） | 全局/函数级唯一单例首选；并发首次进入自动串行，异常自动复位重试 | 退出期若被其他全局对象/`detach` 线程访问可能 UAF，基础设施单例可刻意 `new` 不析构 |
-| `std::map<K, V>::find(key)` | `<map>`（C++98） | 红黑树查找键，$O(\log N)$；返回迭代器（未找到等于 `end()`） | 读锁内用 `find` 而非 `operator[]`（`[]` 会试图修改容器插默认值，不可用于 `const` 或共享读） |
-| `std::runtime_error` / `std::abort()` | `<stdexcept>` / `<cstdlib>` | 模拟异常抛出 / 检测到数据撕裂时立即中止进程 | `call_once` 接力重试成功后，后续调用直接返回已初始化的 `fd_` |
-| `std::jthread` / `std::atomic<int>` | `<thread>`（**C++20**）/ `<atomic>`（C++11） | 实验 1/2 中并发启动并自动汇合线程 / 统计命中次数（`relaxed`） | C++17 环境请改用 `std::thread` 并显式 `join()` |
-| `std::cout` / `std::vector` / `std::string` | `<iostream>` / `<vector>` / `<string>`（C++98） | 打印统计结果 / 托管多个并发工作线程 / 域名与 IP 按值返回副本 | 严禁从读锁函数返回 `const std::string&` |
+### `std::shared_mutex` 允许多个读取者共享锁
 
-### 命令与参数拆解表
+```cpp
+#include <cassert>
+#include <mutex>
+#include <shared_mutex>
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/con-03 && cd ~/cs-lab/con-03` | 递归建目录并进入 |
-| `g++ -std=c++20 -O2 -Wall -Wextra -pthread src.cpp -o out && ./out` | `-std=c++20`（启用 `jthread` 与 C++17 `shared_mutex`）；`-O2` 二级优化；`-Wall -Wextra` 全量警告；`-pthread` 链接线程库；`&& ./out` 编译通过立即运行 |
+int main() {
+    std::shared_mutex mutex;
+    int value = 0;
+    {
+        std::unique_lock<std::shared_mutex> write_lock(mutex);
+        value = 5;
+    }
+    int copy;
+    {
+        std::shared_lock<std::shared_mutex> read_lock(mutex);
+        copy = value;
+    }
+    assert(copy == 5);
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+`<shared_mutex>` 的 `shared_mutex` 从 C++17 起可用。`unique_lock` 取得独占锁，`shared_lock` 取得共享锁。多个共享持有者可以同时读取，写入者需要独占访问。
+
+例子在锁内复制数据，再在锁外使用副本。若需要从读取转为写入，先释放共享锁，再取得独占锁并重新检查条件，因为两次加锁之间状态可能发生变化。
+
+### `std::call_once` 执行一次初始化
+
+```cpp
+#include <cassert>
+#include <mutex>
+
+int main() {
+    std::once_flag initialized;
+    int calls = 0;
+    auto init = [&] { ++calls; };
+    std::call_once(initialized, init);
+    std::call_once(initialized, init);
+    assert(calls == 1);
+}
+```
+
+`<mutex>` 从 C++11 提供 `once_flag` 和 `call_once`。两次调用共享同一个标志时，成功的初始化只执行一次。初始化函数若抛出异常，这次调用会传播异常，之后的调用可以再次尝试。标志需要在所有相关调用之间保持存活。
+
+### 函数内 `static` 首次使用时初始化
+
+```cpp
+int& counter() {
+    static int value = 0;
+    return value;
+}
+```
+
+`value` 在首次经过声明时初始化，后续调用访问同一个对象。C++11 起并发首次进入会协调初始化。初始化完成后，对该变量的并发读写仍需依据访问方式自行同步。
+
+### `std::abort` 立即终止进程
+
+```cpp
+#include <cstdlib>
+std::abort();  // 进程异常终止，后续语句不执行
+```
+
+`<cstdlib>` 的 `abort()` 可用于程序确定无法继续执行的情况。本课实验用它暴露意外状态，正常路径不会调用。上述片段单独运行会终止进程。
+
+编译参数和目录命令见 [[CON-01_线程管控jthread与stop_token协作取消]]。本节对照 [std::shared_mutex](https://en.cppreference.com/w/cpp/thread/shared_mutex)、[std::call_once](https://en.cppreference.com/w/cpp/thread/call_once) 和 [std::abort](https://en.cppreference.com/w/cpp/utility/program/abort)，2026-12-24 核验。
 
 ---
-
 ## 三、动手实践：分步拆解与可运行实验
 
 我们把本课的两大核心武器拆成 **2 个独立、纯粹、可单独编译验证的微实验**：
@@ -398,7 +443,7 @@ g++ -std=c++20 -O2 -Wall -Wextra -pthread exp2_dns_rwlock.cpp -o exp2 && ./exp2
 
 ### 4.3 踩坑 3：把 `std::once_flag` 定义成函数内的普通局部变量
 
-- **原因**：若在函数内写普通局部变量 `std::once_flag flag;`，每次函数调用都会在栈上创建全新的未触发 `flag`，导致每个线程都执行一遍初始化！`std::once_flag` **必须是类的非静态成员变量或全局/`static` 变量**。
+- **原因**：若在函数内写普通局部变量 `std::once_flag flag;`，每次函数调用都会在栈上创建全新的未触发 `flag`，导致每个线程都执行一遍初始化！`std::once_flag` **必须是类的非静态成员变量或全局 `static` 变量**。
 
 ---
 
@@ -418,6 +463,50 @@ g++ -std=c++20 -O2 -Wall -Wextra -pthread exp2_dns_rwlock.cpp -o exp2 && ./exp2
 >    - 若采用纯粹的“读者优先”（只要 `reader_count > 0` 就放行新读者），持续高并发读会导致写线程陷入**写者饥饿**。现代标准库 `std::shared_mutex` 内部设有**写者等待标志位（Writer Pending Bit）**：一旦有写线程排队，立刻阻塞后续新到达的读线程插队，只需等锁内原有老读者退出即可让写线程拿到独占锁。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] `std::shared_mutex` 和 `std::shared_lock` 是如何配合实现“读共享 写独占”的？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::shared_mutex`（`<shared_mutex>`，C++17）本身提供共享模式与独占模式两组接口；读线程用 `std::shared_lock`（C++14）加共享锁可并行读，写线程用 `std::unique_lock` 或 `std::lock_guard` 加独占锁保证排他写。
+> - **原理解释**：同一时刻，读写锁只允许“多个读者同时进入”或“单个写者独占进入”，绝不允许读写同时进行或写写同时进行。典型场景是读远多于写、且单次读操作本身有一定耗时（如查询带哈希查找与拷贝的配置快照或内存索引）。在 Linux 下，glibc 的 `std::shared_mutex` 底层通常基于 `pthread_rwlock_t` 实现，Windows 下通常基于 SRWLock（Slim Reader/Writer Lock）实现。
+> - **常见误区**：在读线程里只拿到共享锁后，顺手修改了非 `mutable` 或受保护的共享缓存字段（例如 LRU 的访问链表）；并发读下同时修改共享容器就是典型数据竞争。
+
+### 2. [基础必答] `std::call_once` 和 `std::once_flag` 能保证什么？如果回调抛异常了会怎样？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`std::call_once`（`<mutex>`，C++11）保证关联同一 `std::once_flag` 的可调用对象在多线程下**仅成功执行一次**；如果回调抛出异常，这次调用视为未完成，后续等待或新来的线程会重新尝试执行。
+> - **原理解释**：当多个线程同时到达 `std::call_once(flag, fn)` 时，只有一个线程获准执行 `fn`，其他线程会阻塞等待它结束；只有当 `fn` 正常返回后，`flag` 才标记为完成并建立同步关系，保证后续所有线程都能安全看到 `fn` 写入的状态。若 `fn` 抛异常，异常会传回当前执行线程，而 `flag` 保持未完成状态，避免一次瞬时失败把初始化永久卡死。
+> - **常见误区**：把 `std::once_flag` 写成函数里的普通局部变量（每次调用都新建一个）；那样每个线程都有自己的标志，完全起不到“只执行一次”的作用，必须是共享的静态或成员对象。
+
+### 3. [机制追问] C++11 之后，函数内的 `static` 局部变量（Meyers Singleton）为什么天然线程安全？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：C++11 标准强制要求（Magic Statics）：如果多个线程同时首次到达同一个局部静态变量的初始化语句，必须只有一个线程执行初始化，其他线程阻塞等待初始化完成。
+> - **原理解释**：编译器（如 GCC Clang）在底层会自动为局部静态变量生成隐藏的保护标志和加锁逻辑（在 Linux Itanium C++ ABI 下常见为 `__cxa_guard_acquire` `__cxa_guard_release`）。如果初始化抛出了异常，这次初始化视为未发生，下一次调用会重试。因此现代 C++ 中实现惰性单例最简洁安全的方式就是函数内返回 `static Singleton instance;` 的引用。
+> - **常见误区**：以为 `static` 局部变量保证线程安全就等于“单例对象的所有成员函数也线程安全”；标准只保证**构造初始化**那一次线程安全，之后多线程并发读写该对象的成员仍需要自己加锁或使用原子操作。
+
+### 4. [易混辨析] `std::shared_timed_mutex`（C++14）与 `std::shared_mutex`（C++17）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：二者都在 `<shared_mutex>` 中；`shared_timed_mutex` 多支持带超时参数的 `try_lock_for` `try_lock_shared_until` 等接口，但可能带来额外实现开销，不需要超时时优先用 `shared_mutex`。
+> - **原理解释**：历史顺序上是 C++14 先引入了 `std::shared_lock` 和 `std::shared_timed_mutex`，C++17 才补上不带超时能力的 `std::shared_mutex`。如果不涉及定时等待，`shared_mutex` 可以直接映射到操作系统更轻量的原生读写锁原语（例如 Windows 上的 `SRWLOCK`），内存占用和开销更小。
+> - **常见误区**：在项目明确编译标准为 `-std=c++14` 时误用 `std::shared_mutex`，导致编译报错“no type named shared_mutex in namespace std”。
+
+### 5. [机制追问] 读写锁支持“把已经持有的读锁直接升级成写锁”吗？直接这么做会怎样？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：C++ 标准库的 `std::shared_mutex` **不支持**原子性的锁升级；如果线程持有 `shared_lock` 后直接再去请求同一把锁的 `unique_lock`，会立即自锁死锁。
+> - **原理解释**：试想两个线程同时持有读锁并都尝试原地升级为写锁，双方都会互相等待对方先释放读锁，形成典型死锁。标准的安全做法是先 `unlock()` 释放读锁，再重新加独占写锁，并且在拿到写锁后**必须重新检查条件**（因为释放读锁到拿到写锁的窗口里，别的线程可能已经改过状态了）。
+> - **常见误区**：先释放读锁再加写锁后直接复用刚才读到的旧指针或旧查询结果去修改，忽略了锁空窗期数据已被其他线程改写。
 
 ## 六、本课通关打卡
 

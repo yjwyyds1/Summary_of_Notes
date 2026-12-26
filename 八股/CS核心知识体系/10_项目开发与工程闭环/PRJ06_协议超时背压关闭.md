@@ -72,29 +72,26 @@ push成功的线性化点在锁内入队，close在锁内改变closed。谁先�
 > > [!question]- 把 `closed_` 代入谓词检查
 > > 不会。即使通知已发完，`closed_` 仍为 `true`，`pop()` 谓词直接成立并返回 `std::nullopt`，`count` 与 `sum` 都是 `0`。通知只负责叫醒**已经睡下**的线程，状态标志才是事实来源。
 
-## 本章用到的头文件、库接口与命令参数速查
+## 本章用到的头文件、库接口与命令参数
 
-### 1. 头文件与 C++ 接口速查表（对应文末 `queue_close.cpp` 及正文队列说明）
+> [!note] 通用容器、互斥锁与线程基础见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]，编译与测试命令见 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::mutex` / `std::lock_guard` / `std::unique_lock` | `<mutex>`（C++11） | 互斥锁及 RAII 守卫；`lock_guard` 不可手动解锁，**`unique_lock` 支持提前 `unlock()` 且可传给条件变量** | `notify_one()`/`notify_all()` 前先 `unlock()` 可减少被唤醒线程立刻撞锁再睡（锁护送）；锁顺序固定防死锁 |
-| `std::condition_variable`（`wait(lock, pred)` / `notify_one` / `notify_all`） | `<condition_variable>`（C++11） | 线程等待/唤醒原语；带谓词 `wait` 内部自带 `while (!pred())` 免疫虚假唤醒 | **`close()` 必须对 `not_full_` 和 `not_empty_` 都调 `notify_all()`**；同族 `wait_until(lock, deadline, pred)` 供超时版 `push_until`/`pop_until` |
-| `std::deque<int>`（`push_back` / `front` / `pop_front` / `empty` / `size`） | `<deque>`（C++98） | 双端队列，首尾插删均 $O(1)$，实现 FIFO 缓冲 | 取 `front()` 前先确认 `!items_.empty()`；先检查数据再看 `closed_` 才不会丢掉已接受任务 |
-| `std::thread`（`.join()`） | `<thread>`（C++11） | 启动并汇合消费者线程；`join()` 建立 happens-before 同步边 | 绝不 `detach` 逃避回收；`worker` 析构前**必须先 `close()` 再 `join()`**，否则 `std::terminate()` |
-| `std::exception_ptr` / `std::current_exception()` / `std::rethrow_exception()` | `<exception>`（C++11） | 将子线程捕获的异常安全运送至主线程，在 `join()` 后重抛 | 未捕获异常直接逃出 `std::thread` 入口会直接终止整个进程 |
-| `std::optional<int>` / `std::nullopt` | `<optional>`（C++17） | `pop()` 返回空表示“队列已关闭且已排空” | 区分“已关闭无任务”与“正常取出整数 `0`” |
-| `std::invalid_argument` / `std::runtime_error` / `std::size_t` / `std::cout` | `<stdexcept>` / `<cstddef>` / `<iostream>` | 参数校验、断言抛错、无符号容量类型、结果输出 | 容量 `cap == 0` 在构造函数直接抛异常拒绝 |
-| `std::chrono::steady_clock` / `std::atomic` / `jthread`（正文对照） | `<chrono>` / `<atomic>` / `<thread>`（C++20） | `steady_clock` 单调时钟算绝对 deadline（不受校时影响）；`jthread`/`stop_token` 为 C++20 特性 | 本课示例代码限定 **C++17**，不可直接用 `jthread` |
+### 条件变量关闭契约与 `std::exception_ptr`
 
-### 2. 命令与参数拆解表
+- `std::mutex` `std::lock_guard` `std::unique_lock`（`<mutex>` C++11）：`unique_lock` 支持在 `notify_one()` `notify_all()` 前提前 `unlock()` 减少锁护送，并可传给条件变量。
+- `std::condition_variable`（`<condition_variable>` C++11）：带谓词 `wait(lock, pred)` 免疫虚假唤醒；**`close()` 必须对 `not_full_` 和 `not_empty_` 都调用 `notify_all()`**。超时版用 `wait_until(lock, deadline, pred)` 配合 `std::chrono::steady_clock`。
+- `std::exception_ptr` `std::current_exception()` `std::rethrow_exception()`（`<exception>` C++11）：把子线程捕获的异常运送到主线程 `join()` 后重抛，避免逃出线程入口触发 `std::terminate()`。
+- `std::deque<int>` `std::optional<int>` `std::thread`：FIFO 缓冲在 `pop()` 时先检查数据再看 `closed_` 以免丢掉已接受任务；返回 `std::nullopt` 区分“已关闭无任务”与“正常取出 `0`”；本课示例限定 **C++17**，析构前必须先 `close()` 再 `join()`。
 
-| 命令 / 参数 / 符号 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `ctest --test-dir $build -R 'queue.' --repeat until-fail:20 --output-on-failure` | 只运行匹配 `queue.` 的并发测试，连续重复最多 **20** 次并在首次失败时立刻停止且打印输出 | 用于暴露偶发竞争/唤醒遗漏，但**重复通过不等于无数据竞争证明**（未开 TSan） |
-| `g++ -std=c++17 -pthread queue_close.cpp -o queue_close` | Linux 下单独编译 `queue_close.cpp` 时必须加 `-pthread` 链接 POSIX 线程库（CMake 下对应 `Threads::Threads`） | 漏加 `-pthread` 会在链接期或运行期报 `undefined reference` / `Enable multithreading` |
+### 本章测试与编译命令
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+```bash
+ctest --test-dir "$build" -R 'queue.' --repeat until-fail:20 --output-on-failure
+g++ -std=c++17 -pthread queue_close.cpp -o queue_close
+```
+
+- `--repeat until-fail:20`：连续重复匹配 `queue.` 的并发测试最多 20 次，首次失败即停止并打印输出。重复通过**不等于**无数据竞争证明（未开 TSan）。
+- `-pthread`：Linux 下单独编译多线程文件必须加上以链接 POSIX 线程库（CMake 下对应 `Threads::Threads`）。
 
 ---
 
@@ -116,7 +113,7 @@ $build = '填入 BUILD_DIR'
 
 ## 验收
 
-push与pop等待者均可被close唤醒；两次close安全；已接受元素按FIFO排空；之后pop返回closed；新push被拒绝；空/满等待有有限超时。你能解释队列close、网络shutdown、业务取消各自控制的对象。
+push与pop等待者均可被close唤醒；两次close安全；已接受元素按FIFO排空；之后pop返回closed；新push被拒绝；空 满等待有有限超时。你能解释队列close、网络shutdown、业务取消各自控制的对象。
 
 当前CLI的stdin等待**没有**应用层读取deadline：交互用户一直不输入就会一直等待。本工程的有限超时覆盖队列等待和测试子进程，不应宣称整个CLI已实现请求级超时。
 
@@ -142,7 +139,7 @@ push与pop等待者均可被close唤醒；两次close安全；已接受元素按
 ## 巩固自测与动手改写
 
 > [!note] 本节说明
-> 以下 6 道检查题与 1 道真线程队列关闭/异常回收练习用于检验 `CommitGate` 顺序、双条件变量唤醒、`std::exception_ptr` 与 `join()` 同步边界（C++17 教学示例；共享 CLI 仍为单线程串行内存调用 `Store`，未接入该队列）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+> 以下 6 道检查题与 1 道真线程队列关闭 异常回收练习用于检验 `CommitGate` 顺序、双条件变量唤醒、`std::exception_ptr` 与 `join()` 同步边界（C++17 教学示例；共享 CLI 仍为单线程串行内存调用 `Store`，未接入该队列）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
 
 ### Q01 · 巩固
 
@@ -311,6 +308,50 @@ int main() {
 | Q05 |  |  |  |
 | Q06 |  |  |  |
 | EX |  |  |  |
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] TCP 是面向字节流的协议，什么是所谓的“粘包 拆包”问题？协议层怎么解决？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：TCP 只保证字节顺序不保证消息边界，发送端 `write` 两次，接收端可能一次读到两条连在一起（粘包），也可能只读到半条（拆包）；解决办法是在应用层明确**消息分帧（Framing）**。
+> - **原理解释**：常见分帧方案有三种：① **定长消息**（简单但浪费带宽）；② **分隔符**（如按 `\n` 切分文本行，需转义正文里的分隔符）；③ **长度前缀（Length-Prefixed）**（先发 4 字节网络大端序长度，再发精确字节数的载荷，二进制协议首选）。解析器必须用缓冲区累积字节，直到凑齐完整一帧才回调业务处理。
+> - **常见误区**：以为只要一次 `send(100)`，对端一次 `recv()` 就一定不多不少收到 100 字节。
+
+### 2. [基础必答] 后端服务为什么必须设计“背压（Backpressure）”机制？无界队列有什么危害？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：当生产速度持续高于消费速度时，**无界队列会不断吞噬内存直至进程 OOM 崩溃**；**背压**通过**有界队列 + 明确饱和策略**（阻塞生产者、快速拒绝返回 `BUSY` 或限流）把压力合理传回上游，保住服务存活。
+> - **原理解释**：在过载状态下，宁可立即拒绝一部分超额请求、让其余已接受的请求在合理延迟内完成，也不能无条件全盘收下导致所有请求全部超时甚至整机宕机。常见入口配合手段还有令牌桶 漏桶限流。
+> - **常见误区**：以为“把内存队列容量调到 100 万就更抗压”。实际上大队列只会把内存打爆时间延后，并让每个排队请求都卡在超时线之外（排队延迟飙升变成无效工作）。
+
+### 3. [机制追问] 分布式或 RPC 调用中为什么必须设置超时（Timeout）？超时怎么避免下游雪崩？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：没有超时的调用会在下游卡死时**永久占用调用方的线程、连接和内存**，导致故障沿调用链向上游传染引发**雪崩**；配合**截止时间（Deadline）传递**才能及时放弃已无意义的过期请求。
+> - **原理解释**：假设网关总超时是 500ms，A 服务耗时 300ms 后才调用 B 服务，此时 B 的剩余有效预算只剩 **200ms**。如果 B 依然按自己默认的 500ms 去查数据库，就算 B 算完了网关早已断开，白白浪费算力。把绝对 `Deadline` 沿调用链传递，并在超时后结合**有限重试 + 指数退避 + 抖动**（Jitter），才能既稳妥又防止重试风暴。
+> - **常见误区**：收到超时就立刻在 `while` 循环里无限死重试，结果瞬间把本来只是轻微变慢的下游彻底打死。
+
+### 4. [基础必答] 什么是服务的“优雅停机（Graceful Shutdown）”？标准步骤有哪些？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：优雅停机指进程收到终止信号（如 `SIGTERM` `SIGINT`）后，做到**“不接新请求、排空已接受的在途请求、按依赖逆序释放资源、在截止时间内安全退出”**，实现发版滚动重启零丢请求。
+> - **原理解释**：标准顺序通常为：① 捕获退出信号（只置原子标志位或唤醒管道，不在信号处理器里做复杂操作）；② 从负载均衡 注册中心摘流量并停止 `accept` 新连接；③ 关闭任务队列入口，唤醒等待线程并等待工作线程处理完已入队任务（带最长等待兜底超时，如 30 秒，超时后强退防止卡死）；④ `join()` 所有线程并释放数据库连接、刷盘日志；⑤ 正常退出返回 `0`。
+> - **常见误区**：直接 `kill -9`（`SIGKILL` 无法被捕获）或主线程收到信号直接 `exit()` 销毁全局对象，导致正在执行的工作线程访问已析构的队列或半截文件。
+
+### 5. [易混辨析] 使用 `std::condition_variable`（`<condition_variable>`）等待队列有数据时，为什么一定要在 `while` 循环或带谓词的 `wait` 里判断条件，而不能用 `if`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：为了防范**虚假唤醒（Spurious Wakeup）**和**多线程抢占**——线程被唤醒重新拿到锁时，条件可能已经不再成立。
+> - **原理解释**：操作系统允许 `wait()` 在没有任何 `notify` 的情况下偶发返回（虚假唤醒）；此外即使真的收到 `notify_all()`，两个消费者竞争同一份数据时，先抢到锁的线程已经把元素取走了，后抢到锁的线程必须重新检查 `!queue.empty() || closed`。在 C++ 里直接写 `cv.wait(lock, [&]{ return !q.empty() || closed; });` 底层就是等价的 `while` 循环。
+> - **常见误区**：写 `if (q.empty()) cv.wait(lock);`，被虚假唤醒或被其他线程抢空后直接调 `q.front()` `q.pop()` 导致未定义行为崩溃。
 
 <!-- cs-navigation-start -->
 ---

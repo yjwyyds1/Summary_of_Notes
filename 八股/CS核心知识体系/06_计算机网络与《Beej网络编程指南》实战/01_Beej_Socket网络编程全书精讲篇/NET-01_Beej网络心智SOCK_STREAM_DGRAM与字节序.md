@@ -33,12 +33,12 @@ tags:
 ## 一、为什么需要这个设计？（从痛点到直觉）
 
 刚从本地文件编程转向网络编程的工程师，90% 都会摔在下面三个“以为跟读写本地文件一样”的痛点上：
-1. **痛点 1（以为发一次就能收一次）**：客户端调用 1 次 `send(fd, "Hello", 5)`，再调用 1 次 `send(fd, "World", 5)`；结果服务端调用 1 次 `recv()` 却直接读出了 `"HelloWorld"`（粘包），或者只读出了 `"Hel"`（半包/拆包）。
+1. **痛点 1（以为发一次就能收一次）**：客户端调用 1 次 `send(fd, "Hello", 5)`，再调用 1 次 `send(fd, "World", 5)`；结果服务端调用 1 次 `recv()` 却直接读出了 `"HelloWorld"`（粘包），或者只读出了 `"Hel"`（半包 拆包）。
 2. **痛点 2（直接填端口号导致静默连不上）**：在 x86-64 服务器上写下 `addr.sin_port = 8080;`，编译零警告、运行零报错，但客户端连 `8080` 死活报 `Connection refused`——用 `ss -tlnp` 一查，程序竟然监听在莫名其妙的 `36895` 端口上！
 3. **痛点 3（沿用上世纪的 IP 转换函数导致多线程偶发串 IP）**：在多线程网关里调用 `inet_ntoa()` 打印客户端 IP，高并发下日志里的 IP 地址居然互相覆盖串台。
 
 **Berkeley Sockets（BSD 套接字）这套统治了互联网 40 年的 API，用三个核心设计解决了跨机器通信难题**：
-- **用文件描述符（`fd`）屏蔽网卡硬件差异**：把网络通信端点抽象成内核 `struct socket` 并挂载到进程的 `fd` 表下，让你能复用熟悉的 IO 多路复用（`poll`/`epoll`）和 `close(fd)`。
+- **用文件描述符（`fd`）屏蔽网卡硬件差异**：把网络通信端点抽象成内核 `struct socket` 并挂载到进程的 `fd` 表下，让你能复用熟悉的 IO 多路复用（`poll` `epoll`）和 `close(fd)`。
 - **把传输语义正交拆分为“流”与“报”**：要可靠有序就选 `SOCK_STREAM`（TCP，内核帮你重传排好序，但变成无边界字节流）；要保留天然报文边界和极致低延迟就选 `SOCK_DGRAM`（UDP，一发对应一收，但内核不替你重传）。
 - **用网络字节序（大端 Big-Endian）统一全球线缆标准**：不管你的 CPU 是 x86 小端还是老式大型机大端，凡是跨网卡发送的多字节整数（端口、IP 地址、协议帧长度），一律在出网前转为大端序。
 
@@ -46,7 +46,7 @@ tags:
 > 1. **Socket fd 与普通文件 fd 的边界**：Socket 挂载在 VFS 文件描述符表下，但网络数据是实时流动的队列而非静态磁盘块，因此绝不支持 `lseek()`（调用必返回 `-1` 并置 `errno = ESPIPE`）。
 > 2. **`SOCK_STREAM` (TCP) vs `SOCK_DGRAM` (UDP)**：TCP 是**面向连接、可靠、有序、无消息边界**的字节流（必须由应用层自行分帧）；UDP 是**无连接、不可靠、保留消息边界**的数据报（一次 `recvfrom` 没读完的剩余字节会被内核直接截断丢弃）。
 > 3. **主机序 ↔ 网络序铁律**：x86-64 与 ARM64 Linux 均为小端序（低位字节存低地址），而网络协议强制大端序（高位字节先传输）。16 位端口必用 `htons/ntohs`，32 位整数必用 `htonl/ntohl`。
-> 4. **现代 IP 转换唯一推荐 `inet_pton` / `inet_ntop`**：它们由调用者传入栈缓冲区，100% 线程安全且同时支持 IPv4 与 IPv6；**注意 `inet_pton` 的输出已经是网络大端序，严禁画蛇添足再套一层 `htonl()`**。
+> 4. **现代 IP 转换唯一推荐 `inet_pton` `inet_ntop`**：它们由调用者传入栈缓冲区，100% 线程安全且同时支持 IPv4 与 IPv6；**注意 `inet_pton` 的输出已经是网络大端序，严禁画蛇添足再套一层 `htonl()`**。
 
 ---
 
@@ -64,8 +64,8 @@ flowchart TD
     D --> E["5. 物理网卡 (NIC DMA)\n将帧转换成电信号/光信号发往交换机与路由器"]
 ```
 
-为什么 Socket 优先用 `send()` / `recv()` 而不是通用的 `write()` / `read()`？
-- `write(fd, buf, len)` 相当于 `send(fd, buf, len, 0)`。但 `send` / `recv` 多出了第 4 个参数 `flags`，允许我们精细控制网络行为：
+为什么 Socket 优先用 `send()` `recv()` 而不是通用的 `write()` `read()`？
+- `write(fd, buf, len)` 相当于 `send(fd, buf, len, 0)`。但 `send` `recv` 多出了第 4 个参数 `flags`，允许我们精细控制网络行为：
   - `MSG_NOSIGNAL`（**服务端必用**）：当客户端已经断开连接，服务端继续 `write()` 会触发内核发送致命的 `SIGPIPE` 信号直接杀死你的服务进程；而在 `send()` 中传入 `MSG_NOSIGNAL` 则会屏蔽该信号，仅优雅返回 `-1` 并置 `errno = EPIPE`。
   - `MSG_PEEK`：只偷看内核接收缓冲区开头的数据（例如先窥探 4 字节报文头长度），但不把数据从内核缓冲区移走。
 
@@ -91,7 +91,7 @@ flowchart TD
     end
 ```
 
-| 核心对比维度 | `SOCK_STREAM`（流式套接字 / TCP） | `SOCK_DGRAM`（数据报套接字 / UDP） |
+| 核心对比维度 | `SOCK_STREAM`（流式套接字 TCP） | `SOCK_DGRAM`（数据报套接字 UDP） |
 | :--- | :--- | :--- |
 | **底层传输协议** | TCP（传输控制协议，RFC 9293） | UDP（用户数据报协议，RFC 768） |
 | **连接与状态** | **面向连接**：通信前需三次握手建链，内核维护滑动窗口、拥塞控制与序列号状态 | **无连接**：建好 fd 即可向任意目标 `sendto()`，内核不维护连接状态 |
@@ -107,7 +107,7 @@ flowchart TD
 | 存储阵营 | 低地址 `Addr+0` | 高地址 `Addr+1` | `Addr+2` | `Addr+3` | 内存排布规则与代表架构 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **小端序 (Little-Endian)**<br>以 `uint16_t 0x1F90` 为例 | **`0x90`**<br>(低位字节) | **`0x1F`**<br>(高位字节) | — | — | **“低位存低地址”**：x86-64、ARM64、RISC-V 等几乎所有现代 CPU 主机内存均采用小端序 |
-| **大端序 (Big-Endian / 网络序)**<br>以 `htons(0x1F90)` 为例 | **`0x1F`**<br>(高位字节) | **`0x90`**<br>(低位字节) | — | — | **“高位存低地址”**：TCP/IP 协议栈规定的标准**网络字节序（Network Byte Order）**，符合人类从左到右阅读习惯 |
+| **大端序 (Big-Endian 网络序)**<br>以 `htons(0x1F90)` 为例 | **`0x1F`**<br>(高位字节) | **`0x90`**<br>(低位字节) | — | — | **“高位存低地址”**：TCP/IP 协议栈规定的标准**网络字节序（Network Byte Order）**，符合人类从左到右阅读习惯 |
 | **小端序 32 位整数**<br>以 `0x0A000001` (`10.0.0.1`) 为例 | **`0x01`** | **`0x00`** | **`0x00`** | **`0x0A`** | 主机寄存器中的 32 位值在 x86 内存里的逆序存放 |
 | **网络大端序 32 位地址**<br>以 `inet_pton("10.0.0.1")` 为例 | **`0x0A`** (10) | **`0x00`** (0) | **`0x00`** (0) | **`0x01`** (1) | 网卡按地址从低到高依次发出 `10`、`0`、`0`、`1` |
 
@@ -125,40 +125,69 @@ flowchart TD
 | **IP 字符串 ↔ 二进制结构体** | `inet_pton(af, str, dst)` | `inet_ntop(af, src, buf, len)` | **Presentation ↔ Network**：`af` 传 `AF_INET` 或 `AF_INET6`；**输出已是网络大端序，严禁再套 `htonl()`**！ |
 
 > [!note]- 🔎 进阶拓展：`bswap` 汇编零开销与为什么单字节/UTF-8 不需要转字节序
-> - **编译器内联为单条 CPU 指令**：很多人担心每次发包调用 `htonl()` / `htons()` 会有函数调用开销。实际上在 `-O2` 下，GCC/Clang 会把 `htonl(x)` 直接编译为单条 x86 指令 `bswap eax`（耗时 < 0.5 纳秒），在大端 CPU 上更是直接编译为空操作（No-op）。
-> - **为什么 `char[]` / UTF-8 字符串不需要转字节序？** 字节序（Byte Order）指的是**单个多字节整数（`uint16_t`/`uint32_t`/`uint64_t`）内部各个字节**在内存中的排布顺序。而 ASCII 或 UTF-8 字符串是 `char`（1 字节）数组，`buf[0]`、`buf[1]`、`buf[2]` 地址严格递增，无论大端机还是小端机都按 `buf[0] -> buf[1] -> buf[2]` 顺序收发，因此纯文本和单字节数组永远不需要字节序转换。
+> - **编译器内联为单条 CPU 指令**：很多人担心每次发包调用 `htonl()` `htons()` 会有函数调用开销。实际上在 `-O2` 下，GCC/Clang 会把 `htonl(x)` 直接编译为单条 x86 指令 `bswap eax`（耗时 < 0.5 纳秒），在大端 CPU 上更是直接编译为空操作（No-op）。
+> - **为什么 `char[]` UTF-8 字符串不需要转字节序？** 字节序（Byte Order）指的是**单个多字节整数（`uint16_t` `uint32_t` `uint64_t`）内部各个字节**在内存中的排布顺序。而 ASCII 或 UTF-8 字符串是 `char`（1 字节）数组，`buf[0]`、`buf[1]`、`buf[2]` 地址严格递增，无论大端机还是小端机都按 `buf[0] -> buf[1] -> buf[2]` 顺序收发，因此纯文本和单字节数组永远不需要字节序转换。
 
 ---
 
-## 本章用到的头文件、API 与命令参数速查
+## 本章用到的头文件、API 与命令参数逐项拆解
 
-> [!note] 本节只列本章实际出现的头文件、接口、宏与命令；跨平台差异（Linux/POSIX vs Windows Winsock2）就地标明。
+> [!note] 本节只讲本章实际出现的头文件、接口、宏与命令；跨平台差异（Linux POSIX 与 Windows Winsock2）就地标明。重复出现的通用接口可查 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] 与 [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-### 头文件与 API 速查表
+### `htons` `ntohs`（16 位端口字节序转换）
+解决 16 位无符号整数（如端口号）在主机字节序与网络大端序之间互转。
+```cpp
+#include <arpa/inet.h> // POSIX；Windows 见 <winsock2.h>
+uint16_t net_port = htons(8080);
+uint16_t host_port = ntohs(net_port);
+```
+参数与返回值均为 `uint16_t`，纯值转换无失败返回。`s` 代表 short（16 位），切勿把 32 位长度传给 `htons` 否则高 16 位会被截断。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `htons` / `ntohs` | `<arpa/inet.h>`（POSIX；Windows 见 `<winsock2.h>`） | 16 位无符号整数（端口号）主机序 ↔ 网络大端序；参数/返回值均为 `uint16_t`，纯值转换无失败返回。 | 与 `htonl`/`ntohl` 分清位宽：`s`=short(16b)，切勿把 32 位长度塞给 `htons` 导致高 16 位被截断。 |
-| `htonl` / `ntohl` | `<arpa/inet.h>`（POSIX；Windows 见 `<winsock2.h>`） | 32 位无符号整数（帧长、IPv4 地址常量）主机序 ↔ 网络大端序；参数/返回值均为 `uint32_t`，无失败返回。 | 绑定 `INADDR_LOOPBACK`（`0x7f000001`）必须套 `htonl()`；64 位改用 `<endian.h>` 的 `htobe64`/`be64toh`（Linux 扩展，本章表 2 提及）。 |
-| `inet_pton(af, src, dst)` | `<arpa/inet.h>`（POSIX；Windows 见 `<ws2tcpip.h>`） | 文本 IP → 网络大端二进制。`af` 取 `AF_INET` / `AF_INET6`；`src` 为 C 字符串；`dst` 指向 `in_addr` / `in6_addr`。**返回 `1` 成功、`0` 格式非法（不置 `errno`）、`-1` 地址族不支持（置 `errno=EAFNOSUPPORT`）**。 | 极易误判 `== 0` 为成功！输出**已是网络大端序**，严禁再套 `htonl()`。替代已废弃的 `inet_addr()`（`-1` 与 `255.255.255.255` 冲突）。 |
-| `inet_ntop(af, src, dst, size)` | `<arpa/inet.h>`（POSIX；Windows 见 `<ws2tcpip.h>`） | 网络大端二进制 → 文本 IP。`size` 传缓冲区长度（`INET_ADDRSTRLEN=16` / `INET6_ADDRSTRLEN=46`）。**成功返回 `dst`；失败返回 `nullptr` 并置 `errno`**（缓冲过小为 `ENOSPC`，地址族错为 `EAFNOSUPPORT`）。 | 线程安全，替代返回全局静态缓冲区的 `inet_ntoa()`。调用者自备栈数组。 |
-| `sockaddr_in` / `in_addr` / `in6_addr` / `AF_INET` / `AF_INET6` | `<arpa/inet.h>`（POSIX 隐式引入 `<netinet/in.h>`；显式写 `<netinet/in.h>` 更稳） | IPv4/IPv6 地址结构与地址族宏；`INET_ADDRSTRLEN`、`INET6_ADDRSTRLEN` 为对应文本最长缓冲尺寸（含 `'\0'`）。 | 务必 `{}` 零初始化，避免填充字段 `sin_zero` 残留垃圾值。Windows 下需先调用 `WSAStartup()`。 |
-| `std::endian` | `<bit>`（C++20） | 枚举类 `little` / `big` / `native`，可在编译期配合 `if constexpr` 探测本机字节序，零运行开销。 | 若项目仅限 C++17，`<bit>` 不可用，需靠运行时探测或平台宏判断。 |
-| `uint8_t` / `uint16_t` / `uint32_t` | `<cstdint>`（C++11） | 固定位宽无符号整数，避免跨平台 `int`/`long` 宽度歧义。 | 二进制协议与内存转储一律使用定宽类型；打印 `uint8_t` 时要 `static_cast<int>` 否则会被 `cout` 当成字符输出。 |
-| `std::setw` / `std::setfill` / `std::hex` / `std::dec` / `std::left` / `std::uppercase` | `<iomanip>` / `<iostream>`（C++98） | 流格式控制符：`setw(n)` **仅对下一次输出生效**；`hex`/`dec`/`setfill`/`uppercase`/`left` 为粘性状态，持续生效直到改回。 | 十六进制打印完后务必切回 `std::dec << std::setfill(' ')`，否则后续端口/长度全按十六进制且带前导 `0` 输出。 |
-| `std::cout` / `std::cerr` | `<iostream>`（C++98） | 标准输出（有行/全缓冲）与标准错误输出（无缓冲，适合立即打印错误）。 | 调试字节转储用 `'\n'` 而非 `std::endl`，避免无谓 `flush`。 |
+### `htonl` `ntohl`（32 位整数字节序转换）
+解决 32 位无符号整数（如帧长、IPv4 地址常量）在主机序与网络大端序之间互转。
+```cpp
+#include <arpa/inet.h> // POSIX；Windows 见 <winsock2.h>
+uint32_t net_ip = htonl(INADDR_LOOPBACK); // 0x7f000001 -> 大端字节序
+```
+参数与返回值均为 `uint32_t`，无失败返回。绑定 `INADDR_LOOPBACK` 必须套 `htonl()`；64 位整数在 Linux 下改用 `<endian.h>` 的 `htobe64` `be64toh`。
 
-### 命令与参数拆解表
+### `inet_pton`（文本 IP 转网络大端二进制）
+把点分十进制 IPv4 或冒号十六进制 IPv6 字符串解析为网络大端二进制地址。
+```cpp
+#include <arpa/inet.h> // POSIX；Windows 见 <ws2tcpip.h>
+in_addr addr{};
+int rc = inet_pton(AF_INET, "127.0.0.1", &addr); // rc == 1 成功
+```
+`af` 取 `AF_INET` 或 `AF_INET6`，`src` 为 C 字符串，`dst` 指向 `in_addr` 或 `in6_addr`。**返回 `1` 成功、`0` 格式非法（不置 `errno`）、`-1` 地址族不支持（置 `errno=EAFNOSUPPORT`）**。输出已是网络大端序，严禁再套 `htonl()`；替代已废弃的 `inet_addr()`。
 
-| 命令 / 参数 / 符号 | 作用与说明 | 常见替代 / 避坑 |
-| :--- | :--- | :--- |
-| `mkdir -p ~/cs-lab/net-01` | `-p`（parents）：父目录不存在时递归创建，目标已存在不报错。`~` 展开为当前用户家目录。 | Windows PowerShell 对应 `New-Item -ItemType Directory -Force`。 |
-| `&&` | Bash/POSIX 短路连接符：前一条命令退出码为 `0`（成功）才执行后一条。 | Windows PowerShell 5.1 不支持 `&&`，须用 `;` 配合 `$?` 或 `$LASTEXITCODE`。 |
-| `cd ~/cs-lab/net-01` | 切换当前 Shell 工作目录到实验目录。 | — |
-| `g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin>` | `-std=c++20` 启用 C++20（本课 `<bit>` 必需）；`-O2` 二级优化（`htonl` 会内联成 `bswap` 指令）；`-Wall -Wextra` 开启常规与额外警告；`-o` 指定输出文件名（省略则生成 `a.out`）。 | 检查窄化截断可再加 `-Wconversion`；学习排查 UB 可加 `-fsanitize=undefined`。 |
-| `./exp1_byte_order` / `./exp2_ip_convert` | `./` 明确指定运行当前目录下的可执行文件，避免被 `$PATH` 中同名命令劫持。 | Windows 下可执行文件通常带 `.exe` 后缀。 |
+### `inet_ntop`（网络大端二进制转文本 IP）
+把网络大端二进制地址安全地格式化为可读 IP 字符串。
+```cpp
+#include <arpa/inet.h> // POSIX；Windows 见 <ws2tcpip.h>
+char buf[INET_ADDRSTRLEN]{}; // IPv4=16，IPv6 用 INET6_ADDRSTRLEN=46
+const char* p = inet_ntop(AF_INET, &addr, buf, sizeof(buf));
+```
+成功返回 `dst`（即 `buf`），失败返回 `nullptr` 并置 `errno`（缓冲过小为 `ENOSPC`，地址族错为 `EAFNOSUPPORT`）。调用者自备缓冲区，线程安全，替代返回静态缓冲区的 `inet_ntoa()`。
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+### `sockaddr_in` `in_addr` `in6_addr` `AF_INET` `AF_INET6`
+提供 IPv4 与 IPv6 地址结构体及地址族宏。POSIX 下 `<arpa/inet.h>` 会隐式引入 `<netinet/in.h>`，显式写 `<netinet/in.h>` 更稳；Windows 需先调用 `WSAStartup()`。务必 `{}` 零初始化，避免填充字段 `sin_zero` 残留垃圾值。
+
+### `std::endian` 与 `<cstdint>` 定宽整数
+`std::endian`（`<bit>`，C++20）包含枚举值 `little` `big` `native`，配合 `if constexpr` 可在编译期零开销探测本机字节序；C++17 无 `<bit>`，需运行时探测或看平台宏。`<cstdint>`（C++11）提供 `uint8_t` `uint16_t` `uint32_t`，二进制协议一律使用定宽类型；打印 `uint8_t` 时要 `static_cast<int>` 否则会被当成字符输出。
+
+### `std::cout` `std::cerr` 与 `<iomanip>` 格式控制符
+`std::cout`（行缓冲或全缓冲）与 `std::cerr`（无缓冲，适合立即打印错误）位于 `<iostream>`；调试字节转储用 `'\n'` 代替 `std::endl` 避免无谓刷新。`<iomanip>` 中 `std::setw(n)` **仅对下一次输出生效**，而 `std::hex` `std::dec` `std::setfill` `std::uppercase` `std::left` 为粘性状态，打印完十六进制后务必切回 `std::dec << std::setfill(' ')`。详见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
+
+### 实验目录与编译运行命令
+```bash
+mkdir -p ~/cs-lab/net-01 && cd ~/cs-lab/net-01
+g++ -std=c++20 -O2 -Wall -Wextra exp1_byte_order.cpp -o exp1_byte_order
+./exp1_byte_order
+```
+- `mkdir -p`：`-p`（parents）父目录不存在时递归创建，已存在不报错；`~` 为家目录。Windows PowerShell 对应 `New-Item -ItemType Directory -Force`。
+- `&&`：Bash/POSIX 短路连接符，前一条退出码为 `0` 才执行后一条。Windows PowerShell 5.1 不支持 `&&`，须用 `;` 配合 `$?` 或 `$LASTEXITCODE`。
+- `g++ -std=c++20 -O2 -Wall -Wextra <src.cpp> -o <bin>`：`-std=c++20` 启用 `<bit>`；`-O2` 二级优化（`htonl` 会内联成 `bswap` 指令）；`-Wall -Wextra` 开启常规与额外警告；`-o` 指定输出文件名。排查窄化截断可加 `-Wconversion`，排查 UB 可加 `-fsanitize=undefined`。
+- `./exp1_byte_order`：`./` 明确运行当前目录可执行文件，避免被 `$PATH` 同名命令劫持。Windows 可执行文件通常带 `.exe` 后缀。
 
 ---
 
@@ -166,7 +195,7 @@ flowchart TD
 
 我们把本课的实操拆成 **2 个独立的小实验**：
 - **实验 1**：用 C++20 `std::endian` 探测本机字节序，并逐字节打印 `8080` 与 `0x12345678` 在转换前后的内存排布，亲眼揪出 `36895` 幽灵端口。
-- **实验 2**：使用现代 `inet_pton` / `inet_ntop` 完成 IPv4 与 IPv6 的二进制网络序互转，并验证对 `inet_pton` 结果误套 `htonl` 会发生什么惨案。
+- **实验 2**：使用现代 `inet_pton` `inet_ntop` 完成 IPv4 与 IPv6 的二进制网络序互转，并验证对 `inet_pton` 结果误套 `htonl` 会发生什么惨案。
 
 ### 3.1 实验 1：探测主机字节序与 16/32 位整数内存排布
 
@@ -250,11 +279,11 @@ g++ -std=c++20 -O2 -Wall -Wextra exp1_byte_order.cpp -o exp1_byte_order && ./exp
 
 ---
 
-### 3.2 实验 2：`inet_pton` / `inet_ntop` 双栈地址转换与双重翻转排雷
+### 3.2 实验 2：`inet_pton` `inet_ntop` 双栈地址转换与双重翻转排雷
 
 #### 步骤 1：编写 `exp2_ip_convert.cpp`
 
-**这一步干什么**：演示如何把人类可读的 IPv4（`"10.0.0.1"`）和 IPv6（`"2001:db8::1"`）字符串安全转换为内核 `sockaddr_in` / `sockaddr_in6` 所需的网络序二进制，并对比演示“对 `inet_pton` 结果再套一次 `htonl`”的典型错误。
+**这一步干什么**：演示如何把人类可读的 IPv4（`"10.0.0.1"`）和 IPv6（`"2001:db8::1"`）字符串安全转换为内核 `sockaddr_in` `sockaddr_in6` 所需的网络序二进制，并对比演示“对 `inet_pton` 结果再套一次 `htonl`”的典型错误。
 
 将以下代码保存为 `exp2_ip_convert.cpp`：
 
@@ -385,13 +414,57 @@ g++ -std=c++20 -O2 -Wall -Wextra exp2_ip_convert.cpp -o exp2_ip_convert && ./exp
 >    - `INADDR_ANY` 的 4 个字节全为 `0x00000000`，颠倒顺序后依然是 `0x00000000`（同理广播地址 `255.255.255.255 = 0xFFFFFFFF` 翻转后也不变）。
 >    - 但 `INADDR_LOOPBACK` 在头文件里定义的是**主机字节序常量 `0x7f000001`**，如果不套 `htonl(INADDR_LOOPBACK)` 直接赋给 `sin_addr.s_addr`，在小端机器上会变成绑定 `1.0.0.127` 导致 `bind` 失败！
 > 2. **TCP 字节流无边界 vs UDP 数据报有边界**：
->    - **TCP 绝不保证一次收齐 1024 字节**：TCP 是无消息边界的字节流，受限于 MTU/MSS 分片、接收窗口大小、内核缓冲区水位和网络抖动，对端一次 `recv()` 可能返回 `1 ~ 1024` 之间的任意字节数（短读/半包），因此应用层必须配合协议帧头循环读取（详见 [[NET-07_TCP短写sendall分帧与pack754序列化]]）。
+>    - **TCP 绝不保证一次收齐 1024 字节**：TCP 是无消息边界的字节流，受限于 MTU/MSS 分片、接收窗口大小、内核缓冲区水位和网络抖动，对端一次 `recv()` 可能返回 `1 ~ 1024` 之间的任意字节数（短读 半包），因此应用层必须配合协议帧头循环读取（详见 [[NET-07_TCP短写sendall分帧与pack754序列化]]）。
 >    - **UDP 则是一次收一包**：只要 1024 字节的 UDP 数据报到达且没有在 IP 层分片丢失，对端一次 `recvfrom(..., 1024, 0)` 就会完整拿到这 1024 字节；但如果对端只传了 `recvfrom(..., 500, 0)`，则只拿到前 500 字节，**后 524 字节会被内核直接丢弃**。
 > 3. **内核结构与协议栈强制大端 vs 应用层载荷可协商小端**：
->    - **给操作系统内核看的字段（`sockaddr_in::sin_port`、`sin_addr`）**：无论你的机器是什么架构，内核协议栈和网卡硬件永远按网络大端序解析，**必须调用 `htons`/`htonl`**。
->    - **应用层私有 payload 载荷**：在纯小端（x86-64 + ARM64）同构数据中心内部，现代高性能序列化框架（如 Google FlatBuffers、Cap'n Proto、Protobuf 的 fixed32/64）会在协议规范中**显式约定采用小端序（Little-Endian on the wire）**，从而省掉双端序列化时的 `bswap` 转换，实现直接 `mmap`/零拷贝反序列化。但前提是协议文档必须明确规定字节序，绝不能依赖未定义的编译器行为。
+>    - **给操作系统内核看的字段（`sockaddr_in::sin_port`、`sin_addr`）**：无论你的机器是什么架构，内核协议栈和网卡硬件永远按网络大端序解析，**必须调用 `htons` `htonl`**。
+>    - **应用层私有 payload 载荷**：在纯小端（x86-64 + ARM64）同构数据中心内部，现代高性能序列化框架（如 Google FlatBuffers、Cap'n Proto、Protobuf 的 fixed32/64）会在协议规范中**显式约定采用小端序（Little-Endian on the wire）**，从而省掉双端序列化时的 `bswap` 转换，实现直接 `mmap` 零拷贝反序列化。但前提是协议文档必须明确规定字节序，绝不能依赖未定义的编译器行为。
 
 ---
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [易混辨析] TCP 和 UDP 的核心区别是什么？分别适用于什么场景？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：TCP 是面向连接、可靠、有序、面向字节流的传输协议；UDP 是无连接、尽最大努力交付、无序、保留消息边界的数据报协议。
+> - **原理解释**：TCP（首部通常 20 字节起）通过三次握手建连、序列号与 ACK 确认、超时重传、流量控制和拥塞控制保证数据不丢不乱，适合 HTTP 文件传输 数据库 SSH 等要求准确完整的场景。UDP（首部固定 8 字节）没有建连和重传开销，延迟低且支持广播 组播，适合 DNS 查询 实时音视频 在线游戏等对实时性要求高于绝对不丢包的场景。
+> - **常见误区**：以为 UDP 不可靠就完全不能做可靠传输；实际上 QUIC（HTTP/3 底层）就是在 UDP 之上由用户态自己实现了拥塞控制、重传和加密。
+
+### 2. [基础必答] 什么是大端字节序和小端字节序？为什么网络协议统一使用大端序？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：大端序（Big-Endian）把高位字节放在低内存地址；小端序（Little-Endian）把低位字节放在低内存地址。TCP/IP 协议栈规定网络传输统一采用大端序作为**网络字节序**。
+> - **原理解释**：例如 16 位整数 `0x1234`，大端按地址从低到高存 `12 34`，小端存 `34 12`。不同 CPU 架构的主机字节序可能不同（常见 x86-64 与多数 ARM Linux 为小端），如果不统一网络字节序，多字节字段（如端口号、IPv4 地址、报文长度）跨机传输会被彻底读错。
+> - **常见误区**：以为单字节（如 `uint8_t` 或 ASCII 字符数组）也需要做大小端转换；字节序只影响**多字节整数**内部各个字节的排列顺序。
+
+### 3. [基础必答] `htons` `htonl` `ntohs` `ntohl` 四个函数各是什么意思？分别在哪个头文件？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`h` 表示 host（主机），`n` 表示 network（网络），`s` 表示 short（16 位端口），`l` 表示 long（32 位 IPv4 地址等）；它们用于主机字节序和网络字节序之间互转。
+> - **原理解释**：在 Linux POSIX 下通常包含 `<arpa/inet.h>`（部分实现亦在 `<netinet/in.h>`）；在 Windows Winsock 下包含 `<winsock2.h>` 并链接 `ws2_32.lib`。典型用法是把端口号转网络序时用 `htons(8080)`，解析对端端口用 `ntohs(addr.sin_port)`。注意 64 位整数没有标准 `htonll`，Linux glibc 提供 `htobe64` `be64toh`（`<endian.h>`）。
+> - **常见误区**：把 16 位端口号误传给 `htonl()`，导致高 16 位被截断或移位成错误端口。
+
+### 4. [机制追问] Socket（套接字）在操作系统视角下到底是什么？什么是 TCP 五元组？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Socket 是操作系统内核提供给应用程序访问网络协议栈的抽象句柄（在 Linux 中就是一个普通文件描述符 `fd`）；TCP 五元组是“协议 源IP 源端口 目的IP 目的端口”。
+> - **原理解释**：内核正是依靠五元组来唯一标识一条 TCP 连接，并把网卡收到的报文准确投递到对应的接收缓冲区与 Socket 上。因此同一台服务器监听同一个端口（如 `80`）时，可以同时服务成千上万个不同客户端（只要客户端 IP 或源端口不同，五元组就不同）。
+> - **常见误区**：把 Socket 当成“一根网线”或只含 IP 的对象；它其实是进程和内核 TCP/IP 协议栈之间的编程接口，带有独立的发送缓冲区、接收缓冲区与状态机。
+
+### 5. [易混辨析] 流式套接字 `SOCK_STREAM` 和数据报套接字 `SOCK_DGRAM` 在收发边界上有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`SOCK_STREAM`（TCP）把数据看成没有边界的字节流，多次发送可能合并或拆分；`SOCK_DGRAM`（UDP）保留数据报边界，一次 `sendto` 对应一次 `recvfrom`。
+> - **原理解释**：二者均为 `socket()`（Linux `<sys/socket.h>` Windows `<winsock2.h>`）的第二个参数 `type`。UDP 若接收缓冲区小于发送的数据报长度，超出部分通常会被直接截断丢弃（Linux 可查 `MSG_TRUNC` 标志）；TCP 则不会截断消息，没读完的字节留在内核接收缓冲区等待下次 `recv()` 继续读取，因此应用层必须自行设计分帧协议。
+> - **常见误区**：用 `SOCK_STREAM` 发送两条 JSON 字符串后指望对端两次 `recv()` 正好各收到一条完整 JSON。
 
 ## 六、本课通关打卡
 

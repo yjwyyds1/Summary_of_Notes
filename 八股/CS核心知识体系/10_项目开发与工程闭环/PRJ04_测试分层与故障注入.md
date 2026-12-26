@@ -65,32 +65,100 @@ worker 用例提前接受1、2、3三个整数任务，启动单线程取任务�
 
 ## 本章用到的头文件、库接口与命令参数速查
 
-### 1. 头文件与 C++ 接口速查表（对应文末 `fault_integration.cpp` 及正文测试说明）
+本课 `std::optional`、异常与标准输出流见 [[PRJ01_需求与验收]]，`map` 和字符串见 [[ALGO-07_二叉树BST红黑树直觉与TopK堆]] 与 [[ALGO-02_数组前缀和差分与双指针滑动窗口]]。测试中的故障注入在本课实验单独验证。
 
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `std::istringstream`（`input >> op >> key >> value`） | `<sstream>`（C++98） | 把内存字符串包装成输入流按空白切词；额外执行 `(input >> extra)` 拦尾随垃圾 | **注意边界**：`>>` 会宽松吞掉多空格与 `\t`，只适合本教学简化例；严格单空格协议须用 PRJ01 手写扫描 |
-| `std::string` | `<string>`（C++98） | 存储解析出的 `op` / `key` / `extra` 与 `map` 键副本 | 值语义持有文本寿命，避免外部输入缓冲失效引发悬垂引用 |
-| `std::map<std::string, int>`（`find` / `end` / `operator[]` / `swap`） | `<map>`（C++98） | 红黑树有序映射；`find()` 查询不插入缺失键，副本 `next` 改完再 `swap` 提交 | **避坑**：`get()` 若误用 `operator[]`，查不存在的键会悄悄创建值为 `0` 的条目 |
-| `std::optional<int>` / `std::nullopt` | `<optional>`（C++17） | 清晰区分“键不存在”与“键存在且值为 `0`”，返回副本避免悬垂引用 | `ep.get("tea") == std::optional<int>(3)` 可直接比对有值且相等 |
-| `std::runtime_error` / `std::exception` | `<stdexcept>`（C++98） | 用 `require` 函数抛异常充当测试断言，取代可能被 `-DNDEBUG` 抹除的 `assert`（`<cassert>`） | 模拟 `BeforeCommit` 故障时在副本准备后、`swap` 前抛出 |
-| `std::cout` / `std::cerr` | `<iostream>`（C++98） | 分别打印通过摘要与异常原因 | 非零退出码 `1` 供 CTest 判定失败 |
-| `std::promise` / `std::future::wait_for`（正文 `queue.wakeups`） | `<future>`（C++11） | 协调辅助线程就绪信号并有限期等待，避免依赖不确定的 `sleep` | 配合 `CTest TIMEOUT` 双层兜底，防止线程永久挂死 |
+### `std::istringstream` 从内存文本提取字段
 
-### 2. 命令、CTest 与 CMake 指令拆解表
+```cpp
+#include <cassert>
+#include <sstream>
+#include <string>
 
-| 命令 / 参数 / 指令 | 含义与作用 | 常见误用与提示 |
-| :--- | :--- | :--- |
-| `ctest --test-dir $build -N` | `--test-dir` 指定构建目录；`-N`（`--show-only`）**只列出**已注册测试而不执行 | 用于核对测试发现数量（本工程共 `11` 个 CTest 入口），防“0 测试伪绿灯” |
-| `-R 'core.(idempotency\|capacity\|fault)'` | `-R` 按正则表达式筛选运行的测试名；正则中 `.` 匹配任意字符，`\|` 为或 | 只跑局部回归最快；交付前仍需去掉 `-R` 跑全量 |
-| `--output-on-failure` | 仅当某测试失败时打印其 stdout/stderr 诊断详情 | 默认不加该参数时 CTest 只报 `Failed`，难以定位断言 |
-| `TIMEOUT` / `WILL_FAIL`（CTest 测试属性） | `TIMEOUT` 限时强杀并判失败；`WILL_FAIL TRUE` 反转普通非零退出为通过 | `WILL_FAIL` 不能区分退出码 `1` 与 `2`，且不可把崩溃当作预期拒绝 |
-| `execute_process`（`INPUT_FILE`/`RESULT_VARIABLE`/`ERROR_VARIABLE`/`TIMEOUT`） | CMake 运行子进程并捕获退出结果/错误流/超时限制（用于 `integration.cmake`） | 超时时 `RESULT_VARIABLE` 可能是描述字符串而非整数，不可盲目按数值比较 |
+int main() {
+    std::istringstream input("SET tea 3");
+    std::string op, key, extra;
+    int value = 0;
+    bool parsed = static_cast<bool>(input >> op >> key >> value);
+    bool has_extra = static_cast<bool>(input >> extra);
+    assert(parsed && !has_extra);
+    assert(op == "SET" && key == "tea" && value == 3);
+}
+```
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+`<sstream>` 的 `istringstream` 把字符串当作输入流。`>>` 依次读取以空白分隔的字段；再试读 `extra` 可检查是否还有字段。它会跳过连续空格和制表符，所以这个宽松示例用于理解故障注入，严格单空格协议使用 PRJ01 的解析器。
+
+### `map::find` 查询时避免插入
+
+```cpp
+#include <cassert>
+#include <map>
+#include <string>
+
+int main() {
+    std::map<std::string, int> values{{"tea", 0}};
+    auto it = values.find("missing");
+    assert(it == values.end());
+    assert(values.size() == 1);
+}
+```
+
+`<map>` 的 `find` 没找到时返回 `end()`，不会添加新键。查询时写 `values["missing"]` 则会插入初始值为 0 的新项。测试返回值时，可用 `optional<int>` 区分不存在和存有零。
+
+### `std::promise` 与 `future::wait_for` 等待结果
+
+```cpp
+#include <cassert>
+#include <chrono>
+#include <future>
+
+int main() {
+    std::promise<int> promise;
+    std::future<int> result = promise.get_future();
+    promise.set_value(3);
+    auto status = result.wait_for(std::chrono::seconds(1));
+    int value = result.get();
+    assert(status == std::future_status::ready);
+    assert(value == 3);
+}
+```
+
+`<future>` 中的 `promise` 提供结果，`get_future()` 取得接收端。`wait_for` 最多等待指定时间，返回 `ready`、`timeout` 或 `deferred` 状态。此例在等待前已经提供值，立即返回 `ready`。线程实际测试仍需确保线程按协议退出并完成 `join`。
+
+### 查看测试与筛选名称
+
+```powershell
+ctest --test-dir $build -N
+ctest --test-dir $build -R 'core\.(idempotency|capacity|fault)' --output-on-failure
+```
+
+`--test-dir` 指定构建目录，`-N` 只列出测试。`-R` 后面是筛选测试名的正则，`\.` 匹配字面点号，`|` 表示备选项。`--output-on-failure` 在失败时输出该测试的诊断。确认局部测试后，去掉 `-R` 可运行完整测试集。
+
+### CTest 的 `TIMEOUT` 与 `WILL_FAIL`
+
+```cmake
+set_tests_properties(example PROPERTIES TIMEOUT 5)
+set_tests_properties(expected_error PROPERTIES WILL_FAIL TRUE)
+```
+
+`TIMEOUT 5` 设置该测试的秒数上限。`WILL_FAIL TRUE` 将普通非零退出视为预期，但不能区分不同的非零退出码，也不能用来证明程序发生崩溃是正确结果。
+
+### `execute_process` 获取子进程结果
+
+```cmake
+execute_process(
+    COMMAND my_program
+    INPUT_FILE input.txt
+    RESULT_VARIABLE result
+    ERROR_VARIABLE error_text
+    TIMEOUT 5
+)
+```
+
+`INPUT_FILE` 提供标准输入，`RESULT_VARIABLE` 保存退出结果，`ERROR_VARIABLE` 接收标准错误，`TIMEOUT` 限制等待时间。超时等情况下结果可能是描述性字符串，处理时需要同时考虑这种情况。
+
+本节参考 [std::istringstream](https://en.cppreference.com/w/cpp/io/basic_istringstream)、[std::future::wait_for](https://en.cppreference.com/w/cpp/thread/future/wait_for) 和 [CTest](https://cmake.org/cmake/help/latest/manual/ctest.1.html)，2026-12-24 核验。
 
 ---
-
 ## 动手步骤
 
 1. 从实验目录运行 `./verify.ps1`，随后用输出路径执行：
@@ -111,7 +179,7 @@ $build = '填入 BUILD_DIR'
 
 ## 验收
 
-应能列出11个 CTest 入口，并说明其中9个为业务/队列单元组、1个为真实CLI集成、1个为镜像检查。集成入口内部还有多个会话，不能把11个入口说成只检查11条输入，也不能把每条断言当成独立测试报告。
+应能列出11个 CTest 入口，并说明其中9个为业务 队列单元组、1个为真实CLI集成、1个为镜像检查。集成入口内部还有多个会话，不能把11个入口说成只检查11条输入，也不能把每条断言当成独立测试报告。
 
 一次全套通过只支持“本环境、本版本、这些用例通过”。并发测试多跑几遍可以发现部分偶发问题，不能证明没有数据竞争；这版未运行 TSan，也没有验证真实网络或数据库。
 
@@ -138,7 +206,7 @@ $build = '填入 BUILD_DIR'
 ## 巩固自测与动手改写
 
 > [!note] 本节说明
-> 以下 6 道检查题与 1 道内存集成测试练习聚焦“提交前故障 vs 提交后丢回复”以及 `TIMEOUT`/`WILL_FAIL` 边界（C++17 教学示例，不创建真实 socket）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
+> 以下 6 道检查题与 1 道内存集成测试练习聚焦“提交前故障 vs 提交后丢回复”以及 `TIMEOUT` `WILL_FAIL` 边界（C++17 教学示例，不创建真实 socket）。打分口径：`0`＝不会，`1`＝需答案，`2`＝主结论正确但漏边界，`3`＝能解释并完成变式。
 
 ### Q01 · 新学
 
@@ -296,6 +364,50 @@ int main() {
 | Q05 |  |  |  |
 | Q06 |  |  |  |
 | EX |  |  |  |
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] 测试金字塔一般分哪三层？为什么单元测试应该占比最大、跑得最快？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：从底到顶分别是**单元测试 → 集成测试 → 端到端测试（E2E）**；单元测试隔离外部依赖、运行只需毫秒级且定位精准，因此应占最大比例作为日常反馈防线。
+> - **原理解释**：如果把所有逻辑都留到启动真实数据库和网络端口的 E2E 测试里验证，一次构建测试可能耗时数分钟，而且一旦挂掉很难一眼看出是协议解析、业务状态还是环境抖动惹的祸。分层后，单元测试守住函数和模块不变量，集成测试验证模块协作边界，E2E 只覆盖少量核心主链路。
+> - **常见误区**：只写“能跑通”的 E2E 冒烟脚本，或者反过来为了追求覆盖率去测无意义的 `getter` `setter` 却漏测异常分支。
+
+### 2. [基础必答] 什么是故障注入（Fault Injection）？它和普通单元测试有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：故障注入是**主动、可控地在指定边界制造失败**（如磁盘写失败、超时、提交前抛错、丢回包），用来验证系统在异常发生后**状态是否仍一致、能否继续服务**。
+> - **原理解释**：普通正常路径测试永远无法稳定覆盖“刚好在写第二张表前内存不足”或“刚好写完数据却在回包前断连”这种罕见时序。通过抽象一个可注入的故障点接口（如 `CommitGate` 或 Mock），测试就可以确定性地反复复现极端故障并断言回滚、重试与幂等行为。
+> - **常见误区**：只验证故障发生时“函数返回了错误”，却忘了紧接着再查一次状态，验证**没有留下脏数据、系统后续请求依然正常工作**。
+
+### 3. [易混辨析] 单元测试里的 Mock（模拟对象）和 Fake（伪造轻量实现）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：**Fake** 是一个真正能工作的轻量简化实现（如用内存 `std::unordered_map` 替代真实磁盘数据库）；**Mock** 是预置了期望返回值和调用次数断言的测试替身（重点验证“有没有按预期调用某接口”）。
+> - **原理解释**：比如测试业务幂等逻辑时，用 Fake 内存存储可以真实检验多次读写、覆盖和回滚的状态变化；而测试“超时时是否触发了告警发送函数”这种无状态副作用时，更适合用 Mock 断言告警接口被恰好调用了 1 次。
+> - **常见误区**：滥用 Mock 把测试写得和内部实现细节死死绑定——哪怕代码外部行为没变，只是重构了一下内部函数调用顺序，Mock 测试就大面积变红。
+
+### 4. [机制追问] 为什么很多并发或网络测试会出现“有时过、有时挂”的偶发失败（Flaky Test）？怎么减少它？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：核心原因是测试依赖了**不确定的线程调度、真实墙钟 `sleep` 等待、固定端口或共享全局状态**；治理方式是用**条件变量同步、虚拟可控时钟、临时随机端口 独立目录、确定性回放**。
+> - **原理解释**：例如在多线程测试里写 `std::this_thread::sleep_for(50ms)` 去猜工作线程已经执行完毕，在空闲开发机上能过，在负载高的 CI 机器上就可能超时失败。改用 `std::condition_variable` 等待明确状态位，或把并发时序抽成单线程确定性状态机测试，就能彻底消除运气成分。
+> - **常见误区**：发现 Flaky Test 后只是不停重跑直到变绿，或者不断把 `sleep` 时间从 `50ms` 加大到 `5s`——这只会让真正的竞态 bug 隐藏得更深。
+
+### 5. [易混辨析] 什么是回归测试（Regression Test）？修完一个线上 bug 后标准动作是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：回归测试是确保“**这次改动没有把以前修好或正常的功能重新改坏**”；修 bug 的标准动作是**先写一个能稳定复现该 bug 的失败测试 → 再改代码让它变绿 → 将该测试永久纳入 CI 套件**。
+> - **原理解释**：先看到测试变红再看到变绿，才能证明这个测试确实抓住了那个根因，而不是碰巧写了个永远通过的假断言。把历史事故沉淀成回归用例，项目的可靠度才会随时间单调上升。
+> - **常见误区**：改完代码手动敲两行输入看眼输出觉得没问题就关单，几个月后另一个改动又把同一个 bug 悄无声息带回主干。
 
 <!-- cs-navigation-start -->
 ---

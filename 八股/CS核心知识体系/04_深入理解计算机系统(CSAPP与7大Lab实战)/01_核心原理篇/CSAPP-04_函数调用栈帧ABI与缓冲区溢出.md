@@ -46,7 +46,7 @@ tags:
 
 > [!summary] ⚡ 核心结论
 > 1. **`call` 与 `ret` 配对切换控制流**：`call` 先将下一条指令地址（返回地址）压入栈顶再跳转；`ret` 从栈顶弹出返回地址装入 `%rip`。
-> 2. **传参与 16 字节对齐铁律**：前 6 个整型/指针参数依次走 `%rdi, %rsi, %rdx, %rcx, %r8, %r9`，第 7 个起倒序压栈；`call` 执行前 `%rsp` 必须 16 字节对齐。
+> 2. **传参与 16 字节对齐铁律**：前 6 个整型 指针参数依次走 `%rdi, %rsi, %rdx, %rcx, %r8, %r9`，第 7 个起倒序压栈；`call` 执行前 `%rsp` 必须 16 字节对齐。
 > 3. **寄存器保存责任二分**：`%rbx, %rbp, %r12–%r15` 归被调用者保存（Callee-Saved），子函数要用就必须先压栈、返回前恢复；其余临时寄存器归调用者保存。
 > 4. **现代栈安全三板斧**：Stack Canary（金丝雀防写穿）、NX（栈页不可执行）、ASLR（地址随机化）。
 
@@ -104,7 +104,7 @@ flowchart TD
 | 寄存器 | 核心角色 | 保存责任方 | 工程关联 |
 | :--- | :--- | :--- | :--- |
 | `%rax` | 返回值（64-bit） | Caller-Saved | 128-bit 返回值用 `%rdx:%rax` |
-| `%rdi, %rsi, %rdx, %rcx, %r8, %r9` | 第 1–6 个整型/指针参数 | Caller-Saved | 浮点参数独立走 `%xmm0`–`%xmm7` |
+| `%rdi, %rsi, %rdx, %rcx, %r8, %r9` | 第 1–6 个整型 指针参数 | Caller-Saved | 浮点参数独立走 `%xmm0`–`%xmm7` |
 | `%r10, %r11` | 临时寄存器 | Caller-Saved | `syscall` 会破坏 `%rcx` 和 `%r11` |
 | `%rbx, %rbp, %r12–%r15` | 跨调用持久变量 | **Callee-Saved** | 有栈协程切换只需保存这 6 个 + `%rsp` + `%rip` |
 | `%rsp` | 栈顶指针 | **Callee-Saved** | `call` 前必须 16 字节对齐（满足 SSE `movaps`） |
@@ -139,35 +139,42 @@ flowchart TD
 
 ---
 
-## 本章用到的头文件、系统调用与命令参数速查
+## 本章用到的头文件、系统调用与命令参数拆解
 
-### 头文件与 C++/POSIX 接口速查表
+> 基础接口与命令参数可参阅 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] [[09_Linux高频命令参数与POSIX系统调用API速查手册]]。
 
-| 符号 / 接口 | 所属头文件（版本/平台） | 作用、关键参数与返回值（含失败/`-1`/`errno`） | 同族高频用法与避坑 |
-| :--- | :--- | :--- | :--- |
-| `uintptr_t` / `uint8_t` | `<cstdint>`（C++11，跨平台） | `uintptr_t` 可无损存放对象指针转换成的无符号整数，用于做字节差值与取模对齐检查 | 不可直接对指针做 `% 16`，必须先 `reinterpret_cast<uintptr_t>(ptr)` |
-| `std::strcpy(dst, src)` | `<cstring>`（C++98，跨平台） | 从 `src` 复制到 `dst` 直至遇到 `'\0'`，**不检查目标容量**，返回 `dst` | 实验 2 刻意演示栈溢出；生产代码禁用，改用 `std::string`/`std::snprintf` |
-| `std::snprintf(buf, n, fmt, ...)` / `std::fputs` | `<cstdio>`（C++98，踩坑修复提及） | 最多向 `buf` 写入 `n-1` 字节并保证 `'\0'` 结尾；返回应写长度（不含 `'\0'`），编码错返回负值 | `printf(user_input)` 有格式化字符串漏洞，务必固定格式串 `"%s"` 或 `"%.*s"` |
-| `std::string_view` / `std::to_string` | `<string_view>`（C++17）/ `<string>`（C++11） | 踩坑修复提及：`string_view` 是零拷贝只读切片；`to_string` 按值构造 `std::string` | 严禁返回局部 `char buf[32]` 指针，也严禁返回指向已销毁临时 `string` 的 `string_view` |
-| `__builtin_frame_address(0)` | GCC/Clang 内建（无需头文件） | 返回当前函数栈帧基址指针（`%rbp`），`0` 表示当前帧 | 若编译器开启 `-fomit-frame-pointer` 可能失真，实验需显式加 `-fno-omit-frame-pointer` |
-| `__builtin_return_address(0)` | GCC/Clang 内建（无需头文件） | 返回当前函数的返回地址（压在栈上的 Caller 下一条指令地址） | 传入非 0 层级在优化后可能崩溃，一般只用 `0` |
-| `alignas(16)` | C++11 关键字（无需头文件） | 强制变量/结构体按 16 字节边界对齐（满足 SSE `movaps` 等指令要求） | 配合 `std::uintptr_t(addr) % 16 == 0` 验证；对齐值必须是 2 的幂 |
-| `volatile` | C++98 关键字（无需头文件） | 禁止编译器把 `local_var` 优化进寄存器或删掉看似无用的栈读写 | **不是**线程同步原语（不保证原子性与内存序），仅用于观测真实栈地址/防优化 |
-| `std::exit` / `abort`（概念对照） | `<cstdlib>`（C++98，跨平台） | 栈金丝雀校验失败时由 `__stack_chk_fail` 触发异常中止（`SIGABRT`） | 与 `_exit` 区别见 [[CSAPP-08_异常控制流中断进程与Linux信号安全]] |
-| `std::cout` | `<iostream>`（C++98，跨平台） | 标准输出流，打印帧指针、栈参地址差与对齐检查结果 | 配合 `static_cast<const void*>` 打印 `uint8_t*` 地址而非当字符输出 |
+### `uintptr_t` `uint8_t`（`<cstdint>`）
 
-### 命令与参数拆解表
+`uintptr_t` 可无损存放对象指针转成的无符号整数，用于字节差值与取模对齐检查（C++11，跨平台）。不能直接对指针做 `% 16`，必须先 `reinterpret_cast<uintptr_t>(ptr)`。
 
-| 命令 / 参数 | 作用与关键说明 |
-| :--- | :--- |
-| `mkdir -p ~/cs-lab/csapp-04 && cd ~/cs-lab/csapp-04` | `mkdir -p` 递归创建目录；`&&` 表示前一条退出码为 `0` 才执行后面的 `cd` |
-| `g++ -std=c++20 -O1/-O2 -g -fno-omit-frame-pointer -fstack-protector-strong src.cpp -o out` | `-O1`：基础优化但不像 `-O2` 那样激进做尾递归消除；`-g`：保留调试符号便于反汇编关联函数名；`-fno-omit-frame-pointer`：强制保留 `%rbp` 帧指针链表（便于栈回溯与火焰图）；`-fstack-protector-strong`：对含局部数组/取栈地址的函数插入 Stack Canary 守卫 |
-| `objdump -d -C exp2 \| grep -A 25 "<copy_name"` | 反汇编并 demangle 符号后，提取 `<copy_name` 入口及后 25 行以定位 `%fs:0x28` 金丝雀校验与 `__stack_chk_fail@plt` |
-| `ulimit -s`（正文提及） | Shell 内建命令，查看/设置当前进程默认线程栈大小上限（Linux 通常 `8192` KB） |
-| `-mno-red-zone`（拓展提及） | 编译内核/驱动时禁用 `%rsp` 下方 128B 红区，防止硬件中断压栈覆写临时局部变量 |
-| `-D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now`（踩坑提及） | `_FORTIFY_SOURCE=2` 在编译期/运行期增强 `strcpy`/`memcpy` 等边界检查；`-Wl,...` 将参数透传给链接器开启 Full RELRO 只读 GOT |
+### `std::strcpy` 与 `std::snprintf`（`<cstring>` `<cstdio>`）
 
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
+- `std::strcpy(dst, src)`：复制到 `'\0'` 为止，**不检查容量**（实验 2 刻意演示栈溢出；生产禁用）。
+- `std::snprintf(buf, n, fmt, ...)`：最多写 `n-1` 字节并保证 `'\0'` 结尾，返回应写长度，编码错返回负值。格式化字符串务必固定为 `"%s"` `"%.*s"`，避免格式化漏洞。
+
+### `std::string_view` `std::to_string`（`<string_view>` `<string>`）
+
+`string_view`（C++17）是零拷贝只读切片，`to_string`（C++11）按值构造 `std::string`。严禁返回局部 `char buf[32]` 的指针或指向已销毁临时 `string` 的 `string_view`。
+
+### 栈帧与对齐相关内建及关键字
+
+- `__builtin_frame_address(0)`：返回当前栈帧基址指针 `%rbp`（GCC Clang 内建，实验需配 `-fno-omit-frame-pointer`）。
+- `__builtin_return_address(0)`：返回当前函数的返回地址（非 0 层级优化后易崩）。
+- `alignas(16)`：强制按 16 字节边界对齐（C++11，对齐值须为 2 的幂）。
+- `volatile`：阻止把 `local_var` 优化进寄存器；**不是**线程同步原语。
+
+### `std::exit` `abort` 与 `std::cout`
+
+栈金丝雀校验失败时由 `__stack_chk_fail` 触发异常中止（`SIGABRT`），与 `_exit` 的区别见 [[CSAPP-08_异常控制流中断进程与Linux信号安全]]。用 `std::cout` 打印 `uint8_t*` 地址时先转 `static_cast<const void*>`，避免被当成 C 字符串输出。
+
+### 本章编译与安全选项
+
+- `mkdir -p ~/cs-lab/csapp-04 && cd ~/cs-lab/csapp-04`：创建目录，成功后进入。
+- `g++ -std=c++20 -O1 -g -fno-omit-frame-pointer -fstack-protector-strong src.cpp -o out`：`-O1` 避免激进尾递归消除；`-g` 保留调试符号；`-fno-omit-frame-pointer` 保留 `%rbp` 链表；`-fstack-protector-strong` 插入 Stack Canary 守卫。
+- 管道 `objdump -d -C exp2` + `grep -A 25 "<copy_name"`：定位 `%fs:0x28` 金丝雀校验与 `__stack_chk_fail@plt`。
+- `ulimit -s`：查看设置进程默认线程栈上限（Linux 通常 `8192` KB）。
+- `-mno-red-zone`：编译内核驱动时禁用 `%rsp` 下方 128B 红区。
+- `-D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now`：增强边界检查并开启 Full RELRO 只读 GOT。
 
 ---
 
@@ -343,7 +350,7 @@ objdump -d -C exp2 | grep -A 25 "<copy_name"
 
 ## 四、高频踩坑逐个排雷
 
-### 4.1 踩坑 1：使用无长度限制 API（`gets`/`strcpy`/`printf(buf)`）写栈缓冲
+### 4.1 踩坑 1：使用无长度限制 API（`gets` `strcpy` `printf(buf)`）写栈缓冲
 
 ```diff
 - // ❌ 输入超长直接踩穿 Canary / 返回地址；printf(buf) 还存在格式化字符串读写漏洞
@@ -421,7 +428,51 @@ objdump -d -C exp2 | grep -A 25 "<copy_name"
 
 - [ ] 能脱稿画出 x86-64 栈帧从高地址到低地址的完整坐标布局（Arg7+ -> RetAddr -> Saved RBP -> Canary -> Local Buf）。
 - [ ] 已本地运行 `exp1_frame_args.cpp` 和 `exp2_canary_demo.cpp`，验证栈向低地址生长、第 7/8 参数相距 8 字节及 Canary 拦截效果。
-- [ ] 能向他人讲清 Caller-Saved / Callee-Saved 划分、16B 对齐原因及 Canary + NX + ASLR + ROP 的攻防关系。
+- [ ] 能向他人讲清 Caller-Saved Callee-Saved 划分、16B 对齐原因及 Canary + NX + ASLR + ROP 的攻防关系。
+
+## 本章高频基础八股问答
+
+> [!note] 脱稿检索建议：先合上正文看着问题口述或写下要点，再点开折叠核对“一句话结论 → 原理解释 → 常见误区”。
+
+### 1. [基础必答] x86-64 一次完整的函数调用和返回时，`call`、`push %rbp`、`mov %rsp, %rbp` 与 `ret` 各自做了什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：`call` 压入返回地址并跳转；序言保存旧栈底并建立新栈底；`ret` 弹出返回地址并跳回调用点继续执行。
+> - **原理解释**：调用前 `call func` 等价于“把下一条指令地址（`%rip`）压栈，然后把 `%rip` 设为 `func` 入口”；被调函数序言 `push %rbp` 保存上层帧基址、`mov %rsp, %rbp` 定位当前帧基址，再 `sub` 预留局部变量空间；返回时恢复 `%rsp` 和 `%rbp`，最后 `ret` 弹出返回地址赋给 `%rip`。
+> - **常见误区**：以为 `ret` 会自动清理局部变量和保存的 `%rbp`，实际上它只负责把栈顶 8 字节弹进 `%rip`。
+
+### 2. [易混辨析] 调用者保存寄存器（Caller-Saved）与被调用者保存寄存器（Callee-Saved）有什么区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Caller-Saved 在调用别的函数前由调用方自己决定要不要备份（被调函数可随意改）；Callee-Saved 由被调函数负责进门备份、出门原样恢复。
+> - **原理解释**：在 x86-64 System V ABI 中，`%rbx` `%rbp` `%r12` 到 `%r15` 是 Callee-Saved，适合存放跨函数调用还要继续用的值；其余如 `%rax` `%rcx` `%rdx` `%rsi` `%rdi` `%r8` 到 `%r11` 是 Caller-Saved，短寿命临时值放这里无需额外压栈。
+> - **常见误区**：误以为所有寄存器都要在函数入口全部压栈保存，造成无谓的内存读写开销。
+
+### 3. [基础必答] 什么是栈缓冲区溢出？它为什么能够劫持程序的控制流？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：向栈上的定长数组写入超长数据时，越界字节会向高地址覆写保存的 `%rbp` 和返回地址，在 `ret` 时把 CPU 引向恶意地址。
+> - **原理解释**：栈向低地址生长，而数组写入通常向高地址推进，两者方向相反。如果使用不检查长度的函数（如 `<cstdio>` 中已废除的 `gets`，应改用带长度上限的 `fgets` 或 `snprintf`），多出的字节就会覆盖紧邻其上的栈帧管理数据。
+> - **常见误区**：以为缓冲区溢出只会改坏某个无关的局部变量值，忽略了返回地址本身就明晃晃地躺在栈帧上方。
+
+### 4. [机制追问] 现代操作系统和编译器提供的 Stack Canary、NX DEP 与 ASLR 三道防线分别防什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：Canary 防栈溢出篡改返回地址，NX 防栈上数据被当指令执行，ASLR 防攻击者硬编码跳转目标地址。
+> - **原理解释**：Canary 在局部变量和返回地址之间放一个随机金丝雀值，函数返回前校验它是否被改动；NX（不可执行页）利用页表权限位禁止 CPU 取指执行栈和堆；ASLR 在每次启动进程时随机化栈、堆与动态库的加载基址。三者常叠加启用。
+> - **常见误区**：以为只要开启了其中一项就彻底免疫漏洞，实际上工程上需要编译参数、OS 内核与安全编码多层配合。
+
+### 5. [机制追问] 为什么 x86-64 ABI 要求在执行 `call` 指令前，栈指针 `%rsp` 必须满足 16 字节对齐？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开标准回答与常见误区
+> - **一句话结论**：为了满足 SSE 等 SIMD 向量指令（如 `movaps`）对 16 字节内存对齐的硬件要求，避免触发段错误或性能退化。
+> - **原理解释**：`movaps` 操作未 16 字节对齐的栈地址时会直接触发硬件通用保护异常（Linux 下表现为 `SIGSEGV`）。因此 ABI 规定 `call` 之前 `%rsp % 16 == 0`；执行 `call` 压入 8 字节返回地址后，被调函数入口处恰好满足 `%rsp % 16 == 8`，再 `push %rbp`（8 字节）又回到 16 字节对齐。
+> - **常见误区**：手写汇编或协程栈切换时随便分配一块地址赋给 `%rsp`，忘记按 16 字节对齐，结果一调用 `printf` 就崩溃。
 
 <!-- cs-navigation-start -->
 ---
