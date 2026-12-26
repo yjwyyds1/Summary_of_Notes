@@ -23,367 +23,302 @@ tags:
   - lifetime
 ---
 
-# CPP-12　用 string_view 拆一条消息
+# CPP-12：`std::string_view` 零拷贝切片与悬垂铁律
 
-第 15 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-13](<CPP-13_std_span连续内存视图与读写边界.md>)
-
-**学完要能做到**　区分拥有字符、借用字符和协议要求的零结尾。
-
-**先修**　[CPP-07 用字符串和动态数组保留多笔记录](<CPP-07_string与vector实操及无符号size下溢.md>) · [CPP-10 空指针、别名与只读边界](<CPP-10_指针引用与const三层只读边界.md>) · [CPP-11 地址还在，对象还在吗](<CPP-11_四大存储期与vector扩容引用失效.md>)
-
-## 先解决一个问题
-
-输入是一整行 ABC,105。你只想检查逗号左边的品种。如果每看一个字段都制造新的字符串，可能产生不必要的复制。能否告诉函数从原文的哪一个字符看起，以及最多看几个字符？这就是视图的核心。它省去了字段字符的复制，同时把保活责任留给了保存原文的人。
-
-### 先手算一条合法切片
-
-原文从零开始编号，A、B、C 位于 0、1、2，逗号在 3。对 string_view 调用 find 得到分隔点，再调用 substr(0,3)，返回的视图只覆盖前三个字符。data() 指向 A，size() 等于 3。data()[3] 在这个例子的原字符串中碰巧是逗号，接口却只承诺视图内的范围。把 data() 交给寻找零结尾的旧函数，它可能把逗号和后续价格也读进去。需要独立零结尾时显式构造 string。
-
-### 两种 substr 的返回值会改变寿命
-
-看表达式归属哪个类型。对 std::string 调用 substr 通常得到新的拥有型字符串。把这个临时结果直接赋给 string_view，语句结束后新的字符串就会消失。对指向稳定原文的 string_view 调用 substr，结果仍然借用原文。即便写法只差一次转换，前者借用临时副本，后者借用长期存在的源。画图时把原文、可能产生的临时字符串、返回的视图画成三个对象。
-
-## 跟踪一次执行
-
-```mermaid
-flowchart LR
-    N0["原串 ABC,105"] --> N1["定位分隔符"] --> N2["借用前三字节"] --> N3["复制一份再对照"]
-```
-
-| 内容 | 查找或切片结果 | 接口解释 |
-| --- | --- | --- |
-| ABC,105 | 分隔点3 | 品种ABC |
-| ,105 | 分隔点0 | 空品种拒绝 |
-| ABC | 找不到分隔符 | 拒绝 |
-| ABC,105改首字符 | 视图仍指向原处 | 看到XBC |
-| 此前保存的独立副本 | 字符存储独立 | 仍为ABC |
-
-### 对照代码读懂每一步
-
-std::string 的 substr 通常得到拥有字符的新字符串，string_view 的 substr 得到另一个视图。最容易写错的是函数返回 string_view，却直接 return 原字符串.substr(...)，此时临时字符串会销毁。先把参数作为视图再切片才能借原字符。调用方若还要反复用 getline 覆盖同一个缓冲区，跨行保存的字段要及时转成自己的字符串。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 头文件与 C++ 标准库接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::string_view` 常用全家桶 | `<string_view>`（C++17） | 非拥有只读字符视图（常见 16B：指针 + 长度，宜**按值传参**）；`.find(ch, pos)` 找不到返回 `npos`、`.substr(pos, count)` 返回 **O(1) 子视图**（不拷贝）、`.remove_prefix(n)` 前移起点、`.remove_suffix(n)` 缩短长度、`.data()`/`.size()`/`.empty()`；**`starts_with`/`ends_with`（C++20）** | **核心大坑**：① `sv.data()` **不保证以 `'\0'` 结尾**，禁直接传 `printf("%s", sv.data())` 或 C API；② 先判 `pos == npos` 再做 `pos + 1`（防无符号回绕）；③ 绝不要 `return local_str.substr(...)` 作为 `string_view` |
-| `std::string` 对照成员 | `<string>`（C++98） | 拥有型字符串；`std::string owned(view)` 显式拷贝为独立零结尾字符串；`.append(n, ch)` 追加字符（可能触发堆扩容） | **`std::string::substr` 返回新 `std::string` 临时对象**，直接赋给 `string_view` 语句结束即悬垂；长寿命存储请转 `std::string` |
-| `std::from_chars(first, last, val)` / `std::errc` | `<charconv>`（C++17） | 零堆分配、不受 locale 影响的区间数字解析；返回 `{ptr, ec}` 结构体（`ec == std::errc{}` 表无错） | 须同时校验 `ec == std::errc{}` **且** `ptr == last` 才能证明整段切片都是合法整数；同族 `std::to_chars` |
-| `std::printf("%.*s", len, ptr)` | `<cstdio>`（C++98） | C 格式化打印；`%.*s` 用前一个 `int` 实参精确限制最大打印字节数，不依赖 `'\0'` | 传 `static_cast<int>(sv.size()), sv.data()` 安全打印无零结尾切片 |
-| `std::ptrdiff_t` / `std::cout` / `assert` | `<cstddef>` / `<iostream>` / `<cassert>` | 有符号指针差值类型（实验 1 算字节偏移） / 标准输出 / 运行期断言 | 仅允许在**同一数组/缓冲区**内对指针做减法 |
-
-### 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
-| --- | --- | --- |
-| `g++ -std=c++20 -Wall -Wextra -Wpedantic` | 启用 C++20（`starts_with` 必需；`<string_view>` 与 `<charconv>` 最低需 C++17）及严格告警 | GCC 13+ / Clang 11+ / MSVC 19.20+ 均支持 `<charconv>` |
-| `-g -O1 -fsanitize=address,undefined` | 调试行号 + 轻量优化（官方推荐配 ASan）+ 地址/未定义行为消毒器 | 实验 3 用来抓捕 `text.append()` 扩容后仍读 `sv[0]` 的 `heap-use-after-free` |
-| `mkdir -p` / `cd` / `-o` / `./` | 递归建目录 / 切目录 / 指定输出名 / 运行当前目录程序 | 实验 3 预期非零异常退出并输出 ASan 报错栈 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <cassert>
-#include <string>
-#include <string_view>
-std::string_view symbol(std::string_view line) {
-    auto pos = line.find(',');
-    if (pos == line.npos || pos == 0)
-        return {};
-    return line.substr(0, pos); // 仍借用调用方的字符。
-}
-int main() {
-    // 不改变字符串长度，直接覆盖首字符，观察谁能看到这次写入。
-    std::string line = "ABC,105";
-    auto view = symbol(line);
-    std::string owned(view);
-    line[0] = 'X';
-    assert(view == "XBC" && owned == "ABC");
-    assert(symbol("ABC").empty() && symbol(",105").empty());
-}
-```
-
-本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
-
-### 从同步解析走向异步处理
-
-如果解析函数只在调用期间读取品种，按值传一份 view 就足够表达借用。若要把结果送进队列，下一轮 getline 可能已复用同一字符串，队列即使没有悬空也可能读到下一条消息。可将必要字段复制为字符串，或者让任务持有整份不可变消息并保存字段偏移。不要把常见的指针加长度实现当成固定字节数承诺。
-
-### 为什么查找结果要在加一前判断
-
-find 失败返回 npos，这是一个特殊的无符号值。先写 pos+1 再检查可能让位置回绕到零，错误输入看似被当成整个字段接受。先分开处理找不到、第一位和最后一位三种情况，再做切片。本课只解析品种，右侧数量是否合法交给下一层。
-
-### 逐条判断何时只能借用
-
-| 来源 | 使用范围 | 保存策略 |
-| --- | --- | --- |
-| 字符串字面量 | 底层字符具有静态存储期 | 直接保存视图通常可行 |
-| 调用者的 string | 受所有者和修改操作限制 | 同步解析可借用，长期保存另行复制 |
-| 临时 string | 一般只到完整表达式结束 | 可在本次同步调用中用，禁止事后解引用 |
-| 复用的接收缓冲区 | 下一次写入可能改变内容或存储 | 离开当前消息之前复制需要留下的字段 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“const string_view 能否保证别人不改内容？” 再挑下面的实验验证。
-
-### 到其他章节验证
-
-以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
-
-- [P118 适配器错误边界](<../08_第三方库实训/P118_适配器错误边界.md#P118>)　从借用视图向外部库传字符串前，先写清对方是否保存数据、是否要求零结尾以及错误怎样返回。 完成主线后按项目需要选做。
-
-## 合上代码做一次复盘
-
-**面试问题**　const string_view 能否保证别人不改内容？
-
-> [!tip]- 回答与理由
-> 视图限制经它读取的接口，不封锁底层拥有者。示例修改一个已存在字符，不更换存储，所以借用会看到新字符。若源执行可能失效的操作，必须按该操作的有效性规则处理，不能因为地址看上去没有变化就继续使用。
-
-**独立练习**　实现拆分第二个字段的函数，处理缺逗号、空字段和多余逗号。要求接受 ABC,105，拒绝 ABC, 与 ABC,1,2，再保存一份跨下一轮读取仍然不变的品种。。
-
-> [!success]- 验收与解法
-> 在第一次查找到逗号后再从下一位置寻找第二个逗号。未找到第二个且后缀非空才继续。函数返回的视图只用于本轮，进入下一次读取前构造 string 副本。检查旧副本与新消息同时存在时内容是否独立。
-
-**下一步**　[CPP-13 用 span 把地址和长度一起交给算法](<CPP-13_std_span连续内存视图与读写边界.md>)。下一课要解决的问题是如何为不同连续容器写一个只读算法，判断可写性和切片前提。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-18 std::move 到底改变了什么](<../03_RAII、面向对象与多态底层机制/CPP-18_左右值分类移动构造与std_move真相.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-> [!warning] 反例隔离
-> 第三个实验刻意在失效后访问视图。先做静态推演，勿把反例放进正常程序。
-
-下面我们把所有实验拆成 **3 个短小独立的单概念程序**，每做一步只执行一条命令并读懂它的输出。
-
-### 3.0 准备实验工作目录
-
-**步骤 1**：创建本课专属实验目录。
-
-```bash
-mkdir -p ~/cs-lab/cpp-12
-```
-
-- `mkdir`：创建目录命令。
-- `-p`：若上级目录 `~/cs-lab` 尚不存在，自动一并创建且目录已存在时不报错。
-
-**步骤 2**：进入刚刚创建的目录。
-
-```bash
-cd ~/cs-lab/cpp-12
-```
-
-- `cd`：切换当前 Shell 工作目录到 `~/cs-lab/cpp-12`，后续源码和编译产物都放在这里。
+> [!abstract] 本课定位
+> - **核心目标**：彻底掌握 C++17 `std::string_view` 的指针加长度底层模型、与 `std::string` 的本质差别、常用高频切片与解析 API（含 `std::from_chars` `std::to_chars`）、`C++17` 与 `C++20` 接口边界，以及笔面试最高频的悬垂与无 `'\0'` 陷阱。
+> - **先修**：[[CPP-07_string与vector实操及无符号size下溢]] · [[CPP-10_指针引用与const三层只读边界]] · [[CPP-11_四大存储期与vector扩容引用失效]]
+> - **课程地图**：[模块 README](<../README.md>) ｜ **上一课**：[[CPP-11_四大存储期与vector扩容引用失效]] ｜ **下一课**：[[CPP-13_std_span连续内存视图与读写边界]]
 
 ---
 
-### 3.1 实验 1：验证 16 字节布局与 $O(1)$ 零拷贝偏移
+## 一、为什么需要 `std::string_view`？
 
-新建文件 `exp1_zero_copy.cpp`，重点验证两件事：`string_view` 大小确实为 16 字节，且切片后的 `data()` 指针精确落在原串内存内部。
+假设函数要读取一个配置键或消息前缀，如 `"ABC,105"` 左边的 `"ABC"`。如果形参写成 `const std::string&`，调用方一旦传入字面量 `"ABC,105"` 或字符数组切片，编译器就必须在后台构造一个临时 `std::string`，超长时还要触发堆内存分配与释放。
+
+`std::string_view`（定义于 `<string_view>`，**C++17** 起）解决的正是这个问题：它只是一个**不拥有内存的只读观察窗口**，内部只存两样东西：
+
+- **起始指针** `const char* data_`（8 字节，64 位平台）
+- **有效长度** `std::size_t size_`（8 字节，64 位平台）
+
+常见 64 位实现下 `sizeof(std::string_view) == 16` 字节，传参直接走寄存器，所以工程惯例是**按值传递 `std::string_view sv`**，无需再写 `const std::string_view&` 多一次间接寻址。
+
+```mermaid
+flowchart TD
+    A["原串 buffer: 'A' 'B' 'C' ',' '1' '0' '5' '\\0'"] --> B["view1 = 'ABC,105' (ptr=0, len=7)"]
+    B --> C["view2 = view1.substr(0, 3) (ptr=0, len=3)"]
+    C --> D["view2.data() 指向 'A'，末尾后一字节是 ',' 而非 '\\0'"]
+    D --> E["底层字符被修改或扩容释放，view2 立刻受影响或悬垂"]
+```
+
+记住一条核心分工：
+
+- **拥有型（Owner）**：`std::string` 负责申请、增长、释放字符内存，并保证 `c_str()` 以 `'\0'` 结尾。
+- **借用型（View）**：`std::string_view` 只借看一段连续字符，不拷贝、不释放、**不保证末尾有 `'\0'`**，保活责任完全在调用方。
+
+---
+
+## 二、常用高频接口全解（C++17 与 C++20 标注）
+
+### 1. 构造、长度查询与按值传参
+
+- `std::string_view{}`：默认构造为空视图，`empty()` 为 `true`，`size()` 为 `0`，**`data()` 可能是 `nullptr`**。
+- `std::string_view{"hello"}`：直接绑定字符串字面量（静态存储期，程序全程有效，安全）。
+- `std::string_view{ptr, len}`：显式指定起点指针与字符数，适合不以 `'\0'` 结尾的字节缓冲区。
+- `size()` 与 `empty()`：返回视图内 `char` 的数量（UTF-8 中文字符通常占多个 `char`）及是否为空。
+
+### 2. `O(1)` 零拷贝切片三剑客：`substr` `remove_prefix` `remove_suffix`
+
+这三个操作都**不修改原字符串，也不申请内存**，仅移动视图自己的起点指针与长度：
+
+- `sv.substr(pos, count)`：返回新视图，`O(1)`；若 `pos > sv.size()` 抛出 `std::out_of_range`（`<stdexcept>`）。
+- `sv.remove_prefix(n)`：视图起点后移 `n` 字节、长度减 `n`；要求 `n <= sv.size()`。
+- `sv.remove_suffix(n)`：视图长度减 `n`；要求 `n <= sv.size()`。
+
+**对比坑点**：`std::string::substr` 的复杂度是 **`O(len)`**，会造出全新 `std::string` 副本；`std::string_view::substr` 才是 `O(1)` 切片。
+
+### 3. 查找与前后缀判断
+
+- `sv.find(',')`：返回首个匹配下标，找不到返回 `std::string_view::npos`（无符号最大值）。
+  - **易错点**：计算 `pos + 1` 前必须先判 `pos != std::string_view::npos`，否则 `npos + 1` 会无符号回绕成 `0`。
+- `sv.starts_with(prefix)` `sv.ends_with(suffix)`：**C++20** 新增（C++17 不可用），返回 `bool`。
+- `sv.contains(sub)`：**C++23** 才加入，C++20 下直接调用会编译失败。
+
+### 4. 需要独立保存或传给 C 接口时的安全出口
+
+- **转为独立副本**：`std::string owned{sv};`（需要 `<string>`）。跨线程、入队列、或下一次循环要复用接收缓冲区时，必须复制成 `std::string`。
+- **按长度传给 `printf`**：`std::printf("%.*s", static_cast<int>(sv.size()), sv.data());`（需要 `<cstdio>`）。空视图或长度超 `int` 上限时需先做检查，**绝不能**写 `std::printf("%s", sv.data())`。
+
+### 5. 高性能零分配数值转换：`std::from_chars` 与 `std::to_chars`（C++17 `<charconv>`）
+
+解析协议字段中的整数时，`<charconv>` 的 `std::from_chars` 不依赖 locale、不堆分配、不抛异常，比 `std::stoi` 更快更可控：
 
 ```cpp
-// exp1_zero_copy.cpp — 验证 16B 大小与 O(1) 零拷贝切片偏移
-#include <cstddef>      // 提供 std::ptrdiff_t
-#include <iostream>     // 提供 std::cout
-#include <string>       // 提供 std::string
-#include <string_view>  // 提供 std::string_view
+#include <charconv>      // std::from_chars std::to_chars
+#include <cstddef>       // std::size_t
+#include <iostream>      // std::cout
+#include <string_view>   // std::string_view
+#include <system_error>  // std::errc
 
-// 按值传递 std::string_view（直接走寄存器，不加 const &）
+int main() {
+    // 1. 解析整数：区间为左闭右开 [first, last)，无需 '\0' 结尾
+    std::string_view field{"105"};
+    int price = 0;
+    auto [end_ptr, ec] = std::from_chars(field.data(),
+                                         field.data() + field.size(),
+                                         price);
+    // 必须同时检查两项：
+    //   ec == std::errc{}               -> 无格式错误或溢出
+    //   end_ptr == field.data() + size  -> 整段字符都被消费（拒绝 "105abc"）
+    bool ok = (ec == std::errc{}) && (end_ptr == field.data() + field.size());
+    std::cout << "parse ok=" << ok << " price=" << price << '\n';
+
+    // 2. 写整数到栈缓冲区：不自动补 '\0'，必须检查 ec（空间不足报 value_too_large）
+    char buf[16]{};
+    auto res = std::to_chars(buf, buf + sizeof(buf), 2048);
+    if (res.ec == std::errc{}) {
+        std::string_view text{buf, static_cast<std::size_t>(res.ptr - buf)};
+        std::cout << "formatted=" << text << '\n';
+    }
+    return 0;
+}
+```
+
+输出：
+
+```text
+parse ok=1 price=105
+formatted=2048
+```
+
+---
+
+## 三、完整高频实战模板：零拷贝拆分消息字段
+
+下面是一个典型的行解析模板，把“只借用不复制、防御 `npos` 回绕、按需转拥有副本”串成一条线：
+
+```cpp
+#include <iostream>     // std::cout
+#include <string>       // std::string
+#include <string_view>  // std::string_view
+
+// 按值接收 string_view：无论传入字面量还是 std::string 都零拷贝
+// 返回的视图仍借用调用方传入的底层字符，调用方必须保证源活得更久
+constexpr std::string_view extract_symbol(std::string_view line) {
+    const auto pos = line.find(',');
+    // 先判 npos（防 pos+1 回绕）和空字段（pos == 0）
+    if (pos == std::string_view::npos || pos == 0) {
+        return {};
+    }
+    return line.substr(0, pos); // O(1)：只截短 len，不复制字符
+}
+
+// 去除 URL 协议头和路径（starts_with 为 C++20 接口；C++17 改用 substr 比较）
 constexpr std::string_view parse_host(std::string_view url) {
     constexpr std::string_view prefix{"https://"};
-    if (url.starts_with(prefix)) {         // C++20 前缀检查，不修改底层字符串
-        url.remove_prefix(prefix.size());  // O(1)：内部 ptr += 8, len -= 8
+    if (url.starts_with(prefix)) {
+        url.remove_prefix(prefix.size()); // O(1)：仅移动本地形参的起点与长度
     }
-    if (auto pos = url.find('/'); pos != std::string_view::npos) {
-        url = url.substr(0, pos);          // O(1)：仅把 len 截短到 pos
+    if (const auto slash = url.find('/'); slash != std::string_view::npos) {
+        url = url.substr(0, slash);
     }
     return url;
 }
 
 int main() {
-    std::string url{"https://example.org/docs/index.html"};
-    std::string_view host = parse_host(url);
+    std::string line{"ABC,105"};
+    std::string_view view = extract_symbol(line); // 借用 line 内部前 3 字节
+    std::string owned{view};                      // 独立拷贝，不再依赖 line
 
-    // 计算切片首地址与原串首地址的字节差，证明全程零拷贝
-    std::ptrdiff_t offset = host.data() - url.data();
-
-    std::cout << "sizeof(string_view) = " << sizeof(std::string_view) << " bytes\n";
-    std::cout << "parsed host         = " << host << '\n';
-    std::cout << "pointer offset      = " << offset << " bytes\n";
+    // 只改内容不触发扩容时，view 指针仍有效，会立刻看到新字符 'X'
+    line[0] = 'X';
+    std::cout << "view=" << view << " owned=" << owned << '\n';
+    std::cout << "host=" << parse_host("https://example.org/docs/index.html") << '\n';
     return 0;
 }
 ```
 
-**步骤 1**：编译实验 1 代码。
-
-```bash
-g++ -std=c++20 -Wall -Wextra -Wpedantic exp1_zero_copy.cpp -o exp1_zero_copy
-```
-
-- `g++`：GNU C++ 编译器。
-- `-std=c++20`：启用 C++20 标准（本实验用到了 C++20 的 `starts_with`）。
-- `-Wall -Wextra -Wpedantic`：开启基础警告、扩展警告及严格 ISO C++ 合规检查。
-- `-o exp1_zero_copy`：指定输出可执行文件名为 `exp1_zero_copy`。
-
-**步骤 2**：运行实验 1 可执行文件。
-
-```bash
-./exp1_zero_copy
-```
-
-- `./exp1_zero_copy`：运行当前目录下的可执行程序。
-
-预期输出与字段解读：
+输出：
 
 ```text
-sizeof(string_view) = 16 bytes
-parsed host         = example.org
-pointer offset      = 8 bytes
+view=XBC owned=ABC
+host=example.org
 ```
 
-- `sizeof(string_view) = 16 bytes`：64 位系统下 1 个指针（8B）+ 1 个长度（8B），共 16 字节。
-- `pointer offset = 8 bytes`：`"https://"` 刚好 8 个字符，证明 `host.data()` 直接指向原 `url` 缓冲区第 8 个下标处，**完全没有申请新内存**。
+> [!note] 因果追问：`const std::string_view` 能保证别人不改底层字符吗？
+> 不能。`const` 只限制你不能修改视图自身（如不能调 `remove_prefix` 重定向视图），也不让你经由视图写字符；但它**封锁不了原拥有者**（如上例的 `line[0] = 'X'`）。
 
 ---
 
-### 3.2 实验 2：揭露无 `\0` 真相与安全 C 打印 / `from_chars`
+## 四、四大悬垂与误用铁律（笔试读代码找 Bug）
 
-新建文件 `exp2_no_null_term.cpp`，亲眼观察切片末尾后面其实紧挨着原串字符，并用安全方式打印及提取整数。
+以下 4 类代码**往往能通过编译，甚至偶尔“碰巧输出正确”**，但全部属于未定义行为或严重隐患：
+
+### 案例 1：绑定临时 `std::string` 或 `std::string::substr`
 
 ```cpp
-// exp2_no_null_term.cpp — 验证切片无 '\0' 结尾，以及 %.*s 与 from_chars 安全用法
-#include <charconv>     // 提供 std::from_chars（零分配按区间解析数字）
-#include <cstdio>       // 提供 std::printf
-#include <iostream>     // 提供 std::cout
-#include <string>       // 提供 std::string
-#include <string_view>  // 提供 std::string_view
+// 错误写法 1：s1 + s2 产生临时 std::string，分号后立刻析构
+std::string s1 = "hello ", s2 = "world";
+std::string_view bad1 = s1 + s2; // 悬垂！string_view 不会延长临时对象寿命
 
-int main() {
-    std::string endpoint{"127.0.0.1:8080/api/v1"};
-    std::string_view view{endpoint};
+// 错误写法 2：std::string::substr 返回新临时 string
+std::string_view get_head_bad(const std::string& s) {
+    return s.substr(0, 3); // 致命悬垂！返回的是临时 string 的视图
+}
 
-    // 切出 ":8080" 后的端口部分 "8080"
-    auto colon = view.find(':');
-    auto slash = view.find('/', colon);
-    std::string_view port_sv = view.substr(colon + 1, slash - colon - 1);
-
-    // 查看切片末尾紧挨着的下一个字节：它属于原串，并不是 '\0'！
-    char next_char = *(port_sv.data() + port_sv.size());
-    std::cout << "char right after port_sv: '" << next_char << "'\n";
-
-    // 安全写法 1：printf 使用 %.*s，将长度和指针成对传入
-    std::printf("safe printf : [%.*s]\n",
-                static_cast<int>(port_sv.size()), port_sv.data());
-
-    // 安全写法 2：使用 std::from_chars 在 [first, last) 闭开区间解析整数
-    int port = 0;
-    auto [ptr, ec] = std::from_chars(port_sv.data(),
-                                     port_sv.data() + port_sv.size(), port);
-    if (ec == std::errc{} && ptr == port_sv.data() + port_sv.size()) {
-        std::cout << "parsed port : " << port << '\n';
-    }
-    return 0;
+// 正确写法：先转视图再切片，或直接按值返回 std::string
+std::string_view get_head_ok(std::string_view s) {
+    return s.substr(0, 3); // 安全：借用调用方的字符
 }
 ```
 
-**步骤 1**：编译实验 2 代码。
-
-```bash
-g++ -std=c++20 -Wall -Wextra -Wpedantic exp2_no_null_term.cpp -o exp2_no_null_term
-```
-
-- 参数含义同实验 1，`<charconv>` 仅需 C++17 及以上即可支持，这里统一保持 `-std=c++20`。
-
-**步骤 2**：运行实验 2 可执行文件。
-
-```bash
-./exp2_no_null_term
-```
-
-预期输出与字段解读：
-
-```text
-char right after port_sv: '/'
-safe printf : [8080]
-parsed port : 8080
-```
-
-- `char right after port_sv: '/'`：证明 `port_sv.data()` 后面是原串中的 `'/'` 而非 `'\0'`；如果盲目调用 `std::printf("%s", port_sv.data())`，会把后面的 `/api/v1` 一起吐出来。
-- `ec == std::errc{} && ptr == ...`：`std::from_chars` 返回错误码 `ec` 和解析停止位置 `ptr`，两者同时满足才说明整段切片都是合法整数。
-
----
-
-### 3.3 实验 3：用 ASan 现场抓获“扩容悬垂”
-
-新建文件 `exp3_dangling_asan.cpp`，故意制造“底串扩容搬家后旧视图仍被读取”的悬垂现场，看 AddressSanitizer 如何第一时间报警拦截。
+### 案例 2：返回局部 `std::string` 转成的视图
 
 ```cpp
-// exp3_dangling_asan.cpp — 复现 string 扩容搬迁导致的 string_view 悬垂 UB
-#include <iostream>
-#include <string>
-#include <string_view>
-
-int main() {
-    // 1) 先构造一个足够长（避开栈内 SSO）在堆上分配的 string
-    std::string text(40, 'A');
-    std::string_view sv = text;  // sv 记录了旧堆地址和长度 40
-    std::cout << "before append, sv[0] = " << sv[0] << '\n';
-
-    // 2) 大幅追加触发堆扩容，旧堆内存块被释放！
-    text.append(200, 'B');
-
-    // 3) 危险操作：sv 仍指向已被释放的旧堆地址，下面这行会触发 ASan 报警！
-    std::cout << "after append, sv[0]  = " << sv[0] << '\n';
-    return 0;
+// 错误写法：local 在函数返回时销毁
+std::string_view bad_func() {
+    std::string local = "temp";
+    return local; // 悬垂指针 + 长度
 }
 ```
 
-**步骤 1**：开启调试符号与地址消毒器（ASan + UBSan）编译实验 3。
+### 案例 3：原 `std::string` 扩容或被覆盖
 
-```bash
-g++ -std=c++20 -g -O1 -fsanitize=address,undefined exp3_dangling_asan.cpp -o exp3_dangling_asan
+- `std::string text(40, 'A');` 超过 SSO 阈值后位于堆上。
+- `std::string_view sv = text;` 记录旧堆地址。
+- `text.append(200, 'B');` 触发扩容释放旧堆块。
+- 再读 `sv[0]` 就是 **`heap-use-after-free`**（可用 ASan 立即抓获）。
+- 同样，循环里用 `std::getline(in, buf)` 复用同一缓冲区时，跨轮次保存的字段必须转成 `std::string`。
+
+### 案例 4：把切片 `data()` 当 C 字符串传给旧接口
+
+```cpp
+std::string endpoint{"127.0.0.1:8080/api"};
+std::string_view port = std::string_view{endpoint}.substr(10, 4); // "8080"
+// port.data()[4] 其实是 '/' 而非 '\0'！
+// 错误：std::printf("%s\n", port.data());  // 会一路多打出 "/api"
+// 正确：std::printf("%.*s\n", static_cast<int>(port.size()), port.data());
 ```
 
-- `-g`：保留源码行号调试信息，让报错能精确指出问题发生在第几行。
-- `-O1`：在保持基本可读栈回溯的前提下启用轻量优化，是官方推荐搭配 ASan 的优化级别。
-- `-fsanitize=address,undefined`：同时启用 **AddressSanitizer（抓越界/释放后使用）** 和 **UndefinedBehaviorSanitizer（抓未定义行为）**。
+### 来源与保存策略速查表
 
-**步骤 2**：运行实验 3，观察 ASan 拦截结果（本步骤预期会异常退出）。
-
-```bash
-./exp3_dangling_asan
-```
-
-预期终端输出（关键片段）：
-
-```text
-before append, sv[0] = A
-=================================================================
-==12345==ERROR: AddressSanitizer: heap-use-after-free on address 0x...
-READ of size 1 at 0x... thread T0
-    #0 0x... in main exp3_dangling_asan.cpp:16
-```
-
-- `heap-use-after-free`：ASan 抓到程序试图读取已经被 `text.append()` 释放掉的旧堆区。
-- `exp3_dangling_asan.cpp:16`：精确指出了读取悬垂 `sv[0]` 的代码行号。
+| 字符来源 | 底层寿命 | 推荐策略 |
+| --- | --- | --- |
+| 字符串字面量 `"ABC"` | 静态存储期（全程有效） | 可直接长期保存 `string_view` |
+| 调用方持有的 `std::string` | 受拥有者修改与销毁控制 | 同步解析可借用，跨周期存储转 `string` |
+| 临时 `std::string`（如 `a + b`） | 当前完整表达式结束 | 仅限当次函数实参传递，禁存禁返 |
+| 复用的接收缓冲区 | 下一轮写入即覆写 | 本轮解析完前复制所需字段为 `string` |
 
 ---
+
+## 五、记忆锚点速记卡
+
+- **模型**：`string_view` = `const char*` + `size_t`，64 位下常为 16 字节，**按值传参**。
+- **不承诺**：不拥有内存、不负责释放、不延长临时对象寿命、**不保证 `'\0'` 结尾**。
+- **辨析**：`string::substr` 返回新串（`O(len)`）；`string_view::substr` 返回子视图（`O(1)`）。
+- **版本**：`string_view` `from_chars` 为 C++17；`starts_with` `ends_with` 为 C++20；`contains` 为 C++23。
+- **延伸阅读**：[P118 适配器错误边界](<../08_第三方库实训/P118_适配器错误边界.md#P118>) · [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [std::string_view 参考](https://en.cppreference.com/w/cpp/string/basic_string_view.html)
+
+---
+
+## 本章高频基础八股问答
+
+先合上正文口述要点，再展开核对，把薄弱题记进 0–3 分表里。
+
+### 1. [基础必答] `std::string_view` 底层保存了什么？相比 `const std::string&` 传参省掉了什么开销？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 底层只存一个只读指针 `const char*` 和一个长度 `std::size_t`（64 位常为 16B），不拥有内存。若形参是 `const std::string&`，传入字面量 `"hello"` 或字符切片时必须隐式构造临时 `std::string`（长串会堆分配）；`string_view` 则直接零拷贝传两个寄存器。
+
+### 2. [易混辨析] `std::string_view::data()` 与 `std::string::c_str()` 最大的区别是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `std::string::c_str()` 保证返回以 `'\0'` 结尾的 C 字符串；`std::string_view::data()` **不保证**末尾有 `'\0'`（切片后后面常紧挨原串其他字符），空视图的 `data()` 还可能为 `nullptr`。调用 C 接口应使用带长度的 API（如 `printf("%.*s", len, ptr)`）或先转为 `std::string`。
+
+### 3. [机制追问] 为什么 `std::string_view sv = s1 + s2;` 和 `return s.substr(0, 3);`（`s` 为 `const std::string&`）都是悬垂？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 两者右侧都产生了临时右值 `std::string`。与 `const std::string&` 不同，`std::string_view` **不会**延长临时对象寿命；语句结束或函数返回时临时串析构，视图立即指向已释放内存。应先转 `std::string_view` 再调用 `substr`。
+
+### 4. [基础必答] `std::string_view::substr` 与 `std::string::substr` 复杂度有何不同？`remove_prefix` 会修改原串吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `string_view::substr` 是 `O(1)`（仅改指针和长度）；`string::substr` 是 `O(len)`（分配并拷贝新串）。`remove_prefix` 只把视图自身的起点向后移、长度缩短，原字符串一字节未动。
+
+### 5. [易混辨析] `std::string_view` 传参该按值还是按 `const&`？`starts_with` `ends_with` `contains` 各自是哪个标准引入？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 推荐**按值传递**（两个机器字，直接走寄存器，少一次解引用）。`string_view` 本身是 **C++17**；`starts_with` `ends_with` 是 **C++20**；`contains` 是 **C++23**。
+
+### 6. [笔试必考] 用 `find` 找逗号并切片时，为什么必须先判 `npos` 再算 `pos + 1`？`std::from_chars` 为何要同时检查 `ec` 和 `ptr`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `npos` 是无符号最大值，直接做 `pos + 1` 会无符号回绕成 `0`，导致未找到时误把整串当成后续字段。`std::from_chars` 遇到 `"105abc"` 会成功解析出 `105` 并令 `ec == std::errc{}`，只有同时核对 `ptr == field.data() + field.size()` 才能确认整段都是合法数字。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 ## 学习记录
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
-
-- [ ] 能脱口而出 `std::string_view` 的指针加长度模型与本机大小与按值传参原因，在只读解析接口中替换掉多余的 `const std::string&`。
-- [ ] 已分别编译运行 `exp1_zero_copy.cpp`、`exp2_no_null_term.cpp` 与 `exp3_dangling_asan.cpp`，亲眼观察到偏移量 `8`、尾部非 `'\0'` 与 ASan 报错。
-- [ ] 能判断临时字符串是否覆盖视图的整个使用期，并在调用要求零结尾的接口前核对边界。
-
-## 规则依据
-
-[C++20 工作草案 N4861 · string.view.template](https://github.com/cplusplus/draft/blob/n4861/source/strings.tex#L4007)　核对要点为基本字符串视图指向连续字符序列。2026-12-15 对照草案源文件。书单供延伸阅读。
+- [ ] 能画清 `string_view` 指针加长度模型与按值传参原因，在只读参数中替代多余的 `const std::string&`。
+- [ ] 能一眼识别临时 `string`、`string::substr`、扩容搬迁、无 `'\0'` 传 C 接口这四类悬垂与越界坑。
+- [ ] 掌握 `std::from_chars` `std::to_chars` 双重校验写法及 `C++17` `C++20` `C++23` 接口版本边界。
 
 <!-- cs-navigation-start -->
 ---

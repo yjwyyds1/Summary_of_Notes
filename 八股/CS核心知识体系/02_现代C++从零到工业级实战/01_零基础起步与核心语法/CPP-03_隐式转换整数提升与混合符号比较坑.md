@@ -21,443 +21,294 @@ tags:
   - pitfall
 ---
 
-# CPP-03　整数提升与混合符号比较
+# CPP-03：隐式转换、整数提升与混合符号比较坑
 
-第 3 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-04](<CPP-04_运算符优先级陷阱短路与求值顺序.md>)
-
-**学完要能做到**　在计算之前预测表达式的类型，避免负数变成巨大正数。
-
-**先修**　[CPP-02 一个价格在程序里怎样表示](<CPP-02_变量类型字面量后缀与花括号防窄化.md>)
-
-## 先解决一个问题
-
-你拿到两笔行情，价格都是非负的，计算变化量时却可能出现负数。若把两个价格都存成 unsigned，103 减去 105 并不会得到所期待的有符号负二。有人把接收结果的变量改成 long long，现象依旧。关键要找出结果究竟在什么时候生成。
-
-### 按表达式树从里往外算
-
-在 long long delta = now - old 中，先由减号两边决定减法类型，形成结果后才会转换给 delta。若 now 和 old 都是 unsigned int，减法在该无符号域按模计算。以八位无符号数学模型为例，零的前一位是 255，103−105 落到 254。真实 unsigned int 的模数应由实现位宽决定。若换成两个八位小整数类型，还要先考虑整数提升，不能把这张八位环直接套到每个表达式上。
-
-### 小整数会先变成什么
-
-当 int 能表示某个小整数类型的全部值时，该类型在许多算术表达式中先提升为 int。常见平台上两个 unsigned char 相减就可能得到负的 int。完成提升后，混合符号还需寻找公共类型。若无符号类型的等级不低于有符号类型，后者通常转到相应无符号域；有符号类型等级更高且能容纳对方全部值时则可能保留有符号运算。因此“混合就一定变无符号”同样会误导。
-
-## 跟踪一次执行
-
-```mermaid
-flowchart LR
-    N0["103u 与 105u"] --> N1["选择运算类型"] --> N2["做减法"] --> N3["把结果交给变量"]
-```
-
-| 输入与操作 | 中间值或规则 | 结果 |
-| --- | --- | --- |
-| 103u减105u | 无符号域回绕 | 很大的无符号数 |
-| 先将两个受限价格转为long long | 有符号域做差 | 负二 |
-| 整数3除以2 | 商向零截断 | 1 |
-| 先把3转为double再除 | 浮点运算 | 1.5 |
-
-### 对照代码读懂每一步
-
-先看无符号运算的位宽。若有 32 个值位，模数为 4294967296，−2 对应 4294967294。改成 long long delta = now - old 仍是先按无符号做减法，再转给目标。static_cast 写在操作数处才会影响运算。这里用小输入，转换前已能证明两边都装得下。cmp_less 的两个参数写在括号里，用逗号隔开。把旧值改成 103 后，输出与末行原来的验收条件应同时更新。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 头文件与 C++ 标准库接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::cmp_less(a, b)` | `<utility>`（C++20） | 按数学大小精确比较任意两标准整数（支持有符号与无符号混比），返回 `bool` | 同族：`cmp_equal`、`cmp_not_equal`、`cmp_greater`、`cmp_less_equal`、`cmp_greater_equal`；**不支持 `char`/`bool`** |
-| `std::in_range<R>(t)` | `<utility>`（C++20） | 判断整数值 `t` 能否无损装入目标整数类型 `R`，返回 `bool` | 窄化转换（如 `int`→`uint8_t`）前的安全闸门；同样排除 `char`/`bool` |
-| `std::ssize(c)` | `<iterator>`（C++20，也被 `<vector>` 等间接引入） | 返回容器或数组的元素个数，类型为**有符号 `std::ptrdiff_t`** | 专治 `size()` 无符号下溢；倒序循环 `for (auto i = std::ssize(v) - 1; i >= 0; --i)` 对空容器安全跳过 |
-| `std::size_t` | `<cstddef>`（C++98） | 无符号大小/下标类型，能表示本平台最大对象字节数 | 与 `int` 混比易把负数变成巨大正数；`std::ptrdiff_t` 是对应有符号差值类型 |
-| `std::uint8_t` | `<cstdint>`（C++11） | 8 位无符号整数别名 | 算术运算前若 `int` 能容纳其全部值，会先**整数提升为 `int`**（`200+100=300` 不立即回绕） |
-| `std::is_same_v<T, U>` | `<type_traits>`（C++17） | 编译期类型相等判定（配合 `decltype` 和 `static_assert`） | 可在编译阶段铁证 `a + b` 确实提升为了 `int` |
-| `std::cout` / `std::boolalpha` | `<iostream>`（C++98） | `std::boolalpha` 让布尔值输出为 `true`/`false` 而非 `1`/`0` | **粘性操纵器**，如需切回数字 `1`/`0` 可用 `std::noboolalpha` |
-| `std::vector<int>` | `<vector>`（C++98） | 动态连续数组；`nums[idx]` 下标访问不做越界检查 | 索引前若用有符号 `i` 遍历，需 `static_cast<std::size_t>(i)` 消除 `-Wsign-conversion` 警告 |
-| `assert(cond)` | `<cassert>`（C++98，宏） | 未定义 `NDEBUG` 时验证条件为真 | 负数取模 `-7 % 3 == -1`（向零截断，余数与被除数同号）；环形索引需 `(r < 0 ? r + b : r)` |
-
-### 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑与说明 |
-| --- | --- | --- |
-| `g++ -std=c++20` | 启用 C++20（`std::cmp_less`、`std::in_range`、`std::ssize` 均要求 C++20） | C++17 下无法使用这三个函数 |
-| `-Wall -Wextra -Wpedantic` | 开启常用、额外及严格 ISO 标准告警 | `-Wall` **不完全包含**符号隐式转换告警 |
-| `-Wsign-conversion` | 专门告警有符号↔无符号隐式转换（`-Wsign-compare` 则抓混符号比较） | 工程上建议与 `-Wconversion` 搭配使用，早期拦截回绕漏洞 |
-| `-pedantic-errors` | 将违反 ISO 标准的扩展诊断升级为编译错误 | 课堂校验示例常用，比 `-Wpedantic` 更严 |
-| `-o <文件名>` / `mkdir -p` / `cd` / `&&` / `./` | 指定输出名 / 递归建目录 / 切目录 / 前成功再执行后 / 执行当前目录程序 | `$` 变量或 `~` 家目录语法按 Bash/MSYS2 书写 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <iostream>
-#include <utility>
-int main() {
-    // 第一种减法故意保留 unsigned 类型，第二种在运算之前转换。
-    // 输入已保证在 0 到 1000000 分内。
-    unsigned now = 103, old = 105;
-    auto wrapped = now - old;
-    auto delta = static_cast<long long>(now) - static_cast<long long>(old);
-    std::cout << wrapped << " compared with " << delta << '\n';
-    // 数学上的大小关系可以独立核对。
-    return delta == -2 && std::cmp_less(now, old) ? 0 : 1;
-}
-```
-
-本机这一次的标准输出如下。
-
-```text
-4294967294 compared with -2
-```
-
-### 索引与外部输入的契约
-
-容器大小通常用无符号类型表达。外部传来一个 int 下标时，先排除负数，再确认它小于元素数，最后用于访问。C++20 的 std::cmp_less 能在支持的标准整数类型间按数学顺序比较符号不同的值，但它只是比较工具。负一确实小于三，仍不能用作下标。代码中的 static_cast<T>(x) 表示有意转换到类型 T，转换前必须先证明值在目标可表示范围内。本例的价格上限约定为一百万分，两个值都能安全转成 long long。
-
-### 为什么先做减法再转换救不回来
-
-分别打印 now-old 和转换后的结果。只要第一个结果已经回绕，后续扩大表示范围只是在更宽的类型中保存同一个大数。把转换放进减号的一侧或两侧，并用类型覆盖范围证明公共类型正确。对可取整个 uint64_t 范围的输入，简单改成 int64_t 并不能覆盖全部情况。
-
-### 如何预判混合运算的类型
-
-| 提升后的两个类型 | 选择规则 | 示例推演 |
-| --- | --- | --- |
-| 符号相同 | 转到转换等级较高的一方 | int 与 long 通常在 long 中运算 |
-| 无符号等级不低于有符号 | 转成该无符号类型 | −1 与 1u 比较时负数变成大数 |
-| 有符号等级更高且能表示无符号全部值 | 转成有符号类型 | 常见 64 位 long long 足以表示 32 位 unsigned |
-| 其余混合情况 | 转成有符号一方对应的无符号类型 | 先查类型的表示范围，不凭类型名字长短推断 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“有符号整数溢出能否也当成绕圈？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
-
-<!-- roadmap135:begin -->
-### P010
-
-把差价分摊到三笔记录，手算 −7 除以 3 和余数。再用商乘除数加余数还原原值。
-
-> [!example]- 整数除法与取模 · Arithmetic Operators
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 整数除法向零截断，-7/3 为 -2，余数为 -1。验算商乘除数加余数等于被除数。除零和最小有符号整数除以 -1 都要先处理。
->
-> 商向零截断，在结果可表示时余数与被除数同号或为零。环形索引要求非负，模数为正时可以对负余数单独加一次模数。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["-7与3"]
->     N0 --> N1["商-2"]
->     N1 --> N2["余数-1"]
->     N2 --> N3["还原-7"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
->
-> int main() {
->     // r 是负余数，只有它为负时才加正模数，避免无条件相加溢出。
->     int a = -7, b = 3;
->     int r = a % b;
->
->     // 预期结果　余数为负一，环形下标为 2
->     assert(a / b * b + r == a && r == -1);
->
->     assert((r < 0 ? r + b : r) == 2);
-> }
-> ```
->
-> **预期结果**　余数为负一，环形下标为 2。
->
-> **面试自测**
->
-> **负数取模为什么可能得到负下标？**
->
-> > [!answer]- 展开参考回答
-> > 商向零截断，在结果可表示时余数与被除数同号或为零。结合程序说明时，r 是负余数，只有它为负时才加正模数，避免无条件相加溢出。
->
-> **实战练习**
->
-> 遍历 -10 到 10，验证规范化下标始终在 0 到 2 之间。
->
-> > [!tip]- 验收思路与错误定位
-> > 取正模数 m，原始余数严格位于负 m 与正 m 之间。只对负余数加 m 后即可落入半开范围。先检查 m 大于零再进入循环。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-<!-- roadmap135:begin -->
-### P021
-
-用两个窄整数做加法。比较操作数、表达式和目标变量三处的位宽，定位精度真正丢失的位置。
-
-> [!example]- 整数类型与提升 · Data Types
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 分清类型、对象和值。sizeof(int) 由实现决定，协议字段应约定宽度、字节序和有效范围。用 numeric_limits 检查本机上界，避免把 long 写死成 64 位。
->
-> 若 int 能表示小整数类型的全部值，运算前先提升到 int。最终赋给八位无符号值才按模 256 转换。打印 uint8_t 时还可能命中字符输出重载。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["255"]
->     N0 --> N1["提升到int"]
->     N1 --> N2["加1得256"]
->     N2 --> N3["收窄为0"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <cstdint>
-> #include <type_traits>
->
-> int main() {
->     // 先保留完整的 int 结果，再显式观察转回八位的结果。
->     std::uint8_t a = 255;
->     auto wide = a + 1;
->
->     // 预期结果　宽结果 256，窄结果 0
->     static_assert(std::is_same_v<decltype(wide), int>);
->
->     assert(wide == 256 && static_cast<std::uint8_t>(wide) == 0);
-> }
-> ```
->
-> **预期结果**　宽结果 256，窄结果 0。
->
-> **面试自测**
->
-> **为什么字节相加没有立即回绕？**
->
-> > [!answer]- 展开参考回答
-> > 若 int 能表示小整数类型的全部值，运算前先提升到 int。结合程序说明时，先保留完整的 int 结果，再显式观察转回八位的结果。
->
-> **实战练习**
->
-> 换成 250 加 10，检查宽结果 260 和窄结果 4。
->
-> > [!tip]- 验收思路与错误定位
-> > 将 uint8_t 直接送给 cout 可能输出控制字符。先转换为 unsigned 再打印，值应为 4。若宽结果也是 4，检查是否过早把中间变量声明为字节类型。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-## 合上代码做一次复盘
-
-**面试问题**　有符号整数溢出能否也当成绕圈？
-
-> [!tip]- 回答与理由
-> 不能把它作为可移植的计算规则。有符号溢出会产生未定义行为。即使本机某次观察到了回绕，优化器仍可能基于它不发生来化简表达式。要在运算前验证余量。注意整数除零和最小有符号整数除以负一也需要单独处理。
-
-**独立练习**　写一个价格变动程序，价格限定在零到一百万分。覆盖上涨、持平、下跌和两个端点。加入成交均价计算，数量为零时输出缺值标记。。
-
-> [!success]- 验收与解法
-> 先验证范围，再提升两个价格进行减法。端点最大差的绝对值为一百万。均价必须在除法前决定使用哪种类型。若要保留整数分，明确余数如何处理；若要显示小数，先转浮点再除。程序只要执行了除零，事后判断便已经太迟。
-
-**下一步**　[CPP-04 表达式分组、短路与状态位](<CPP-04_运算符优先级陷阱短路与求值顺序.md>)。下一课要解决的问题是如何判断哪些操作一定会执行，哪些必须先阻止。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-07 用字符串和动态数组保留多笔记录](<../02_复合类型、借用视图与内存生命周期/CPP-07_string与vector实操及无符号size下溢.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-### 3.0 准备实验目录
-
-```bash
-mkdir -p ~/cs-lab/cpp03 && cd ~/cs-lab/cpp03
-```
+> [!abstract] 本课定位
+> - **核心目标**：学会在运算真正执行之前，从表达式树内部往外推导类型，彻底搞懂**整数提升**、**寻常算术转换**、**无符号回绕 vs 有符号溢出 UB**、**负数取模规范化**、**C++20 `std::cmp_less` `std::in_range` `std::ssize`** 以及 **`static_cast` 与 C 风格强转的区别**。
+> - **先修**：[[CPP-02_变量类型字面量后缀与花括号防窄化]]
+> - **上一课**：[[CPP-02_变量类型字面量后缀与花括号防窄化]] ｜ **下一课**：[[CPP-04_运算符优先级陷阱短路与求值顺序]]
 
 ---
 
-### 实验 1：验证整数提升（`uint8_t + uint8_t` $\rightarrow$ `int`）与整除陷阱
+## 一、为什么 `long long d = now - old;` 救不回负数？
 
-新建 `exp1_promo.cpp`（20 行，用编译期类型断言 `static_assert` 证明窄整数相加不会溢出，并验证整数除法规则）：
+把两笔非负价格存成 `unsigned int`：`now = 103`，`old = 105`。计算 `long long delta = now - old;` 时，很多初学者以为左边写了 `long long` 就会得到 `-2`，结果却得到 **`4294967294`**！
+
+原因很简单：**C++ 表达式的类型由操作数决定，从里往外算，赋值目标类型不会反向干预右侧运算。**
+
+```mermaid
+flowchart TD
+    A["103u 与 105u（都是 unsigned）"] --> B["先按 unsigned 执行减法，按模 2^32 回绕得 4294967294u"]
+    B --> C["再把 4294967294u 赋值给 long long delta"]
+    C --> D["结果仍是 4294967294，负数早已丢失"]
+```
+
+**修复铁律**：把 `static_cast<long long>` 放在**减号之前**（前提是输入范围已知能无损装进 `long long`）：
 
 ```cpp
-// 保存路径: ~/cs-lab/cpp03/exp1_promo.cpp
-#include <cstdint>      // 提供 std::uint8_t
-#include <iostream>     // 提供 std::cout
-#include <type_traits>  // 提供 std::is_same_v 在编译期检验推导类型
+#include <iostream> // 提供 std::cout std::boolalpha
+#include <utility>  // 提供 C++20 std::cmp_less
 
 int main() {
-    std::uint8_t a{200};
-    std::uint8_t b{100};
+    unsigned now{103};
+    unsigned old{105};
 
-    // 运算前 a 和 b 都会被“整数提升”为 int，再相加得到 300
-    auto sum = a + b;
-    static_assert(std::is_same_v<decltype(sum), int>, "sum must be int!");
+    // 错误：先做无符号减法就已经回绕，事后再扩大类型也救不回来
+    long long wrapped = now - old;
 
-    std::cout << "uint8_t(200) + uint8_t(100) = " << sum << '\n';
-    // 两个 int 相除先按整数截断丢掉小数，左值类型是 double 也救不回
-    double wrong_div = 5 / 2;
-    // 只要把任意一个操作数显式升级为 double，另一个就会自动按寻常算术转换升级
-    double right_div = static_cast<double>(5) / 2;
+    // 正确：在运算发生前先提升到足够宽的有符号类型，再做减法
+    long long delta = static_cast<long long>(now) - static_cast<long long>(old);
 
-    std::cout << "5 / 2                     = " << wrong_div << '\n';
-    std::cout << "static_cast<double>(5)/2  = " << right_div << '\n';
+    std::cout << std::boolalpha;
+    std::cout << "wrapped = " << wrapped << '\n';            // 4294967294
+    std::cout << "delta   = " << delta << '\n';              // -2
+    std::cout << "cmp_less(now, old) = " << std::cmp_less(now, old) << '\n'; // true
     return 0;
 }
 ```
 
-#### 步骤 1.1：编译实验 1
-
-```bash
-g++ -std=c++20 -Wall -Wextra -Wpedantic exp1_promo.cpp -o exp1_promo
-```
-
-- `static_assert` 在编译期就会检查 `decltype(sum)` 是否严格等于 `int`；只要编译通过，就证明整数提升真实发生了。
-
-#### 步骤 1.2：运行并解读输出
-
-```bash
-./exp1_promo
-```
-
-预期输出：
-
-```text
-uint8_t(200) + uint8_t(100) = 300
-5 / 2                     = 2
-static_cast<double>(5)/2  = 2.5
-```
+同样道理，`double r = 5 / 2;` 与 `double r = static_cast<double>(5 / 2);` 都会得到 **`2`**（整数除法早已截断）；必须写成 `static_cast<double>(5) / 2` 或 `5.0 / 2` 才会得到 `2.5`。
 
 ---
 
-### 实验 2：直击 `-5 < size_t(10)` 反转陷阱，并用 `std::cmp_less` 修复
+## 二、两步预判任何混合运算的类型（核心机制）
 
-新建 `exp2_sign_cmp.cpp`（20 行，对比混合符号裸比较的数值畸变与 C++20 `std::cmp_less` 的精确行为）：
+每遇到二元算术或比较运算（`+` `-` `*` `/` `<` `==`），编译器严格按以下两步找公共类型：
+
+### 第 1 步：整数提升（Integer Promotion）
+
+- **规则**：转换等级低于 `int` 的小整数类型（`bool` `char` `short` `std::uint8_t` 等），在参与运算前先提升为 **`int`**（只有 `int` 装不下其全部取值时才提升为 `unsigned int`）。
+- **高频直觉**：两个 `std::uint8_t`（`200` 和 `100`）相加，**并不会按 8 位回绕成 `44`**，而是先变成两个 `int` 相加得到 **`int(300)`**！直到你把它存回 `uint8_t` 才会截断。
+
+### P021
+
+> [!note]- 可选补充（P021）：编译期验证 `uint8_t + 1` 提升为 `int`
+> ```cpp
+> #include <cassert>     // 提供 assert
+> #include <cstdint>     // 提供 std::uint8_t
+> #include <type_traits> // 提供 std::is_same_v（C++17）
+>
+> int main() {
+>     std::uint8_t a{255};
+>     auto wide = a + 1; // 整数提升为 int，结果是 256，不会立刻回绕
+>     static_assert(std::is_same_v<decltype(wide), int>); // 常见 32 位 int 平台成立
+>     assert(wide == 256 && static_cast<std::uint8_t>(wide) == 0);
+> }
+> ```
+> 注意：两个 `uint16_t`（如 `60000` 和 `60000`）在 32 位 `int` 平台上相乘时，也会先提升为有符号 `int`，若乘积超过 `INT_MAX` 反而会变成**有符号溢出（UB）**！
+
+### 第 2 步：寻常算术转换（Usual Arithmetic Conversions）
+
+如果提升后两个操作数类型还不同，按以下顺序拍板（**记住“混合不等于一定变无符号”**）：
+
+| 提升后的两方 | 公共类型规则 | 典型示例（常见 64 位平台） |
+| --- | --- | --- |
+| 任一方是浮点 | 转到精度更高的浮点 | `int` 与 `double` → `double` |
+| 符号相同 | 转到转换等级更高一方 | `int` 与 `long` → `long` |
+| 无符号等级 ≥ 有符号 | 转到该无符号类型 | `int(-1)` 与 `unsigned(1)` → `unsigned`（**反转大坑**） |
+| 有符号等级更高且装得下对方全部值 | 保留该有符号类型 | `long long` 与 `uint32_t` → `long long` |
+| 其余混合情况 | 转成有符号方对应的无符号类型 | `long`（若仅 32 位）与 `unsigned` → `unsigned` |
+
+### 溢出边界红线：无符号回绕 vs 有符号溢出
+
+- **无符号溢出**：标准定义按模 2^N 回绕（比如 `0u - 1u` 得最大值）。虽然合法，但业务逻辑里往往是 Bug。
+- **有符号溢出**：**未定义行为（UB）！** 绝不能把 `INT_MAX + 1` 当成会变成 `INT_MIN`：开启 `-O2` 后，编译器有权假设它绝不发生，从而把你的溢出检查代码直接优化删掉。
+- 另外两个整数 UB 禁区：**整数除零**、以及**最小有符号整数除以 `-1`**（如 `INT_MIN / -1`，正数范围少 1 装不下）。
+
+---
+
+## 三、负数除法与取模（笔试环形下标高频坑）
+
+C++11 起标准规定：整数除法**向零截断**，非零余数**与被除数同号**，恒满足 `(a / b) * b + (a % b) == a`。
+
+### P010
+
+> [!note]- 可选补充（P010）：负数取模还原与环形缓冲区下标规范化
+> 例如 `-7 / 3 == -2`，`-7 % 3 == -1`。写环形队列或循环数组下标时，若直接写 `idx = delta % n` 可能得到负数越界。
+> ```cpp
+> #include <cassert> // 提供 assert
+>
+> int main() {
+>     int a{-7}, b{3};         // 保证 b > 0（除数必须先验正）
+>     int r = a % b;           // r 为 -1，与被除数 -7 同号
+>     assert(a / b * b + r == a && r == -1);
+>
+>     // 只有 r < 0 时才加一次正模数 b，避免 r 已经非负时再加造成多余溢出
+>     int ring_idx = (r < 0) ? (r + b) : r;
+>     assert(ring_idx == 2);   // 稳定落在 [0, b) 区间
+> }
+> ```
+
+---
+
+## 四、混合符号比较与倒序遍历的现代解法（C++17 vs C++20）
+
+`-1 < 1u` 在 C++ 中算出 **`false`**，因为 `-1` 被转成了 `4294967295u`。而且 GCC 默认 **`-Wall` 不报所有有符号无符号转换问题**，工程上务必加开 **`-Wsign-compare -Wsign-conversion`**（`-Wextra` 含 `-Wsign-compare`）。
+
+### 1. `std::cmp_less` 同族安全整数比较（C++20，`#include <utility>`）
+
+- 成员：`cmp_equal` `cmp_not_equal` `cmp_less` `cmp_less_equal` `cmp_greater` `cmp_greater_equal`。
+- 解决什么：按数学真值比较任意两种标准整数（**排除 `bool` 和字符类型**）。
+- 返回：`bool`。
 
 ```cpp
-// 保存路径: ~/cs-lab/cpp03/exp2_sign_cmp.cpp
-#include <cstddef>   // 提供 std::size_t
-#include <iostream>  // 提供 std::cout 与 std::boolalpha
-#include <utility>   // 提供 C++20 std::cmp_less
+#include <cstddef>  // 提供 std::size_t
+#include <iostream> // 提供 std::cout std::boolalpha
+#include <utility>  // 提供 C++20 std::cmp_less std::cmp_equal
 
 int main() {
     int neg{-5};
     std::size_t len{10};
-
-    // boolalpha 让布尔值输出为 true / false，而不是 1 / 0
     std::cout << std::boolalpha;
-    std::cout << "neg as size_t         = " << static_cast<std::size_t>(neg) << '\n';
-    std::cout << "Unsafe  (neg < len)   = " << (neg < len) << '\n';
-    std::cout << "C++20 cmp_less        = " << std::cmp_less(neg, len) << '\n';
+    // 错误：混合符号裸比，neg 被转成极大无符号数，输出 false
+    std::cout << "unsafe neg < len     : " << (neg < len) << '\n';
+    // 正确：C++20 按数学大小比较，零告警输出 true
+    std::cout << "safe cmp_less        : " << std::cmp_less(neg, len) << '\n';
+    std::cout << "cmp_equal(-1, 1u)    : " << std::cmp_equal(-1, 1u) << '\n';
     return 0;
 }
 ```
 
-#### 步骤 2.1：开启完整符号转换告警编译（观察编译器如何抓出隐患）
+- **C++17 替代写法**：先判断符号，确认非负后再转无符号比：`if (neg < 0 || static_cast<std::size_t>(neg) < len)`。
+- **易错点**：`std::cmp_less(-1, 3u)` 为 `true`，**不代表 `-1` 能当合法下标**！外部下标依然要先检查 `idx >= 0`。
 
-```bash
-g++ -std=c++20 -Wall -Wextra -Wsign-conversion exp2_sign_cmp.cpp -o exp2_sign_cmp
-```
+### 2. `std::in_range<T>(v)` 安全窄化闸门（C++20，`#include <utility>`）
 
-- `-Wsign-conversion`：专门对“有符号和无符号隐式互相转换”发出警告（`-Wall` 默认不完全包含它，工程上强烈建议加上）。
-
-预期编译警告（注意第 13 行触发告警，而第 14 行的 `std::cmp_less` 零警告）：
-
-```text
-warning: comparison of integer expressions of different signedness: 'int' and 'std::size_t' [-Wsign-compare]
-```
-
-#### 步骤 2.2：运行并解读输出
-
-```bash
-./exp2_sign_cmp
-```
-
-预期输出（64 位平台）：
-
-```text
-neg as size_t         = 18446744073709551611
-Unsafe  (neg < len)   = false
-C++20 cmp_less        = true
-```
-
-- 明明 `-5 < 10`，裸写 `(neg < len)` 却输出 `false`，因为 `-5` 已经被静默解释成了 $2^{64}-5$；换成 `std::cmp_less(neg, len)` 后，不仅结果数学精确，也彻底消除了编译告警。
-
----
-
-### 实验 3：用 `std::in_range` 守住窄化闸门，并用 `std::ssize` 安全倒序遍历
-
-新建 `exp3_in_range.cpp`（22 行，测试 C++20 范围检查与有符号长度遍历）：
+- 解决什么：判断整数 `v` 能否**无损**装进目标整数类型 `T`，返回 `bool`（同样不接受 `bool` 和字符类型）。
+- 典型用途：把外部 `int` 强转成 `std::uint8_t` 或协议字段前先过闸门。
 
 ```cpp
-// 保存路径: ~/cs-lab/cpp03/exp3_in_range.cpp
-#include <cstdint>   // 提供 std::uint8_t
-#include <iostream>  // 提供 std::cout 与 std::boolalpha
-#include <iterator>  // 提供 C++20 std::ssize
-#include <utility>   // 提供 C++20 std::in_range
-#include <vector>    // 提供 std::vector
+#include <cstdint>  // 提供 std::uint8_t
+#include <iostream> // 提供 std::cout std::boolalpha
+#include <utility>  // 提供 C++20 std::in_range
 
 int main() {
     std::cout << std::boolalpha;
-    std::cout << "in_range<uint8_t>(300) = " << std::in_range<std::uint8_t>(300) << '\n';
-    std::cout << "in_range<uint8_t>(-1)  = " << std::in_range<std::uint8_t>(-1) << '\n';
-    std::cout << "in_range<uint8_t>(200) = " << std::in_range<std::uint8_t>(200) << '\n';
-
-    std::vector<int> nums{10, 20, 30};
-    std::cout << "Reverse print: ";
-    // std::ssize 返回有符号 ptrdiff_t，i 减到 -1 时正常结束循环，不会回绕！
-    for (auto i = std::ssize(nums) - 1; i >= 0; --i) {
-        std::cout << nums[static_cast<std::size_t>(i)] << ' ';
-    }
-    std::cout << '\n';
+    std::cout << "300 fits uint8_t? " << std::in_range<std::uint8_t>(300) << '\n'; // false
+    std::cout << "-1  fits uint8_t? " << std::in_range<std::uint8_t>(-1) << '\n';  // false
+    std::cout << "200 fits uint8_t? " << std::in_range<std::uint8_t>(200) << '\n'; // true
     return 0;
 }
 ```
 
-#### 步骤 3.1：编译实验 3
+- **C++17 替代**：结合 `<limits>` 的 `std::numeric_limits<T>::min()` 和 `max()` 与符号检查手动比较。
 
-```bash
-g++ -std=c++20 -Wall -Wextra -Wpedantic -Wsign-conversion exp3_in_range.cpp -o exp3_in_range
+### 3. `std::ssize(c)` 安全倒序遍历（C++20，`#include <iterator>`）
+
+```cpp
+#include <cstddef>  // 提供 std::size_t
+#include <iostream> // 提供 std::cout
+#include <iterator> // 提供 C++20 std::ssize
+#include <vector>   // 提供 std::vector
+
+int main() {
+    std::vector<int> nums{10, 20, 30};
+    // std::ssize 返回有符号 std::ptrdiff_t
+    // 空容器时 std::ssize(nums) - 1 为 -1，i >= 0 直接不进入循环，绝不下溢
+    for (auto i = std::ssize(nums) - 1; i >= 0; --i) {
+        std::cout << nums[static_cast<std::size_t>(i)] << ' ';
+    }
+    std::cout << '\n'; // 输出 30 20 10
+    return 0;
+}
 ```
 
-#### 步骤 3.2：运行并解读输出
+- **C++17 通用写法**（也很优雅）：`for (std::size_t i = nums.size(); i > 0; --i) { use(nums[i - 1]); }`。
 
-```bash
-./exp3_in_range
+---
+
+## 五、`static_cast` vs C 风格强转 `(T)x`（面试必答）
+
+C++ 把 C 风格粗暴的 `(T)x` 拆成四个职责分明的显式转换，本课重点掌握前两个：
+
+- **`static_cast<T>(x)`**：编译期检查的良性转换（数值互转、枚举与整数、`void*` 还原指针）。**零运行时开销**，且在代码里极易搜出来审查。
+- **`(T)x`（C 风格强转）**：会按顺序悄悄尝试 `const_cast` → `static_cast` → `reinterpret_cast`，哪怕不小心去掉了 `const` 或把不相干指针硬转了，编译器也可能闭嘴放行。工程代码禁用 C 风格强转。
+- （`const_cast` 见 CPP-10，`dynamic_cast` `reinterpret_cast` 在多态与底层章节展开。）
+
+---
+
+## 本章高频基础八股问答
+
+先合上正文口述要点，再展开核对，把薄弱题记进 0–3 分表里。
+
+### 1. [基础必答] 为什么 `int(-1) < unsigned(1)` 的结果是 `false`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> - 寻常算术转换规定：同宽度一有符号一无符号时，有符号数转成无符号数。`-1` 的全 `1` 补码变成极大正数（32 位下为 `4294967295`），所以比较为 `false`。
+> - 防护：开启 `-Wsign-compare -Wsign-conversion`，C++20 用 `std::cmp_less`，C++17 先判 `< 0`。
+
+### 2. [易混辨析] C 风格强转 `(T)x` 和 `static_cast<T>(x)` 有什么区别？性能一样吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> - 数值转换生成完全相同的机器指令，**零性能差异**。
+> - `static_cast` 只做良性、可检查的转换（不能去 `const`，不能任意指针互转），意图明确且易搜索；C 风格强转会静默尝试 `const_cast` `reinterpret_cast`，极易掩盖危险 bug。
+
+### 3. [机制追问] 为什么两个 `std::uint8_t` 相加结果类型是 `int`？两个 `uint16_t` 相乘会不会有 UB 风险？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> - 秩低于 `int` 的整数运算前会触发**整数提升**变为 `int`（若 `int` 装得下），所以 `uint8_t(200) + uint8_t(100)` 是 `int(300)`。
+> - **会！** 在 32 位 `int` 平台上，两个 `uint16_t`（比如 `60000 * 60000`）先提升成有符号 `int` 再相乘，乘积 `3.6e9` 超过 `INT_MAX` 触发**有符号溢出（UB）**。宽乘前应先转成 `uint32_t` 或 `int64_t`。
+
+### 4. [笔试必考] 下面代码输出什么？
+```cpp
+#include <iostream>
+
+int main() {
+    double a = static_cast<double>(5 / 2);
+    int r = -7 % 3;
+    std::cout << a << ' ' << r << '\n';
+}
 ```
+- [ ] 能脱稿讲清核心结论与原因
 
-预期输出：
+> [!tip]- 点击展开回答与记忆点
+> - **输出**：`2 -1`。
+> - `5 / 2` 是两个 `int` 整除先截断成 `2`，再强转 `double` 仍为 `2`；C++11 起整数除法向零截断，非零余数与被除数同号，所以 `-7 % 3 == -1`。
 
-```text
-in_range<uint8_t>(300) = false
-in_range<uint8_t>(-1)  = false
-in_range<uint8_t>(200) = true
-Reverse print: 30 20 10
-```
+### 5. [基础必答] C++20 `std::cmp_less` 和 `std::in_range` 解决什么问题？能传 `double` 或 `bool` 吗？
+- [ ] 能脱稿讲清核心结论与原因
 
-- 把 `nums` 改成空容器 `{}` 再跑一次，你会发现 `std::ssize(nums) - 1` 等于 `-1`，`i >= 0` 直接不满足并安全跳过循环，绝不会发生越界崩溃。
+> [!tip]- 点击展开回答与记忆点
+> - 两者均在 `<utility>` 中：`std::cmp_less` 按数学真值比较异号整数；`std::in_range<T>(v)` 检查整数能否无损落入 `T` 的表示范围。
+> - **都不能**传浮点 `double` `float`，也不允许传 `bool` 或字符类型（`char` 等）。
+
+### 6. [机制追问] 有符号整数溢出能当成补码回绕吗？无符号整数呢？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> - **无符号整数溢出**：标准保证按模 2^N 回绕（有定义，但常是逻辑 bug）。
+> - **有符号整数溢出**：属于**未定义行为（UB）**，开启 `-O2` 优化后编译器可能直接删除依赖“溢出回绕”的判断逻辑。必须在运算前检查余量。
+
+### 7. [易混辨析] “只要表达式里出现无符号数，结果就一定是无符号”对吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> - **不对**。如果另一方是有符号类型、转换等级更高且能容纳该无符号类型的全部值（例如常见 64 位平台上的 `long long` 和 `uint32_t`），公共类型会保留为有符号的 `long long`；还有 `uint8_t` 提升为 `int` 也是有符号。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| Q7 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 ---
 
 ## 学习记录
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
-
 - [ ] 我能从补码位级解释为什么 `-1 < 1u` 为 `false`，并分清整数提升与寻常算术转换两步流程。
-- [ ] 我已依次跑通实验 1、2、3，熟练掌握 `std::cmp_less`、`std::in_range`、`std::ssize` 与 `static_cast`。
-- [ ] 我已养成开启 `-Wsign-conversion -Wconversion`、宽乘前先升位宽、倒序循环不用 `size_t` 的习惯。
-
-## 规则依据
-
-[C++20 工作草案 N4861 · expr.arith.conv](https://github.com/cplusplus/draft/blob/n4861/source/expressions.tex#L1076)　核对要点为通常算术转换中的整数提升与公共类型选择。2026-12-15 对照草案源文件。书单供延伸阅读。
+- [ ] 我已掌握 `std::cmp_less`、`std::in_range`、`std::ssize` 与 `static_cast`，以及 C++17 的等价替代写法。
+- [ ] 我已养成开启 `-Wsign-conversion -Wsign-compare`、宽乘前先升位宽、倒序循环不用 `size_t - 1` 的习惯。
 
 <!-- cs-navigation-start -->
 ---

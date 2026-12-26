@@ -28,513 +28,398 @@ tags:
   - interview-high-freq
 ---
 
-# CPP-27　把共享对象与控制块分开追踪
+# CPP-27：`std::shared_ptr` 控制块解剖与线程安全边界
 
-第 27 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-28](<CPP-28_weak_ptr破除循环引用与弱引用缓存.md>)
-
-**学完要能做到**　解释别名构造、最后一次释放与并发访问的三个边界。
-
-**先修**　[CPP-11 地址还在，对象还在吗](<../02_复合类型、借用视图与内存生命周期/CPP-11_四大存储期与vector扩容引用失效.md>) · [CPP-15 用对象守住每条退出路径](<../03_RAII、面向对象与多态底层机制/CPP-15_RAII资源获取即初始化与异常栈展开.md>) · [CPP-18 std::move 到底改变了什么](<../03_RAII、面向对象与多态底层机制/CPP-18_左右值分类移动构造与std_move真相.md>) · [CPP-26 用 unique_ptr 表达唯一释放责任](<CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>)
-
-## 先解决一个问题
-
-行情模块有一个完整快照，异步图表却只需要其中的价格。若把 int* 直接交给图表，快照在任务运行前被替换就会失效。若重新用成员地址构造独立的拥有者，销毁动作又可能完全错误。需要让图表直接读取价格，同时保证整个快照仍由原来的拥有关系管理。
-
-### 先画出两条独立关系
-
-对 shared_ptr 先问 get 返回什么，再问最后一个拥有者退场时销毁什么。普通创建时两者看起来相同。别名构造 `std::shared_ptr<const int>` price(snapshot, &snapshot->price) 把读取位置设为成员地址，同时加入 snapshot 原来的所有权组。即使外层指针 reset，只要这个别名仍存在，完整快照就仍存活。前提是被指成员的地址在此期间仍然有效，指向可能重新分配的 vector 元素则还要处理地址稳定性。
-
-### 控制块为什么可以晚于对象消失
-
-常见实现让每个包装器保存一个访问位置和一个与控制块关联的指针。控制块维护强拥有关系、弱观察关系和销毁所需的信息。标准规定可观察的所有权行为，没有固定 shared_ptr 的字节数、字段顺序或一条特定的处理器指令。强拥有者归零时释放所管理的资源。弱观察者还存在时，判断过期所需的状态仍要保留。不要把外部 weak_ptr 数量直接等同于某个库内部字段的数值。
-
-## 跟踪一次执行
-
-```mermaid
-flowchart LR
-    N0["创建记录"] --> N1["别名指向字段"] --> N2["原句柄释放"] --> N3["最后所有者退出"]
-```
-
-| 动作 | 外部强拥有者与弱观察者 | 对象状态 |
-| --- | --- | --- |
-| 创建快照 | 1与0 | 对象存活 |
-| 增加弱观察者 | 1与1 | 对象存活 |
-| 构造价格别名 | 2与1 | 价格位置不同但同一所有权组 |
-| 释放原指针 | 1与1 | 别名仍可读 |
-| 释放价格别名 | 0与1 | 对象已销毁且弱观察过期 |
-| 弱观察退出 | 0与0 | 管理状态可回收 |
-
-### 对照代码读懂每一步
-
-owner_before 的双向比较都为假可以判断这里共享所有权。两份句柄的 get 类型不同，其中一份只暴露价格字段。弱观察者不增加强拥有者数量，它用来检查记录是否仍存在。若别名指向可重新分配的子容器元素，保住外层对象也未必能保住那个元素。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 1. 头文件与 C++ 标准库 / 智能指针与并发接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::shared_ptr<T>` / `std::make_shared<T>(args...)` | `<memory>`（C++11） | 共享强所有权智能指针（常见为双指针布局：对象指针 + 控制块指针，64 位下常为 16B）；`make_shared` 常将控制块与对象合并为一次堆分配。 | `make_shared` 合并分配后，只要仍有 `weak_ptr` 存活，整块底层存储会延迟回收（尽管对象析构仍及时执行）；**多线程共享同一个 `shared_ptr` 变量须加锁或用 C++20 `std::atomic<std::shared_ptr<T>>`**。 |
-| `std::shared_ptr<U>(owner, ptr)`（别名构造） | `<memory>`（C++11） | 暴露的访问地址是 `ptr`（如 `&record->price`），但共用 `owner` 的控制块与强计数，保证整个宿主对象 `record` 存活。 | 严禁把同一个裸指针分别交给两个独立 `shared_ptr`（会建两个控制块并双重释放）。 |
-| `.owner_before(other)` / `.use_count()` / `.reset()` / `.get()` | `<memory>`（C++11） | 双向 `!a.owner_before(b) && !b.owner_before(a)` 判定两者是否共享同一控制块；`use_count()` 返回瞬间强引用数观察值；`reset()` 仅撤销自己这一份持有。 | **`get()` 相等不能证明同组控制块**；`use_count()` 不能充当锁或排他写入判据（并发下随时过时）。 |
-| `std::enable_shared_from_this<T>` / `shared_from_this()` / `std::bad_weak_ptr` | `<memory>`（C++11；`weak_from_this()` C++17） | 允许已被 `shared_ptr` 托管的对象安全取得共享自身的句柄（而非错误地写 `shared_ptr(this)`）。 | **必须公开且无歧义继承**；对栈对象或在构造函数内调用会抛 `std::bad_weak_ptr`（C++17 前某些情况为 UB）。 |
-| `std::weak_ptr<T>` / `.expired()` / `.lock()` | `<memory>`（C++11） | 弱观察探针，不增加强引用计数；`expired()` 仅查询是否已归零；`lock()` 原子提升为 `shared_ptr`。 | 访问目标必须保存 `lock()` 返回值并判空。 |
-| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；CTAD C++17） | 互斥量与 RAII 加锁守卫；`std::lock_guard lk(mtx);` 省写模板实参依赖 **C++17** 类模板参数推导（CTAD），C++11/14 需写 `std::lock_guard<std::mutex>`。 | COW 配置热更新中只在拷贝/交换 `shared_ptr` 的极短临界区持锁，重初始化放锁外。 |
-| `std::thread` / `.join()` / `std::string` / `std::cout` / `assert` | `<thread>` / `<string>` / `<iostream>` / `<cassert>` | 并发读线程及等待结束；`std::string::push_back` 追加字符；标准输出打印析构轨迹；`assert` 核对单线程断言。 | `std::shared_ptr` 不保护 `*sp` 业务字段的并发修改，只读快照可用 `shared_ptr<const Config>` 杜绝误改。 |
-
-### 2. 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
-| --- | --- | --- |
-| `g++ -std=c++20` | 启用 C++20 编译；本课主实验与实验 1–3 在 `-std=c++17` 下同样可用（实验 3 的 CTAD `std::lock_guard lk(...)` 需 C++17+）。 | 若使用 `std::atomic<std::shared_ptr<T>>` 则必须 **C++20**（且检查 libstdc++/libc++ 版本支持）。 |
-| `-pthread` | 实验 3 多线程必须开启的 POSIX 线程编译与链接开关。 | 缺少 `-pthread` 在 Linux/WSL 下可能链接失败或运行时报错。 |
-| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、开启全面警告、严格标准检查、指定输出文件名。 | `demo.cpp` 断言实验勿加 `-DNDEBUG`。 |
-| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、成功后进入目录、从当前目录执行程序。 | 注意观察线程调度下 `exp3` 的 `Reader` 可能读到 `v1` 或 `v2`，但都不会发生悬垂。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <cassert>
-#include <memory>
-struct Quote {
-    int price = 105;
-};
-int main() {
-    // 弱指针只观察寿命，别名句柄承担强所有权。
-    auto record = std::make_shared<Quote>();
-    std::weak_ptr<Quote> probe = record;
-    // 访问的是 price，保活的是整条 Quote。
-    std::shared_ptr<const int> price(record, &record->price);
-    assert(!record.owner_before(price) && !price.owner_before(record));
-    record.reset();
-    assert(!probe.expired() && *price == 105);
-    price.reset();
-    assert(probe.expired());
-}
-```
-
-本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
-
-### 把线程安全分成三次检查
-
-第一层是不同线程持有不同 shared_ptr 副本，它们可以独立复制和销毁，共享管理状态由实现协调。第二层是同一个包装器对象，若一个线程写入而另一个无同步地读取，需要一个锁或 C++20 的 atomic<shared_ptr<T>> 等机制。第三层是被管理的 T，多人持有并不让普通字段的并发写入自动安全。若采用只读快照，构造时填完数据，发布后不要保留其他可写路径。use_count 只能提供某时刻的计数观察，不能充当写锁。
-
-### make_shared 合并分配的代价是什么
-
-常见实现可让控制信息和对象共享一次分配。最后一个强引用消失时对象的析构照常发生，但仍然有弱观察者时，包含其内嵌存储的整块分配可能保留。对象内部另行分配的缓冲区能在析构过程中分别释放。要区分对象寿命、分配块寿命与进程向操作系统返还内存的时机。
-
-### 线程共享时分三层问
-
-| 并发操作 | 需要判断的对象 | 结论 |
-| --- | --- | --- |
-| 不同句柄共享同一控制块 | 所有权计数 | 可分别操作各自的句柄 |
-| 一个句柄同时读和重置 | 同一个 shared_ptr 变量 | 需要同步或合适的原子句柄 |
-| 多个句柄访问可变字段 | 被管理的业务对象 | 仍然检查数据竞争 |
-| 读取 use_count | 瞬间观察的数量 | 不能用它证明之后有排他访问权 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“为什么不能在成员函数里直接构造 shared_ptr(this)？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
-
-<!-- roadmap135:begin -->
-### P031
-
-只交给读者一个字段的地址，却要保证外层记录存活。分别画出访问地址和最终释放对象。
-
-> [!example]- 别名控制块 · shared_ptr
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 复制强指针共享控制块。从同一裸地址分别构造两个拥有者会重复释放。用 make_shared 创建一次再复制，依次 reset，确认析构只发生一次。
->
-> 存储指针和拥有对象可分离，别名构造可指向成员但共享整个对象的控制块。比较所有权可用双向 owner_before，裸地址相同也可能来自错误的两个控制块。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["共享主对象"]
->     N0 --> N1["别名指向字段"]
->     N1 --> N2["释放原指针"]
->     N2 --> N3["字段仍存活"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <memory>
->
-> // 存储指针和拥有对象可分离，别名构造可指向成员但共享整个对象的控制块。
-> struct Record {
->     int id = 8;
-> };
->
-> int main() {
->     // 别名保存字段地址，双向 owner_before 都为假说明所有权等价。
->     auto r = std::make_shared<Record>();
->     std::shared_ptr<int> alias(r, &r->id);
->
->     // 预期结果　原指针清空后别名仍读到 8
->     assert(!r.owner_before(alias) && !alias.owner_before(r));
->
->     r.reset();
->     assert(*alias == 8);
-> }
-> ```
->
-> **预期结果**　原指针清空后别名仍读到 8。
->
-> **面试自测**
->
-> **get 相同能证明共享所有权吗？**
->
-> > [!answer]- 展开参考回答
-> > 存储指针和拥有对象可分离，别名构造可指向成员但共享整个对象的控制块。结合程序说明时，别名保存字段地址，双向 owner_before 都为假说明所有权等价。
->
-> **实战练习**
->
-> 给主对象增加析构计数，验证别名释放前主对象尚未析构。
->
-> > [!tip]- 验收思路与错误定位
-> > 让字段别名比原始拥有者多活一个作用域。原始拥有者离开时析构计数仍为零，别名 reset 后才变成一；如果提前析构，检查是否错误地从裸地址建立第二个控制块。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-<!-- roadmap135:begin -->
-### P082
-
-让两份读者先共享内容，再修改其中一份。检查写前分离是否真的隔离了旧视图和新值。
-
-> [!example]- 写前分离 · Copy on Write
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 复制时共享，第一次写时分离。保留旧快照再修改两个副本，核对三份内容。暴露可写引用会绕过分离，引用计数不能替代同步。
->
-> 引用可以在复制发生之前取得，在共享形成后继续写入旧块，绕过分离逻辑。该模型只允许经受控入口写入，且限定单线程；引用计数检查不提供并发独占保证。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["共享字符串"]
->     N0 --> N1["写前复制"]
->     N1 --> N2["私有副本追加"]
->     N2 --> N3["发布新指针"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <memory>
-> #include <string>
->
-> // 引用可以在复制发生之前取得，在共享形成后继续写入旧块，绕过分离逻辑。
-> class Note {
->     std::shared_ptr<std::string> p = std::make_shared<std::string>("a");
->
->   public:
->     void add(char c) {
->         if (p.use_count() > 1)
->             p = std::make_shared<std::string>(*p);
->         p->push_back(c);
->     }
->     std::string text() const {
->         return *p;
->     }
-> };
->
-> int main() {
->     // 副本第一次写入时先分离，两个字符串分别保持原文与新文。
->     Note a;
->     Note b = a;
->
->     b.add('b');
->     // 预期结果　原文 a，副本 ab
->     assert(a.text() == "a" && b.text() == "ab");
-> }
-> ```
->
-> **预期结果**　原文 a，副本 ab。
->
-> **面试自测**
->
-> **为什么返回 char 引用会破坏写时复制？**
->
-> > [!answer]- 展开参考回答
-> > 引用可以在复制发生之前取得，在共享形成后继续写入旧块，绕过分离逻辑。结合程序说明时，副本第一次写入时先分离，两个字符串分别保持原文与新文。
->
-> **实战练习**
->
-> 加一次对独占块的追加，统计真正复制的次数应只有一次。
->
-> > [!tip]- 验收思路与错误定位
-> > 共享对象首次修改后双方已各自独占，后续连续追加不应再触发分离。统计的是分离路径次数，不能将其当作字符串内部真实分配次数。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-### 到其他章节验证
-
-以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
-
-- [P027 跨线程发布对象](<../../07_C++并发编程实战(CCIA全书精讲)/CON-07_六大内存序与Happens-Before同步图解.md#P027>)　把共享快照交给另一个线程。引用计数解决寿命，发布之前的写入何时对读者可见需要另作证明。 完成主线并读并发模块的同步基础后回访。
-
-## 合上代码做一次复盘
-
-**面试问题**　为什么不能在成员函数里直接构造 shared_ptr(this)？
-
-> [!tip]- 回答与理由
-> 若对象已有拥有者，新建独立控制块会形成两个销毁责任。需要从已被正确共享管理的对象取得自身拥有者时，可用公开且无歧义继承的 enable_shared_from_this。应在共享管理关系建立后调用，构造期间不应指望 shared_from_this 已经就绪。
-
-**独立练习**　为快照加入两个字段，并为它们分别建立别名。释放原快照、再依次释放两个别名，逐步核对析构次数与弱探针。不要用两个 get 地址是否相等判断同组关系。。
-
-> [!success]- 验收与解法
-> 用双向 owner_before 都为假核对所有权等价。第一个别名释放时另一个仍保活，最后一个释放才应看到一次析构。记录计数前不要额外保存 lock 得到的强拥有者，否则你自己会延长观察对象的寿命。
-
-**下一步**　[CPP-28 弱引用如何打断环，何时又会失去目标](<CPP-28_weak_ptr破除循环引用与弱引用缓存.md>)。下一课要解决的问题是如何用所有权图定位泄漏，掌握一次提升覆盖一次完整操作。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-28 弱引用如何打断环，何时又会失去目标](<CPP-28_weak_ptr破除循环引用与弱引用缓存.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-下面拆成 **3 个短小独立实验**，分别验证“内部取自身指针与别名保活”、“未托管栈对象抛 `bad_weak_ptr`”，以及“多线程安全 COW 热更新”。
-
-### 步骤 1：创建实验目录并进入
-
-**这一步干什么**：创建独立的 `~/cs-lab/cpp-27` 目录并切换工作路径。
-
-```bash
-mkdir -p ~/cs-lab/cpp-27 && cd ~/cs-lab/cpp-27
-```
-
-- `mkdir -p`：递归创建缺失目录，目录已存在时不报错。
-- `&&`：确保建目录成功后再执行 `cd`。
-- **预期输出**：无错误提示，终端进入 `~/cs-lab/cpp-27`。
+> [!abstract] 本课定位
+> - **核心目标**：这是智能指针面试**含金量最高**的一课。彻底掌握 `shared_ptr` 双指针与控制块结构、`make_shared` 合并分配的利弊、别名构造（Aliasing Constructor）、`enable_shared_from_this` 原理与 `bad_weak_ptr` 陷阱、**三层线程安全边界**，以及手写简版 `SharedPtr` 与 COW 配置热更新范式。
+> - **先修**：[[CPP-11_四大存储期与vector扩容引用失效]] · [[CPP-15_RAII资源获取即初始化与异常栈展开]] · [[CPP-18_左右值分类移动构造与std_move真相]] · [[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]]。
+> - **本课暂不展开**：`weak_ptr` 循环引用破环与缓存设计（见下一课 `CPP-28`）；发布共享快照的内存序原理（见 `CON-07`）。
+> - **上一课**：[[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]] ｜ **下一课**：[[CPP-28_weak_ptr破除循环引用与弱引用缓存]]
 
 ---
 
-### 实验 1：`enable_shared_from_this` 与别名构造函数保活
+## 一、双指针与控制块：对象指针 ≠ 释放责任
 
-在当前目录创建 `exp1_aliasing.cpp`（29 行），验证 `sizeof(shared_ptr) == 16`，以及子成员视图如何替宿主对象续命：
+常见 64 位实现中，`sizeof(std::shared_ptr<T>)` 是 **16 字节**，它里面装了两个裸指针：
+
+1. **存储指针（`T*`）**：调用 `get()` `*` `->` 时实际访问的地址。
+2. **控制块指针（`ControlBlock*`）**：指向堆上共享的控制块，里面保存：
+   - **强引用计数**（atomic）：归零时销毁被管理对象 `T`（调 `~T()` 或删除器）。
+   - **弱引用计数**（atomic，含强计数合持的隐式 +1）：归零时才释放**控制块内存本身**。
+   - **类型擦除的删除器与分配器**（所以不同删除器不改变 `shared_ptr<T>` 类型）。
+
+### `shared_ptr<T>(new T)` vs `make_shared<T>()` 内存布局对比
+
+```mermaid
+flowchart TD
+    subgraph S1["shared_ptr&lt;T&gt;(new T)：2 次堆分配"]
+        A1["堆块 1：对象 T"]
+        A2["堆块 2：控制块 (strong, weak, deleter)"]
+    end
+    subgraph S2["make_shared&lt;T&gt;()：1 次合并堆分配"]
+        B1["单块连续堆内存：[控制块 | 对象 T]"]
+    end
+```
+
+- **`make_shared` 的优势**：只分配 1 次堆内存，缓存局部性更好，且避免异常求值空档。
+- **`make_shared` 的唯一重大代价**：**对象析构 ≠ 内存返还！** 强计数归零时 `~T()` 照常执行，但只要还有任意 `weak_ptr` 活着（控制块不能释放），与它合在同一块内存里的 **`T` 所占字节就无法归还给操作系统**。如果 `T` 体积很大（如几十 MB 的缓存块）且可能被长期 `weak_ptr` 观测，应慎用 `make_shared`。
+- **其他局限**：`make_shared` 不支持自定义删除器，也不能直接调用非公有构造函数。
+
+> [!warning] 严禁从同一裸指针构造两个独立 `shared_ptr`
+> ```cpp
+> int* raw = new int(42);
+> std::shared_ptr<int> p1(raw); // 建控制块 A（strong = 1）
+> // std::shared_ptr<int> p2(raw); // ❌ 建控制块 B（strong = 1）-> 退出时双重释放！
+> ```
+> 正解是直接拷贝智能指针 `auto p2 = p1;`，共享同一控制块。
+
+---
+
+## 二、别名构造函数（Aliasing Constructor）：看字段，保全局
+
+如果异步任务只需要读取大快照 `Quote` 里的 `price` 字段，直接传 `&record->price` 裸指针可能悬空；把 `&record->price` 重新包成独立 `shared_ptr` 又会错删成员地址。
+
+**别名构造**把“访问谁”和“保活谁”彻底拆开：
 
 ```cpp
-#include <iostream>
-#include <memory>
-#include <string>
+#include <cassert> // assert
+#include <memory>  // std::shared_ptr、std::weak_ptr、std::make_shared
+
+struct Quote {
+    int price = 105;
+};
+
+int main() {
+    auto record = std::make_shared<Quote>(); // strong = 1
+    std::weak_ptr<Quote> probe = record;
+
+    // 别名构造：暴露的 get() 是 &record->price，但共享 record 的控制块！
+    std::shared_ptr<const int> price(record, &record->price); // strong = 2
+
+    // 判定两个 shared_ptr 是否共享同一个控制块，必须用双向 owner_before！
+    assert(!record.owner_before(price) && !price.owner_before(record));
+
+    record.reset(); // strong: 2 -> 1，Quote 依然活着！
+    assert(!probe.expired() && *price == 105);
+
+    price.reset();  // strong: 1 -> 0，此时整个 Quote 才析构
+    assert(probe.expired());
+    return 0;
+}
+```
+
+**注意**：别名保活的是宿主对象本身；如果 `&record->vec[0]` 指向的是会扩容搬迁的 `std::vector` 元素，保活宿主也防不住元素指针失效。
+
+---
+
+## 三、`enable_shared_from_this`：安全获取自身的 `shared_ptr`
+
+在类成员函数里想把“自己”交给异步回调保活时，**绝不能写 `std::shared_ptr<Self>(this)`**（会建第二个控制块导致双重释放）。
+
+正确做法是**公开且无歧义继承** `std::enable_shared_from_this<T>`（`<memory>`，C++11；`weak_from_this()` C++17 新增）：
+
+```cpp
+#include <iostream> // std::cout
+#include <memory>   // std::enable_shared_from_this、std::shared_ptr、std::make_shared
+#include <string>   // std::string
+#include <utility>  // std::move
 
 class AsyncConn : public std::enable_shared_from_this<AsyncConn> {
     std::string peer_;
 public:
-    explicit AsyncConn(std::string p) : peer_(std::move(p)) {
-        std::cout << "  [AsyncConn Ctor] " << peer_ << "\n";
+    explicit AsyncConn(std::string p) : peer_(std::move(p)) {}
+    std::shared_ptr<AsyncConn> keep_alive() {
+        // 内部持有一个隐藏 weak_ptr，从它安全升级为共享同一控制块的 shared_ptr
+        return shared_from_this();
     }
-    ~AsyncConn() { std::cout << "  [AsyncConn Dtor] " << peer_ << "\n"; }
-    std::shared_ptr<AsyncConn> keep_alive() { return shared_from_this(); }
     const std::string& peer() const noexcept { return peer_; }
 };
 
 int main() {
-    std::cout << "sizeof(shared_ptr) = " << sizeof(std::shared_ptr<AsyncConn>) << " bytes\n";
-    std::shared_ptr<const std::string> peer_view;
-    {
-        auto conn = std::make_shared<AsyncConn>("10.0.0.8:8080"); // strong=1
-        auto self = conn->keep_alive();                           // 共享控制块: strong=2
-        peer_view = std::shared_ptr<const std::string>(self, &self->peer()); // 别名构造: strong=3
-        std::cout << "inside scope use_count = " << conn.use_count() << "\n";
-    } // conn 与 self 销毁 (strong: 3 -> 1), AsyncConn 仍由 peer_view 保活!
-    std::cout << "outside scope peer_view = " << *peer_view
-              << " (use_count=" << peer_view.use_count() << ")\n";
-    return 0; // peer_view 离开作用域, strong -> 0, 触发 ~AsyncConn()!
-}
-```
+    auto conn = std::make_shared<AsyncConn>("10.0.0.8:8080");
+    auto self = conn->keep_alive(); // 共享同一控制块，use_count == 2
+    std::cout << self->peer() << " count=" << self.use_count() << '\n';
 
-#### 步骤 2：编译实验 1 源码
-
-**这一步干什么**：把 `exp1_aliasing.cpp` 编译为可执行程序 `exp1_aliasing`。
-
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp1_aliasing.cpp -o exp1_aliasing
-```
-
-- `-std=c++20`：启用 C++20 标准。
-- `-O2`：开启二级优化。
-- `-Wall -Wextra`：启用常见及额外警告。
-- `-o exp1_aliasing`：指定输出可执行文件名称。
-- **预期输出**：无任何编译告警，生成 `exp1_aliasing`。
-
-#### 步骤 3：运行实验 1 并观察生命周期
-
-**这一步干什么**：运行程序，核对 `~AsyncConn()` 究竟是在大括号结束时析构，还是等到 `main()` 末尾才析构。
-
-```bash
-./exp1_aliasing
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-sizeof(shared_ptr) = 16 bytes
-  [AsyncConn Ctor] 10.0.0.8:8080
-inside scope use_count = 3
-outside scope peer_view = 10.0.0.8:8080 (use_count=1)
-  [AsyncConn Dtor] 10.0.0.8:8080
-```
-
-明明 `conn` 和 `self` 都在大括号结束时退出了作用域，但 `[AsyncConn Dtor]` 一直等到 `outside scope` 打印完毕、`peer_view` 销毁时才触发，完美证实别名构造把控制块寿命绑定给了子视图！
-
----
-
-### 实验 2：验证未托管栈对象调用 `shared_from_this()` 的异常行为
-
-在当前目录创建 `exp2_bad_weak.cpp`（18 行），验证如果对象没有先交给 `shared_ptr` 托管，直接调用 `shared_from_this()` 会发生什么：
-
-```cpp
-#include <iostream>
-#include <memory>
-
-struct Node : public std::enable_shared_from_this<Node> {
-    std::shared_ptr<Node> grab() { return shared_from_this(); }
-};
-
-int main() {
-    Node stack_node; // 建在栈上，从未被 shared_ptr 托管，内部 weak_ptr 为空！
+    // ❌ 错误场景：栈对象或在构造函数内部调用 shared_from_this()
+    // 此时控制块尚未建立，隐藏 weak_ptr 为空；C++17 起抛出 std::bad_weak_ptr！
+    AsyncConn stack_conn("local");
     try {
-        auto sp = stack_node.grab();
+        auto bad = stack_conn.keep_alive();
+        (void)bad;
     } catch (const std::bad_weak_ptr& e) {
-        std::cout << "Caught expected exception: " << e.what() << "\n";
+        std::cout << "Caught: " << e.what() << '\n';
     }
     return 0;
 }
 ```
 
-#### 步骤 4：编译实验 2 源码
-
-**这一步干什么**：编译 `exp2_bad_weak.cpp`。
-
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp2_bad_weak.cpp -o exp2_bad_weak
-```
-
-- 参数含义与步骤 2 相同。
-- **预期输出**：零警告编译通过（运行时才会检测到控制块未绑定）。
-
-#### 步骤 5：运行实验 2 并解读异常类型
-
-**这一步干什么**：运行程序确认标准库主动抛出 `std::bad_weak_ptr`，而不是默默返回空指针或野指针。
-
-```bash
-./exp2_bad_weak
-```
-
-- **预期输出**：
-
-```text
-Caught expected exception: bad_weak_ptr
-```
+工程习惯：给继承了 `enable_shared_from_this` 的类配一个**私有构造函数 + 静态 `create()` 工厂函数**（返回 `shared_ptr`），从源头杜绝栈上误建对象。
 
 ---
 
-### 实验 3：高并发 COW 配置热更新（极短临界区 + 无锁读取）
+## 四、面试最高频：三层线程安全边界！
 
-在当前目录创建 `exp3_cow_swap.cpp`（31 行），演示工业级配置热更新标准范式：**读线程极短持锁拷贝局部 `shared_ptr<const Config>` 后立刻解锁，锁外无锁读；写线程锁外构造新版本，锁内仅做指针交换**。
+背下这句话：**`shared_ptr` 不是“万能线程安全指针”，必须分三层回答！**
+
+| 并发操作场景 | 涉及的状态 | 是否线程安全 |
+| :--- | :--- | :--- |
+| 多线程操作**各自不同的** `shared_ptr` 副本 | 控制块引用计数 | **安全**（原子增减） |
+| 多线程同时读写**同一个** `shared_ptr` 变量（如一个赋新值、一个读） | 双指针变量本体（16B 撕裂风险） | **不安全**（须加锁或 C++20 `std::atomic<std::shared_ptr<T>>`） |
+| 多线程同时修改被管理的 `*sp` 业务字段 | 业务对象内存 | **不安全**（仍须锁或原子） |
+| 用 `sp.use_count() == 1` 判断独占并写入 | 瞬时近似计数 | **不安全**（不能当写锁） |
+
+> [!note] C++17 vs C++20 原子智能指针写法
+> - **C++17**：对同一个 `shared_ptr` 变量并发读写，常用 `std::mutex` 保护，或旧式自由函数 `std::atomic_load` `std::atomic_store`（C++20 已弃用）。
+> - **C++20**：新增偏特化 **`std::atomic<std::shared_ptr<T>>`**（`<memory>`），可直接原子读写同一个共享指针变量。
+
+### 工业高频范式：COW 配置热更新（极短临界区）
 
 ```cpp
-#include <iostream>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <thread>
+#include <iostream> // std::cout
+#include <memory>   // std::shared_ptr、std::make_shared
+#include <mutex>    // std::mutex、std::lock_guard（CTAD 省模板实参需 C++17）
+#include <string>   // std::string
+#include <thread>   // std::thread
+#include <utility>  // std::move
 
 struct Config {
     int version;
     std::string endpoint;
-    Config(int v, std::string ep) : version(v), endpoint(std::move(ep)) {
-        std::cout << "  [Config Ctor] v" << version << "\n";
-    }
-    ~Config() { std::cout << "  [Config Dtor] v" << version << "\n"; }
 };
 
 int main() {
     std::mutex cfg_mtx;
-    auto global_cfg = std::make_shared<const Config>(1, "api.v1"); // const 保证读者不可篡改
+    // 用 const Config：发布后业务字段只读，读者拿到句柄即可锁外无锁读！
+    auto global_cfg = std::make_shared<const Config>(Config{1, "api.v1"});
 
     std::thread reader([&] {
         std::shared_ptr<const Config> local_snap;
         {
-            std::lock_guard lk(cfg_mtx); // 仅在拷贝指针那一微秒加锁，防止双指针撕裂!
+            std::lock_guard lk(cfg_mtx); // 只在拷贝双指针这一瞬间加锁，防撕裂
             local_snap = global_cfg;
-        }
-        std::cout << "  [Reader] got v" << local_snap->version << " -> " << local_snap->endpoint << "\n";
+        } // 立刻解锁：哪怕此时写线程切到 v2，v1 也被 local_snap 保活直到打印完毕
+        std::cout << "Reader v" << local_snap->version << ' ' << local_snap->endpoint << '\n';
     });
 
-    auto next_cfg = std::make_shared<const Config>(2, "api.v2"); // 重型初始化放在锁外!
+    // 重型构造放在锁外完成，锁内只做极快的指针交换
+    auto next_cfg = std::make_shared<const Config>(Config{2, "api.v2"});
     {
         std::lock_guard lk(cfg_mtx);
-        global_cfg = std::move(next_cfg); // 锁内仅转移所有权，极快!
+        global_cfg = std::move(next_cfg);
     }
     reader.join();
     return 0;
 }
 ```
 
-#### 步骤 6：带线程库参数编译实验 3
+---
 
-**这一步干什么**：编译多线程配置热更新程序（必须加上 `-pthread`）。
+## 五、手写简版 `SharedPtr<T>` 核心骨架（面试白板常考）
 
-```bash
-g++ -std=c++20 -O2 -pthread -Wall -Wextra exp3_cow_swap.cpp -o exp3_cow_swap
+理解引用计数怎么做到“原子安全且拷贝不漏减”，看懂这份简化实现就够了：
+
+```cpp
+#include <atomic>  // std::atomic<std::size_t>
+#include <cstddef> // std::size_t
+
+template <typename T>
+class SimpleSharedPtr {
+    struct ControlBlock {
+        std::atomic<std::size_t> strong{1}; // 初始强计数为 1
+    };
+
+    T* ptr_ = nullptr;
+    ControlBlock* ctrl_ = nullptr;
+
+    // 统一释放逻辑：仅当 fetch_sub 返回减之前的旧值为 1 时，才是最后一个强持有者
+    void release() noexcept {
+        if (ctrl_ && ctrl_->strong.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete ptr_;
+            delete ctrl_;
+        }
+        ptr_ = nullptr;
+        ctrl_ = nullptr;
+    }
+
+public:
+    SimpleSharedPtr() noexcept = default;
+    explicit SimpleSharedPtr(T* p) : ptr_(p), ctrl_(p ? new ControlBlock{} : nullptr) {}
+
+    // 拷贝构造：共享同一组指针，强计数原子 +1
+    SimpleSharedPtr(const SimpleSharedPtr& other) noexcept
+        : ptr_(other.ptr_), ctrl_(other.ctrl_) {
+        if (ctrl_) ctrl_->strong.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // 拷贝赋值：先递增右边（天然防自赋值误删！），再释放左边，最后覆盖成员
+    SimpleSharedPtr& operator=(const SimpleSharedPtr& other) noexcept {
+        if (this != &other) {
+            if (other.ctrl_) other.ctrl_->strong.fetch_add(1, std::memory_order_relaxed);
+            release();
+            ptr_ = other.ptr_;
+            ctrl_ = other.ctrl_;
+        }
+        return *this;
+    }
+
+    // 移动构造：直接偷走双指针并清空源，零原子计数操作！
+    SimpleSharedPtr(SimpleSharedPtr&& other) noexcept
+        : ptr_(other.ptr_), ctrl_(other.ctrl_) {
+        other.ptr_ = nullptr;
+        other.ctrl_ = nullptr;
+    }
+
+    ~SimpleSharedPtr() noexcept { release(); }
+
+    T* get() const noexcept { return ptr_; }
+    std::size_t use_count() const noexcept {
+        return ctrl_ ? ctrl_->strong.load(std::memory_order_relaxed) : 0;
+    }
+    T& operator*() const noexcept { return *ptr_; }
+    T* operator->() const noexcept { return ptr_; }
+};
 ```
 
-- `-pthread`：开启 POSIX 线程编译与链接支持，确保 `std::thread` 与 `std::mutex` 正常运行。
-- `-O2 -Wall -Wextra`：开启优化与严格告警检查。
-- **预期输出**：零警告通过编译，生成 `exp3_cow_swap`。
-
-#### 步骤 7：运行实验 3 并解读输出顺序
-
-**这一步干什么**：执行程序观察两个配置版本的构造与无缝退场。
-
-```bash
-./exp3_cow_swap
-```
-
-- **预期输出与关键字段解读**（因线程调度时机不同，`Reader` 可能读到 `v1` 或 `v2`）：
-
-```text
-  [Config Ctor] v1
-  [Config Ctor] v2
-  [Reader] got v2 -> api.v2
-  [Config Dtor] v1
-  [Config Dtor] v2
-```
-
-注意关键细节：无论 `reader` 抢先拿到 `v1` 还是后拿到 `v2`，即使它刚拿到 `v1` 主线程就把 `global_cfg` 换成了 `v2`，`v1` 的引用计数依然为 `1`，会一直稳稳活到 `reader` 打印结束离开作用域才安全析构！
+> [!note] 教学简化说明
+> 省略了弱引用计数（`weak_ptr`）、类型擦除删除器、`make_shared` 合并分配、空异常安全（`new ControlBlock` 抛异常时需先回收 `p`）以及移动赋值运算符。细节见 `std::shared_ptr` 源码。
 
 ---
 
-## 学习记录
+## 六、扩展案例与易错对照
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
+### P031
 
-- [ ] 能徒手画出 `shared_ptr(new T)`（两块堆内存）与 `make_shared<T>()`（单块合并内存）的双指针 + 控制块架构图，并说明 `weak = 1` 的初始设计原因。
-- [ ] 能按“各自副本 / 同一个 `shared_ptr` 变量 / `*sp` 业务对象”三层准确答出线程安全边界与撕裂读写原理。
-- [ ] 已在本地分步编译运行 `exp1_aliasing.cpp`、`exp2_bad_weak.cpp` 和 `exp3_cow_swap.cpp`，掌握别名保活与 COW 极小临界区写法。
+> [!note]- 可选补充（P031）：用双向 `owner_before` 判定共享所有权
+> - `get()` 地址相等不能证明两个 `shared_ptr` 共享同一控制块（可能是错从裸指针建了两个控制块）；反之别名构造下 `get()` 地址不同却共享同一控制块。
+> - 只有 `!a.owner_before(b) && !b.owner_before(a)` 才证明两者属于同一所有权组。
 
-## 规则依据
+### P082
 
-[C++20 工作草案 N4861 · util.smartptr.shared.const](https://github.com/cplusplus/draft/blob/n4861/source/utilities.tex#L9774)　核对要点为共享指针复制和别名构造的所有权语义。2026-12-15 对照草案源文件。书单供延伸阅读。
+> [!note]- 可选补充（P082）：写时复制（COW）的引用泄漏与并发风险
+> - 单线程下 `if (p.use_count() > 1) p = std::make_shared<std::string>(*p);` 可以实现“读共享、写分离”。
+> - 但一旦对外返回了可写引用 `char&`，调用方就能绕过写前分离直接改旧块；而且在多线程下 `use_count()` 检查后另一线程可能刚完成拷贝，**不能用 `use_count()` 替代锁**。
+
+### 单线程写时复制（COW）快照范式与四条红线
+
+把 `shared_ptr<std::string>` 封装在类内，读时共享同一块堆内存，真正写入且 `use_count() > 1` 时才复制新块并做 `swap`，可同时实现零拷贝快照与强异常安全：
+
+```cpp
+#include <iostream> // std::cout
+#include <memory>   // std::shared_ptr std::make_shared
+#include <string>   // std::string
+
+class Note {
+    std::shared_ptr<std::string> p_ = std::make_shared<std::string>();
+
+public:
+    // 只返回 const 视图共享指针：外部只能读，绝不暴露可写的 std::string&
+    std::shared_ptr<const std::string> snapshot() const { return p_; }
+
+    // 警告：仅限单线程！多线程下 use_count() 判断存在 TOCTOU 竞态
+    void append(char c) {
+        if (p_.use_count() > 1) {
+            auto next = std::make_shared<std::string>(*p_);
+            next->push_back(c);
+            p_.swap(next); // 新块准备好后再 noexcept 切换，失败时旧值无损
+        } else {
+            p_->push_back(c); // 独占时原地追加，零额外堆拷贝
+        }
+    }
+};
+
+int main() {
+    Note a;
+    a.append('A');           // use_count == 1，原地追加
+    Note b = a;              // 共享 "A"，use_count == 2
+    auto old = a.snapshot(); // 只读快照，use_count == 3
+
+    b.append('B');           // b 检测到 > 1，分离出 "AB"；原块剩 a 和 old
+    a.append('C');           // a 检测到 > 1，分离出 "AC"；原块剩 old
+
+    std::cout << "old=" << *old
+              << " a=" << *a.snapshot()
+              << " b=" << *b.snapshot() << '\n'; // old=A a=AC b=AB
+    return 0;
+}
+```
+
+- **仅限单线程**：`use_count()` 只是瞬时快照估算，并发下检查通过的瞬间其他线程可能刚拷贝了一份 `Note`，无法充当写锁。
+- **严禁返回可写引用**：暴露 `std::string&` 或 `char&` 会让调用者绕过 `use_count()` 检查原地篡改，污染所有共享快照。
+- **移动后判空**：默认移动会把源对象的 `p_` 置空；若业务允许移动后的源对象继续调用 `append`，必须显式处理空指针。
+- **内存驻留代价**：长期保留一个小快照会钉住整块底层大内存，直到最后一个 `shared_ptr` 析构。
+
+---
+
+## 七、记忆锚点速记卡
+
+- **结构**：双指针（对象指针 + 控制块指针 = 16B）；强计数归零析构对象，弱计数归零释放控制块。
+- **`make_shared` 权衡**：1 次分配缓存友好；代价是 `weak_ptr` 存活期间大对象内存无法归还 OS。
+- **线程安全三层**：各副本安全；**同变量读写不安全**（锁或 C++20 `atomic<shared_ptr>`）；`*sp` 业务字段不安全。
+- **两个严禁**：严禁同裸指针建两份 `shared_ptr`；严禁 `shared_ptr(this)`（改用 `enable_shared_from_this`）。
+
+更多接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]（官方参考：[std::shared_ptr](https://en.cppreference.com/w/cpp/memory/shared_ptr)）。
+
+---
+
+## 本章高频基础八股问答
+
+先合上正文口述要点，再展开核对，把薄弱题记进 0–3 分表里。
+
+### 1. [基础必答] `std::shared_ptr` 内部结构是什么？控制块里存了什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 常见实现含两个指针（64 位下 16B）：对象指针与控制块指针。控制块位于堆上，包含原子强引用计数、原子弱引用计数，以及类型擦除的删除器和分配器。强计数归零销毁对象，弱计数也归零才释放控制块本身。
+
+### 2. [基础必答] `std::shared_ptr` 的线程安全边界到底在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 必须分三层：多线程操作各自不同的 `shared_ptr` 副本是安全的（引用计数原子操作）；多线程同时读写**同一个** `shared_ptr` 变量**不安全**（双指针撕裂风险，须加锁或用 C++20 `std::atomic<std::shared_ptr<T>>`）；多线程同时修改 `*sp` 业务字段同样**不安全**，需另加同步或发布为 `const` 只读快照。
+
+### 3. [基础必答] 为什么优先用 `std::make_shared`？它有什么缺点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `make_shared` 将对象和控制块合并为一次堆分配，缓存友好且异常安全。缺点：强计数归零时只析构对象，只要还有 `weak_ptr` 存活，整块内存无法归还 OS；此外不支持自定义删除器，也不能直接调用非公有构造函数。
+
+### 4. [易混辨析] `use_count()` 准确吗？能否在多线程下用 `if (sp.use_count() == 1)` 做独占修改？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 不准确，多线程下只是瞬时近似值且不提供跨线程同步保证。判断完的下一纳秒其他线程就可能拷贝 `shared_ptr`。它仅用于调试观察，不能充当写锁。
+
+### 5. [高频踩坑] 如何在成员函数里安全返回指向自身的 `shared_ptr`？直接 `shared_ptr(this)` 会怎样？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 直接写 `std::shared_ptr<T>(this)` 会建第二个控制块导致双重释放。正确做法是公有且无歧义继承 `std::enable_shared_from_this<T>` 并调用 `shared_from_this()`。注意绝不能对栈对象或在构造函数内调用（C++17 起抛 `std::bad_weak_ptr`）。
+
+### 6. [机制追问] 什么是 `shared_ptr` 的别名构造函数？它有什么用？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `std::shared_ptr<U>(owner, member_ptr)` 允许暴露成员指针 `member_ptr`，却共享宿主 `owner` 的控制块与强计数，保证读取子字段期间整个宿主对象不被销毁。判断两个句柄是否同属一个控制块应使用双向 `!a.owner_before(b) && !b.owner_before(a)`。
+
+### 7. [机制追问] 移动一个 `shared_ptr` 会修改引用计数吗？为什么拷贝赋值要先加右计数再减左？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 移动只转移双指针并清空源，**完全不涉及原子引用计数操作**，零开销。拷贝赋值先递增右计数再递减左计数（或判 `this != &other`），防止自赋值或间接引用自赋值时先把唯一对象误删成悬空指针。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+| Q7 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 <!-- cs-navigation-start -->
 ---

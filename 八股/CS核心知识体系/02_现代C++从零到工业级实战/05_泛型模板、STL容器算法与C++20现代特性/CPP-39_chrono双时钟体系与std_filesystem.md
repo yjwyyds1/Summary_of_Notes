@@ -27,438 +27,234 @@ tags:
   - clock
 ---
 
-# CPP-39　给回放记录时间并定位输入文件
+# CPP-39：`std::chrono` 双时钟体系与 `std::filesystem`
 
-第 39 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-40](<CPP-40_未定义行为UB三级边界与O2优化真相.md>)
+> [!abstract] 本课定位
+> - **核心目标**：掌握 `<chrono>` 强类型时间单位与双时钟分工（`steady_clock` 测耗时/超时 vs `system_clock` 挂钟/日历）、截止点预算计算、`duration_cast` 与 `floor` 截断差异，以及 `<filesystem>` 路径拼接安全陷阱（`operator/` 绝对路径覆写）、无异常 `std::error_code` 重载与 TOCTOU 规避。
+> - **先修**：[[CPP-14_文件流状态位与C++20_std_format]] · [[CPP-19_运算符重载规范与C++20三路比较]] · [[CPP-37_现代错误处理异常安全optional与variant]]
+> - **版本说明**：`<chrono>` 基础时钟与 `duration` 为 C++11（字面量 `1s` `10ms` 为 C++14，`floor` 为 C++17，日历 `year_month_day` 与时区为 **C++20**）；`<filesystem>` 为 **C++17**（GCC 8 及更老版本需额外链接 `-lstdc++fs`，GCC 9+ 已内置）。
+> - **上一课**：[[CPP-38_C++20_Ranges惰性视图投影与dangling]] ｜ **下一课**：[[CPP-40_未定义行为UB三级边界与O2优化真相]]
 
-**学完要能做到**　区分墙上时间、持续量和截止点，诊断相对路径与文件错误。
+---
 
-**先修**　[CPP-14 读取文件、区分流状态并生成报告](<../02_复合类型、借用视图与内存生命周期/CPP-14_文件流状态位与C++20_std_format.md>) · [CPP-19 给价格定义加法和排序](<../03_RAII、面向对象与多态底层机制/CPP-19_运算符重载规范与C++20三路比较.md>) · [CPP-37 缺失、失败与一次完整提交](<CPP-37_现代错误处理异常安全optional与variant.md>)
+## 一、`std::chrono`：用强类型消灭单位混用与负耗时
 
-## 先解决一个问题
+裸数字 `int timeout = 100;` 从不告诉你它是秒还是毫秒，也不知道参考哪个时钟原点。`<chrono>` 把时间拆成三个强类型概念：
 
-同事报告一次回放耗时为负，而你在另一台机器上连文件都找不到。这两个问题有共同的起点。一个数字没有说明对应哪个时间原点，一串相对路径也没有说明从哪个目录出发。把参照系一起记录下来，结果才有解释。
+- **`duration`（时间段）**：计数 + 编译期比例因子 `std::ratio`（例如 `1s + 250ms` 编译期通分为 `1250ms`，对象大小仅 `8B` 整数，零额外开销）。
+- **`clock`（时钟）**：定义原点（Epoch）和节拍。
+- **`time_point`（时间点）**：绑定某个具体时钟的原点 + 一段 `duration`。**不同时钟的时间点不能相减**（编译期直接拦截）。
 
-### 用带单位的类型代替裸数字
+### 三大时钟严格分工
 
-duration 表示一段时间，包含计数和每个计数对应多少秒的比例。milliseconds{1500} 表示 1500 个千分之一秒。time_point 是某个时钟原点加上一段持续量。同一时钟的两个时间点相减得到持续量，时间点加持续量得到新的时间点。system_clock 适合记录现实日期时间，系统校时可能使读数跳变。steady_clock 适合测经过的时间，不能把它的原点当成现实日期。
-
-### 截止点只计算一次
-
-预算 100 毫秒，第一次等了 60 毫秒。如果每次重试都重新给 100 毫秒，累计就可能远超预算。先记录 start，再算 deadline，每轮比较 now 与 deadline，仅在尚未到期时计算剩余量。若接口只接受整数毫秒，duration_cast 对整数目标向零截断。还剩 0.8 毫秒时得到 0，如何解释 0 取决于接口，需明确是立即返回还是另有含义。
-
-## 跟踪一次执行
+| 时钟 | 是否保证单调 | 适用场景 | 踩坑后果 |
+| --- | --- | --- | --- |
+| `steady_clock` | **保证永不回退** | 测耗时、超时截止点 `deadline` | 不能当现实日期展示 |
+| `system_clock` | 不保证（受 NTP 校时影响） | 日志时间戳、Unix 纪元、C++20 日历 | NTP 回拨会导致耗时变负数 |
+| `high_resolution_clock` | **不保证**（常为前两者别名） | **不推荐直接使用** | 别名成 `system_clock` 时踩回拨坑 |
 
 ```mermaid
-flowchart LR
-    N0["起点加预算"] --> N1["与当前点相减"] --> N2["检查余量"] --> N3["组合输出路径"]
+flowchart TD
+    A["需要使用时间"] --> B{"是测耗时/设超时，还是记现实日期?"}
+    B -- "测耗时 / 超时 deadline" --> C["std::chrono::steady_clock"]
+    C --> D["先算一次总 deadline，每轮算 deadline - now()"]
+    B -- "日志时间戳 / 日期" --> E["std::chrono::system_clock"]
+    E --> F["C++20 可配合 year_month_day 与时区"]
 ```
 
-| 相对开始时刻 | 到期判断 | 可用预算 |
-| --- | --- | --- |
-| 0毫秒 | 未到 | 100毫秒 |
-| 60毫秒 | 未到 | 40毫秒 |
-| 99毫秒 | 未到 | 1毫秒 |
-| 100毫秒 | 已到 | 0毫秒 |
+---
 
-### 对照代码读懂每一步
+## 二、单位转换、截断与截止点模板
 
-100ms 是带类型的字面量，命名空间引入只在函数内部生效。实验用人为构造的时间点精确验证边界，测真实任务时再把起止点换成两次 now()。文件名测试只比较最后一段，既没有创建 data 目录，也没有证明 today.txt 可读。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 1. 头文件与 C++ 标准库 / 时间与文件系统接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::chrono::steady_clock` / `system_clock` / `.now()` / `.time_since_epoch()` | `<chrono>`（C++11） | **`steady_clock`**：单调递增，专用于**耗时与超时截止点**；**`system_clock`**：墙上挂钟（受 NTP 校时影响可能跳变），专用于**现实日期与 Unix 纪元时间戳**。 | 禁止不同时钟的 `time_point` 相减（编译期拦截）；慎用 `high_resolution_clock`（常只是前两者别名，不保证单调）。 |
-| `std::chrono::duration<Rep, Period>` / `duration_cast<To>(d)` / `.count()` / `chrono_literals` (`1s`/`250ms`/`100ms`/`10ms`) | `<chrono>`（C++11；字面量 C++14） | `duration` 为带编译期比例单位的持续量（如 `sizeof(1s + 250ms) == 8B`）；`duration_cast` 整数转换**向零截断**（细转粗必须显式调用）；浮点 `duration<double>` 可无截断隐式转换。 | 负值分窗需向负无穷取整时用 **`std::chrono::floor`**（C++17）；使用字面量前需 `using namespace std::chrono_literals;`。 |
-| `std::chrono::year_month_day` / `std::chrono::year` / `.ok()` | `<chrono>`（**C++20**） | C++20 原生日历类型，支持 `year{2026} / 11 / 22` 编译期构造与闰年合法性校验（`2026-02-29` 的 `.ok()` 为 `false`）。 | **C++17 无日历/时区库**，不能编译 `year_month_day`；需退回传统 `<ctime>` 或第三方 `date` 库。 |
-| `std::filesystem::path`：`operator/` / `operator/=` / `.filename()` / `.string()` / `.generic_string()` / `.lexically_normal()` | `<filesystem>`（**C++17**） | 跨平台路径对象（构造与拼接**不访问磁盘**）；`generic_string()` 统一用 `/` 分隔符输出；`lexically_normal()` 仅词法化简（遇到符号链接可能偏离真实目标）。 | **核心避坑**：`operator/` 右侧是**绝对路径**（如 `fs::path("/var/log") / "/etc/passwd"`）会**直接丢弃左侧**！ |
-| `temp_directory_path(ec)` / `create_directory(p, ec)` / `file_size(p, ec)` / `remove(p, ec)` | `<filesystem>`（**C++17**） | 传 `std::error_code& ec` 走无异常错误路径：`file_size` 失败返回 `static_cast<uintmax_t>(-1)`（`18446744073709551615`）并置位 `ec`，必须先查 `ec` 再用返回值。 | 先查 `exists` 再打开存在 TOCTOU 竞态，应直接打开文件并检查流状态。 |
-| `std::error_code`：`.message()` / `.value()` / `.clear()` / `bool(ec)` | `<system_error>`（C++11） | 保存操作系统/库错误码而不抛出异常；复用前注意 `ec.clear()`。 | GCC 9+ 默认内置 `<filesystem>`，无需再手动链接 `-lstdc++fs`。 |
-| `std::ofstream` / `std::this_thread::sleep_for` / `std::cout` / `std::cerr` / `assert` | `<fstream>` / `<thread>` / `<iostream>` / `<cassert>` | 文件输出流（直接接收 `fs::path`）、线程休眠、标准输出/错误流与运行期断言。 | Windows 文本模式 `\n` 会转为 `\r\n`（2B），故同一份 `"status=ok\n"` 在 Windows 常见为 11B、Linux 为 10B。 |
-
-### 2. 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
-| --- | --- | --- |
-| `g++ -std=c++20` | 启用 C++20 标准（实验 2 `year_month_day` **必需**）。 | `<filesystem>` 与主实验/`exp1`/`exp3` 在 **C++17**（`-std=c++17`）下即可编译；GCC 8 需追加 `-lstdc++fs`。 |
-| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格报错非标准扩展、指定输出文件名。 | `exp1` 若删掉 `duration_cast` 直接转整数微秒会被编译器拦截精度丢失。 |
-| `mkdir -p` / `&&` / `cd` / `./` / `.\demo.exe` | 递归建目录、成功后切目录、从当前目录运行程序。 | 相对路径依赖进程当前工作目录，排障时务必记录 `current_path`。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <cassert>
-#include <chrono>
-#include <filesystem>
-int main() {
-    // 用可控的起点避免真实等待引入调度误差。
-    using namespace std::chrono;
-    using namespace std::chrono_literals;
-    // 固定时间点模拟两次采样，测试无需真的等待。
-    const auto start = steady_clock::time_point{};
-    auto deadline = start + 100ms;
-    auto now = start + 60ms;
-    assert(deadline - now == 40ms && now < deadline);
-    std::filesystem::path dir{"data"};
-    auto file = dir / "today.txt"; // 只构造路径，不要求文件已存在。
-    assert(file.filename() == "today.txt");
-}
-```
-
-本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
-
-### 路径组合和真实访问分开
-
-filesystem::path 保存路径，斜杠运算符按路径规则拼接分量。相对路径通常从进程当前工作目录解析，IDE 的运行目录可能与源码目录不同。lexically_normal 只按字符串分量化简，不访问磁盘。遇到符号链接时化简可能改变实际指向。需要知道文件是否可读时直接尝试打开并检查流状态。提前查 exists 到打开之间文件仍可能改变。
-
-### 把环境问题变成可复查的记录
-
-分别从工程根和构建目录启动，记录 current_path、传入的原始参数与打开结果。文件系统查询的 error_code 重载可在失败时返回错误，先看 ec 再解释结果。如果两个启动点读到同名不同文件，把实验改成显式传入绝对路径再对照。
-
-### 把本课用在回放程序里
-
-从命令行接受路径，检查找不到文件的路径。 [查看分步任务与验收样本](<../行情回放实践.md>)
-
-### 读时间与文件错误时区分层次
-
-| 问题 | 可观察证据 | 后续判断 |
-| --- | --- | --- |
-| 耗时是否为正 | 稳定时钟的差值 | 短任务可能得到零个刻度 |
-| 日期是否可展示 | 系统时间点 | 还要确定时区与格式 |
-| 目录是否如预期 | 当前工作目录和路径分量 | 不能凭拼接成功推断可读取 |
-| 文件大小查询失败 | error_code | 失败哨兵不能当作真实字节数 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“高分辨率时钟一定适合计时吗？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
-
-<!-- roadmap135:begin -->
 ### P068
 
-把剩余时间从微秒转成毫秒。让结果恰好小于一毫秒，检查截断是否提前触发超时。
+`duration` 单位转换遵守“**无损隐式放行，有损必须显式转换**”：
 
-> [!example]- 时钟与时间单位 · Date / Time
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> steady_clock 计算耗时，system_clock 记录时间点。1500 毫秒转换为整数秒丢掉 500 毫秒。日历日期转本地时刻时还需明确时区及重复时刻处理策略。
->
-> time_point 绑定时钟与纪元，duration 只表示长度。相同时钟的两个时刻相减得到长度。单位换算由比例完成，整数目标会向零截断。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["1500毫秒"]
->     N0 --> N1["整数秒1"]
->     N1 --> N2["剩余500毫秒"]
->     N2 --> N3["浮点秒1.5"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <chrono>
->
-> // time_point 绑定时钟与纪元，duration 只表示长度。
-> using namespace std::chrono;
->
-> int main() {
->     // 先用整数秒观察截断，再用浮点秒观察保留的小数部分。
->     milliseconds d{1500};
->     auto sec = duration_cast<seconds>(d);
->
->     duration<double> precise = d;
->
->     // 预期结果　整秒为 1，剩余 500 毫秒
->     assert(sec.count() == 1 && d - sec == milliseconds{500} && precise.count() == 1.5);
-> }
-> ```
->
-> **预期结果**　整秒为 1，剩余 500 毫秒。
->
-> **面试自测**
->
-> **时间点和时间段为什么要分类型？**
->
-> > [!answer]- 展开参考回答
-> > time_point 绑定时钟与纪元，duration 只表示长度。结合程序说明时，先用整数秒观察截断，再用浮点秒观察保留的小数部分。
->
-> **实战练习**
->
-> 对 -1500 毫秒分别用 duration_cast 和 floor 到秒，预期 -1 与 -2。
->
-> > [!tip]- 验收思路与错误定位
-> > 整数 duration_cast 将负值向零截断，floor 则向负无穷方向取整。在把时间戳划分为固定窗口时，零点之前的事件需要尤其注意这一位差异。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-### 到其他章节验证
-
-以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
-
-- [P124 spdlog过滤与刷新](<../08_第三方库实训/P124_spdlog过滤与刷新.md#P124>)　把日志过滤阈值与缓冲刷新分开试验。没有看到日志时判断是未生成还是尚未刷新。 完成主线后按项目需要选做。
-- [P125 gRPC截止时间](<../08_第三方库实训/P125_gRPC截止时间.md#P125>)　给一次请求设总截止点，比较多次重试共享预算和每次重置预算的实际差别。 完成主线后按项目需要选做。
-- [P134 Orbit采样实验](<../08_第三方库实训/P134_Orbit采样实验.md#P134>)　以同一负载比较多轮采样，区分墙上经过时间、热点函数与采样波动。 完成主线后按项目需要选做。
-
-## 合上代码做一次复盘
-
-**面试问题**　高分辨率时钟一定适合计时吗？
-
-> [!tip]- 回答与理由
-> 分辨率说明可表达的刻度，单调性说明读数是否倒退。high_resolution_clock 可能是其他时钟的别名。测短任务要重复采样并检查结果是否真的被使用，单次读数还包括读时钟等开销。
-
-**独立练习**　把预算改为 1500 微秒，比较经过 1499 和 1500 微秒。
-
-> [!success]- 验收与解法
-> 前者还剩 1 微秒，转为整数毫秒得到 0，后者确实到期。先比较原精度的时间点，再决定报告用什么单位。用构造的时间点测试可避免依赖系统调度。
-
-**下一步**　[CPP-40 给程序的每一次访问和计算写出依据](<CPP-40_未定义行为UB三级边界与O2优化真相.md>)。下一课要解决的问题是如何区分三种行为边界，先证明加法、访问与对象寿命合法再执行。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-40 给程序的每一次访问和计算写出依据](<CPP-40_未定义行为UB三级边界与O2优化真相.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-下面将 `<chrono>` 与 `<filesystem>` 拆成 **3 个各自独立、20~30 行的微实验**，逐个编译运行并解读关键字段。
-
-### 3.1 准备实验目录
-
-**这一步干什么**：创建本课专属实验目录并切换到该目录。
-
-```bash
-mkdir -p ~/cs-lab/cpp-39 && cd ~/cs-lab/cpp-39
-```
-
-**参数与符号解释**：
-- `mkdir -p`：若父目录不存在则递归创建，已存在时不报错。
-- `&&`：仅当前面创建成功后再执行 `cd` 进入目标目录。
-
-**预期输出**：静默完成，终端当前路径切换至 `~/cs-lab/cpp-39`。
-
----
-
-### 3.2 实验 1：`duration` 零开销编译期换算与 `steady_clock` 测时
-
-**这一步干什么**：编写 `exp1_steady_duration.cpp`，验证 `1s + 250ms` 在编译期直接折叠为 `1250ms`（且对象大小仅 8 字节），并用 `steady_clock` 测量 `sleep_for(10ms)` 的真实单调耗时。
+- 细 → 粗（如 `milliseconds` 转 `seconds`）必须显式调用 `duration_cast<seconds>(d)`（向零截断），或 C++17 `std::chrono::floor<seconds>(d)`（向负无穷取整）。
+- 转浮点秒 `duration<double>` 不会截断整数位，可直接隐式转换。
 
 ```cpp
-// exp1_steady_duration.cpp
-#include <chrono>
-#include <iostream>
-#include <thread>
-
-using namespace std::chrono_literals; // 引入 1s, 250ms, 10ms 字面量
+#include <chrono>   // std::chrono::steady_clock duration_cast floor year_month_day
+#include <iostream> // std::cout
 
 int main() {
-    constexpr auto total_wait = 1s + 250ms; // 编译期自动通分为 milliseconds
-    static_assert(total_wait.count() == 1250, "Must be 1250ms at compile time");
-    static_assert(sizeof(total_wait) == sizeof(total_wait.count())); // 仅 8B 整数
-    std::cout << "1s + 250ms = " << total_wait.count()
-              << "ms (sizeof=" << sizeof(total_wait) << "B)\n";
+    using namespace std::chrono;
+    using namespace std::chrono_literals; // C++14：引入 1s 250ms 100ms 字面量
 
-    auto start = std::chrono::steady_clock::now();
-    std::this_thread::sleep_for(10ms);
-    auto raw_diff = std::chrono::steady_clock::now() - start;
+    // 1. 编译期自动通分为 milliseconds，比例因子不占运行期内存
+    constexpr auto total = 1s + 250ms;
+    static_assert(total.count() == 1250);
 
-    // 细粒度(ns) -> 粗粒度(us) 会截断尾数，必须显式 duration_cast
-    auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(raw_diff);
-    // 转浮点秒 duration<double> 无整数截断，可直接隐式转换
-    std::chrono::duration<double> elapsed_sec_fp = raw_diff;
+    // 2. 正数与负数截断差异（P068）：duration_cast 向零截断，floor 向负无穷取整
+    milliseconds pos{1500};
+    milliseconds neg{-1500};
+    std::cout << "1500ms -> cast=" << duration_cast<seconds>(pos).count() << "s "
+              << "remain=" << (pos - duration_cast<seconds>(pos)).count() << "ms\n"; // 1s 500ms
+    std::cout << "-1500ms -> cast=" << duration_cast<seconds>(neg).count() << "s "
+              << "floor=" << floor<seconds>(neg).count() << "s\n"; // -1s -2s
 
-    std::cout << "steady elapsed >= 9000us: " << std::boolalpha
-              << (elapsed_us.count() >= 9000)
-              << " (" << elapsed_sec_fp.count() << "s)\n";
-    return 0;
+    // 3. 总截止点只算一次：避免多次重试每次都重置 100ms 导致总超时翻倍
+    const auto start = steady_clock::now();
+    const auto deadline = start + 100ms;
+    const auto now = start + 60ms; // 模拟已过 60ms
+    if (now < deadline) {
+        auto left_ms = duration_cast<milliseconds>(deadline - now).count();
+        std::cout << "remaining=" << left_ms << "ms\n"; // 40ms
+    }
+
+    // 4. C++20 原生日历类型（C++17 无此特性，需退回平台安全的 gmtime_r/localtime_r）
+    constexpr year_month_day ok_date = year{2026} / 11 / 22;
+    constexpr year_month_day bad_leap = year{2026} / 2 / 29;
+    std::cout << "ok=" << ok_date.ok() << " bad_leap=" << bad_leap.ok() << '\n'; // 1 0
 }
 ```
 
-**步骤 1：编译 `exp1_steady_duration.cpp`**
-
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp1_steady_duration.cpp -o exp1_steady_duration
-```
-
-- `-std=c++20`：启用 C++20 标准；`-O2 -Wall -Wextra`：开启优化与全面编译警告；`-o exp1_steady_duration`：指定输出可执行文件名称。
-- **预期输出**：`static_assert` 编译期全部通过，静默生成 `exp1_steady_duration`。
-
-**步骤 2：运行 `exp1_steady_duration`**
-
-```bash
-./exp1_steady_duration
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-1s + 250ms = 1250ms (sizeof=8B)
-steady elapsed >= 9000us: true (0.010xxx s)
-```
-
-- `sizeof=8B` 证明比例因子 `std::milli` 根本不占运行期内存；`0.010xxx s` 展示了操作系统调度唤醒后的真实毫秒级休眠时间。
+> [!note]- 可选补充（P068）：剩 `0.8ms` 转整数毫秒会怎样？
+> `duration_cast<milliseconds>` 向零截断会得到 `0`，容易被误判为“已超时”。**先在原高精度时间点上比较 `now < deadline`**，再决定对外显示或传递的整数单位。
 
 ---
 
-### 3.3 实验 2：`system_clock` 挂钟纪元与 C++20 编译期日历校验
+## 三、`std::filesystem`：路径拼接陷阱与无异常探测（C++17）
 
-**这一步干什么**：编写 `exp2_system_calendar.cpp`，获取当前 `system_clock` 的 Unix 纪元秒数，并体验 C++20 新增的 `year_month_day` 合法性编译期校验。
+需要 `#include <filesystem>`（C++17）和 `#include <system_error>`（C++11）。
 
-```cpp
-// exp2_system_calendar.cpp
-#include <chrono>
-#include <iostream>
+### 1. 常用路径操作与 `operator/` 大坑
 
-int main() {
-    auto wall_now = std::chrono::system_clock::now();
-    auto unix_sec = std::chrono::duration_cast<std::chrono::seconds>(
-        wall_now.time_since_epoch());
-    std::cout << "Unix epoch seconds > 1700000000? "
-              << std::boolalpha << (unix_sec.count() > 1700000000) << "\n";
+- `fs::path` 只负责管理路径字符串分量，**构造或拼接路径不会访问磁盘，也不证明文件存在**。
+- **高频安全陷阱**：`operator/` 在右侧是**相对路径**时自动补平台分隔符拼接；但如果右侧是**绝对路径**（如 `"/etc/passwd"` 或带盘符），它会**直接丢弃左侧路径，完全返回右侧路径**！
+  - 处理外部用户输入文件名时，必须校验不是绝对路径，并配合 `lexically_normal()` 或 `weakly_canonical()` 确认结果仍在 `base_dir` 之下（防目录穿越）。
+- `filename()` 取文件名；`generic_string()` 输出统一使用 `/` 的跨平台字符串。
+- `lexically_normal()` 仅做词法化简，不访问磁盘；存在符号链接时化简结果可能改变真实指向。
 
-    // C++20 原生日期类型：编译期直接构造并判断闰年合法性
-    constexpr std::chrono::year_month_day valid_ymd = std::chrono::year{2026} / 11 / 22;
-    constexpr std::chrono::year_month_day bad_leap  = std::chrono::year{2026} / 2 / 29;
-    std::cout << "2026-11-22 valid? " << valid_ymd.ok()
-              << ", 2026-02-29 valid? " << bad_leap.ok() << "\n";
-    return 0;
-}
-```
+### 2. 双重载设计：抛异常 vs `std::error_code`
 
-**步骤 1：编译 `exp2_system_calendar.cpp`**
+绝大多数 `<filesystem>` 函数都提供两个版本：
+- **不传 `ec`**：失败时直接抛 `std::filesystem::filesystem_error`（注意：即使 `fs::exists(p)` 在无权限时也会抛异常！）。
+- **传 `std::error_code& ec`**：失败时写入 `ec` 并返回哨兵值（例如 `file_size` 失败返回 `static_cast<uintmax_t>(-1)`），**零异常开销**。
 
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp2_system_calendar.cpp -o exp2_system_calendar
-```
-
-- `-std=c++20` 是使用 `std::chrono::year_month_day` 与 `/` 日期拼装语法的必要参数。
-- **预期输出**：编译静默通过，生成 `exp2_system_calendar`。
-
-**步骤 2：运行 `exp2_system_calendar`**
-
-```bash
-./exp2_system_calendar
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-Unix epoch seconds > 1700000000? true
-2026-11-22 valid? true, 2026-02-29 valid? false
-```
-
-- 2026 年不是闰年，`bad_leap.ok()` 无需手动写闰年判断逻辑即可直接得出 `false`。
-
----
-
-### 3.4 实验 3：`std::filesystem` 无异常探测与 `operator/` 覆写验证
-
-**这一步干什么**：编写 `exp3_filesystem.cpp`，在系统临时目录创建一个沙盒文件读取大小，演示用 `std::error_code` 接收文件系统错误并探测不存在的文件，并直观演示 `operator/` 遇到绝对路径时如何覆写左侧目录。
+**工程原则**：文件缺失、权限不足属于常态分支，优先使用 `std::error_code` 重载；复用同一个 `ec` 对象前记得 `ec.clear()`。另外，**不要“先 `exists()` 再打开”**（存在 TOCTOU 竞态窗口：检查完文件可能就被删掉了），正确做法是**直接打开文件并检查流状态**。
 
 ```cpp
-// exp3_filesystem.cpp
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <system_error>
+#include <filesystem>   // std::filesystem（C++17）
+#include <fstream>      // std::ifstream
+#include <iostream>     // std::cout
+#include <system_error> // std::error_code
 
 namespace fs = std::filesystem;
 
 int main() {
-    std::error_code ec; // 传给文件系统接口，出错写入 ec 而不抛异常
-    fs::path tmp_dir = fs::temp_directory_path(ec);
-    if (ec) return 1;
-    tmp_dir /= "cpp39_demo_sandbox";
-    // 在私人实验环境运行。已有同名目录时退出，避免覆盖旧文件。
-    if (!fs::create_directory(tmp_dir, ec)) {
-        std::cerr << "Directory exists or creation failed: " << ec.message() << "\n";
-        return 1;
+    // 1. 演示 operator/ 遇到绝对路径直接丢弃左侧的陷阱
+    fs::path p_rel = fs::path("/var/log") / "app.log";
+    fs::path p_abs = fs::path("/var/log") / "/etc/passwd";
+    std::cout << "rel=" << p_rel.generic_string()
+              << " abs=" << p_abs.generic_string() << '\n';
+    // 输出：rel=/var/log/app.log abs=/etc/passwd
+
+    // 2. 无异常探测文件大小：先看 ec，绝不能把失败哨兵 uintmax_t(-1) 当真实字节数
+    std::error_code ec;
+    auto sz = fs::file_size("data/today.txt", ec);
+    if (ec) {
+        std::cout << "probe failed: " << ec.message() << '\n';
+    } else {
+        std::cout << "size=" << sz << "B\n";
     }
 
-    fs::path file_path = tmp_dir / "metrics.log";
-    {
-        std::ofstream ofs(file_path); // fs::path 可直接传给 fstream
-        ofs << "status=ok\n";
-        ofs.close();
-        if (!ofs) return 2;
+    // 3. 读取文件直接打开检查流状态，避免先 exists() 再 open() 的 TOCTOU 竞态
+    std::ifstream ifs("data/today.txt");
+    if (!ifs) {
+        std::cout << "open failed\n";
     }
-
-    auto fsize = fs::file_size(file_path, ec);
-    if (ec) return 5;
-    std::cout << "File: " << file_path.filename().string()
-              << ", size=" << fsize << "B, ec=" << ec.value() << "\n";
-
-    // 探测不存在的文件：失败时返回 static_cast<uintmax_t>(-1) 并设置 ec
-    auto missing = fs::file_size(tmp_dir / "non_existent.bin", ec);
-    std::cout << std::boolalpha << "Missing probe: size=" << missing
-              << ", has_error=" << static_cast<bool>(ec) << "\n";
-
-    ec.clear();
-    if (!fs::remove(file_path, ec)) return 3;
-    if (!fs::remove(tmp_dir, ec)) return 4;
-
-    // 演示 fs::path::operator/ 的绝对路径覆写行为
-    fs::path joined_rel = fs::path("/var/log") / "app.log";
-    fs::path joined_abs = fs::path("/var/log") / "/etc/passwd";
-    std::cout << "Join rel: " << joined_rel.generic_string()
-              << " | Join abs: " << joined_abs.generic_string() << "\n";
-    return 0;
+    // 注：Windows 文本模式下 '\n' 写入后会变成 '\r\n'（2 字节），与 Linux 字节数差 1
 }
 ```
 
-**步骤 1：编译 `exp3_filesystem.cpp`**
+---
 
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp3_filesystem.cpp -o exp3_filesystem
+## 四、笔试找 Bug：错对同框
+
+```cpp
+// Wrong 1: 用 system_clock 算耗时或等待 deadline（NTP 回拨会导致负数或长时死等）
+// auto t0 = std::chrono::system_clock::now();
+// Fix: 改用 std::chrono::steady_clock::now()
+
+// Wrong 2: 不同时间单位直接隐式截断赋值，或不同时钟相减
+// std::chrono::milliseconds ms = 1500ms;
+// std::chrono::seconds s = ms; // 编译错误！必须 duration_cast<seconds>(ms)
+// auto bad = steady_clock::now() - system_clock::now(); // 编译错误！
+
+// Wrong 3: 未校验用户输入直接 base / user_path
+// fs::path target = base_dir / user_input; // 若 user_input 是 "/etc/passwd"，base_dir 被完全丢弃！
+
+// Wrong 4: 以为 fs::exists(p) 绝不抛异常
+// if (fs::exists(secret_dir)) { ... } // 无权限时无 ec 版本照样抛 filesystem_error！
 ```
-
-- **预期输出**：编译静默通过，生成 `exp3_filesystem`（GCC 9+ 已内置 `<filesystem>` 无需额外 `-lstdc++fs`）。
-
-**步骤 2：运行 `exp3_filesystem`**
-
-```bash
-./exp3_filesystem
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-File: metrics.log, size=11B, ec=0
-Missing probe: size=18446744073709551615, has_error=true
-Join rel: /var/log/app.log | Join abs: /etc/passwd
-```
-
-- 探测不存在的文件时返回 `uintmax_t(-1)`（即 `18446744073709551615`）同时 `ec` 置为非零错误码，全程 **0 次异常栈展开**。
-- 最后一行 `Join abs: /etc/passwd` 直观警醒你：左侧 `/var/log` 被右侧绝对路径彻底丢弃了！
-
-> [!tip] 顺手小挑战（验证编译期防错护栏）
-> 1. **截断拦截**：在 `exp1_steady_duration.cpp` 中删掉 `duration_cast<std::chrono::microseconds>` 直接写 `std::chrono::microseconds elapsed_us = raw_diff;`，编译器立刻报错拦截精度丢失。
-> 2. **跨时钟隔离**：尝试加上 `auto bad = std::chrono::steady_clock::now() - std::chrono::system_clock::now();`，编译器直接拒绝不同时钟的时间点相减。
 
 ---
 
-Windows 文本模式可能把换行写成两个字节，本次得到 11 字节。单字节换行环境通常得到 10 字节。若实验目录已存在，程序会提前退出，换一个新的私有实验目录再试。
+## 五、记忆锚点速记卡
 
-## 学习记录
+- **双时钟红线**：耗时超时必用 `steady_clock`，日志日历必用 `system_clock`，放弃 `high_resolution_clock`。
+- **总截止点**：`deadline = start + budget` 只算一次，每轮先比原精度 `now < deadline`。
+- **截断方向**：`duration_cast` 向零截断，C++17 `floor` 向负无穷取整；转 `duration<double>` 免强转。
+- **路径与探测**：`operator/` 右侧绝对路径会吞掉左侧；常态探测用 `error_code` 重载（先查 `ec`）；直接打开文件避 TOCTOU。
+- **版本分界**：`year_month_day` 与时区为 C++20，`<filesystem>` 为 C++17。
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
+更多 `<chrono>` `<filesystem>` 速查见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-- [ ] 彻底记住 `steady_clock`（耗时/超时）与 `system_clock`（日志/日历）的红线分工，放弃 `high_resolution_clock`
-- [ ] 能熟练使用 `chrono_literals`、`duration_cast`、无截断浮点 `duration<double>` 与 C++20 `year_month_day`
-- [ ] 掌握 `fs::path::operator/` 绝对路径覆写陷阱、目录穿越防御，以及 `error_code` + `it.increment(ec)` 无异常遍历写法
+---
 
-## 规则依据
+## 本章高频基础八股问答
 
-[C++20 工作草案 N4861 · time.clock.steady](https://github.com/cplusplus/draft/blob/n4861/source/time.tex#L3431)　核对要点为稳定时钟的单调性与稳定节拍。2026-12-15 对照草案源文件。书单供延伸阅读。
+先合上正文口述核心结论，再展开核对，把薄弱题记进 0–3 分表。
+
+### 1. [基础必答] `system_clock` `steady_clock` `high_resolution_clock` 有什么区别？测耗时必须用哪个？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `system_clock` 是墙上时间，受 NTP 校时或夏令时影响可能回跳，用于日志时间戳与日历；`steady_clock` 保证单调递增永不回退，**测耗时和超时必须用 `steady_clock`**；`high_resolution_clock` 标准不保证单调，常常只是前两者的别名，不推荐直接使用。
+
+### 2. [基础必答] `duration` 转换何时可隐式、何时必须 `duration_cast`？`duration_cast` 与 `floor` 对负数有何区别？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 无损转换（如 `seconds` → `milliseconds` 或转浮点 `duration<double>`）可隐式进行；可能截断的反向转换（如 `milliseconds` → `seconds`）必须显式 `duration_cast`。对 `-1500ms` 转秒，`duration_cast` 向零截断得 `-1s`，C++17 `floor` 向负无穷取整得 `-2s`。
+
+### 3. [易混辨析] 为什么时间点 `time_point` 和时间段 `duration` 要分成两种类型？为什么重试超时不能每轮重新算 `now() + budget`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `time_point` 绑定了时钟与原点，`duration` 只表示长度，分开后编译器能拦截“两个不同时钟相减”或“两个时间点相加”等无意义运算。重试时若每轮重置 `budget`，累计等待会远超总预算；应记录一次 `deadline = start + budget`，每轮比较 `now < deadline` 并计算剩余量。
+
+### 4. [基础必答] `std::filesystem::path::operator/` 拼接路径时有什么安全陷阱？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 右侧是相对路径时智能补分隔符拼接；但如果右侧是**绝对路径**（如 `"/etc/passwd"` 或带盘符），它会**直接丢弃左侧路径**只返回右侧。拼接外部用户输入前必须拒绝绝对路径并规范化校验仍在允许目录内（防目录穿越）。
+
+### 5. [易混辨析] `<filesystem>` 双重载（抛异常 vs `std::error_code`）怎么选？为什么不建议“先 `exists` 再打开”？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 文件缺失、权限不足属于常态分支，优先传 `std::error_code& ec`（不抛异常，先判 `ec` 再用返回值；无 `ec` 的 `exists` 在无权限时也会抛 `filesystem_error`）。“先 `exists` 再 `open`”存在 TOCTOU 竞态窗口（中间文件可能被删或改权限），应直接打开并检查流状态。
+
+### 6. [版本对照] C++20 对 `<chrono>` 做了哪些重要扩展？相比 C++17 解决了什么痛点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> C++17 只有时间段、时钟和时间点，转年月日常需退回非线程安全的 `std::localtime` `std::gmtime`。C++20 新增了原生日历类型（如 `year_month_day` 及 `.ok()` 合法性检查）、IANA 时区库（`zoned_time`）以及配合 `std::format` 的格式化能力（使用前需确认编译器标准库实现是否完整）。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 <!-- cs-navigation-start -->
 ---

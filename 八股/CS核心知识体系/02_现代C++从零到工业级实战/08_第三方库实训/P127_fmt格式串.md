@@ -1,204 +1,307 @@
-# P127　fmt格式串
-
-<!-- roadmap135:begin -->
 ## P127
 
-[返回 CPP-14 · 读取文件、区分流状态并生成报告](<../02_复合类型、借用视图与内存生命周期/CPP-14_文件流状态位与C++20_std_format.md>)　先完成语言主线，再按本节要求准备外部环境。
+> [!abstract] 第三方库扩展（用到再看）· fmt 格式串与编译期检查
+> **适用场景**：类型安全、高性能的字符串拼装与日志模板，也是 `C++20 std::format` 与 `C++23 std::print` 的主要前身。
+> **返回主课**：[返回 CPP-14 · 文件流状态位与 C++20 std::format](<../02_复合类型、借用视图与内存生命周期/CPP-14_文件流状态位与C++20_std_format.md>)
+> **相邻条目**：[P126 pybind11对象寿命](<P126_pybind11对象寿命.md>) ← 本篇 → [P128 OpenCL工作项边界](<P128_OpenCL工作项边界.md>)
 
-**fmt**
+### 一、核心心智与底层机制
 
-[全部实验](<../06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 两份程序均已运行
+传统 `printf` 写错 `%d` `%s` 就是未定义行为；`std::iostream` 虽然类型安全，但写法冗长且 `std::hex` 等状态会污染后续输出。`fmt` 兼具简洁占位符 `{}`、严格类型安全与极高吞吐。
 
-> [!abstract] 本课定位
-> 手算 fmt 的字段宽度、参数检查和输出预算。
->
-> 对照主课的这个问题重新推导一遍。怎样区分坏数据与读文件失败？
->
-> **按 PDF 编号浏览**　[P126 pybind11对象寿命](<P126_pybind11对象寿命.md>) ← 本课 → [P128 OpenCL工作项边界](<P128_OpenCL工作项边界.md>)
+两条核心心智：
 
-### 一、一段格式串为什么能让日志输出比输入大几千倍
-
-日志需要统一的四位请求号。输入 7 显示 0007 很合理，但输入 12345 时开发者以为系统会截成 2345。
-
-另一个团队把宽度改成外部配置后发现一个很小的整数也可能产生一整行填充字符。要弄清这些现象，需要分开看值如何表示、字段怎样对齐以及输出允许占用多少空间。
-
-> [!summary] 核心结论
-> 受支持的常量格式串可以在编译阶段检查，运行时字符串只能在执行时解析。动态模板要处理 format_error，且应限制外部输入要求的宽度和输出规模。
-
-### 二、核心原理分步推演
-
-#### 2.1　拆开花括号里每个位置
-
-在 {:04} 中，空的参数位置使用自动编号，冒号后开始格式规范。以十进制整数 7 为例，数字本身只有一个字符，最小宽度为四，需要填三个零。对负七，符号也计入宽度，结果为 -007。对 12345，表示本身已有五个字符，无需填充，也不会丢掉最高位。把固定前缀 ID- 放在字段外，前缀不会占用四个位置。这解释了为何显示宽度不能拿来验证编号上限。
-
-#### 2.2　区分语法、类型和数据三种错误
-
-右花括号缺失属于格式语法错误。把只适用于整数的表示规则用在不支持它的类型上，属于格式规范与参数不匹配。业务要求编号必须小于一万，则属于调用前的数据校验。常量格式串在支持的编译模式下可以提前发现前两类中的许多问题，外部读取的字符串则需要运行期解析。示例用 fmt::runtime 明确走动态路径，随后捕获 format_error，保留了两类错误的不同发生时机。
-
-#### 2.3　限制宽度还要考虑总量
-
-假设一行含五个数字字段，每项最大宽度 32，还需加字段名、分隔符与换行。
-
-即使单字段都合规，批量生成一万行也会积累明显的输出成本。先限制可配置的格式能力、字段宽度和输入字符串长度，再给整条记录设置预算。只限制最终写入字节数并不自动限制格式解析和长度计算的工作量。
-
-若输入是普通消息文本，使用固定格式串把它作为值写入，避免把数据本身解释成模板。
-
-#### 2.4　逐项对照与预期结果
-
-| 输入 | 表示与补齐过程 | 字段结果 |
-|---|---|---|
-| 7 | 一位数字加三个零 | 0007 |
-| 负7 | 符号加两零加数字 | -007 |
-| 1234 | 已有四位 | 1234 |
-| 12345 | 超过最小宽度 | 12345 |
-| 运行时单个左括号 | 解析失败 | 进入格式错误分支 |
-
-### 三、动手实践
-
-#### 执行图解
-
-用 fmt::format("{:04}",7) 预期得到 0007。把格式化与输出分开测试，动态格式字符串用运行时接口并捕获格式错误，验证非法格式不会被当作业务成功。
-
+- **编译期拦下绝大多数错误**：字面量格式串会在编译期校验语法与实参类型；外部运行期模板必须显式走 `fmt::runtime` 并捕获 `fmt::format_error`。
+- **最小宽度不是截断上限**：`{:04d}` 只规定**至少** 4 个字符，`12345` 仍输出 `12345`；负数的 `-` 也占 1 位宽度。
 
 ```mermaid
-flowchart LR
-    N0["整数7"]
-    N0 --> N1["指定宽度4"]
-    N1 --> N2["补零"]
-    N2 --> N3["字符串0007"]
+flowchart TD
+    A["收到格式化调用"] --> B{"格式串是否为编译期常量?"}
+    B -- 是 --> C["consteval 或 FMT_COMPILE 校验语法与类型"]
+    B -- 否 --> D["显式调用 fmt::runtime (运行期解析)"]
+    D --> E{"解析与类型校验通过?"}
+    E -- 否 --> F["抛出 fmt::format_error, 输出固定诊断"]
+    C --> G["检查动态宽度是否在业务上限内"]
+    E -- 是 --> G
+    G -- 超限 --> H["提前拒绝, 避免海量填充分配"]
+    G -- 合法 --> I["执行格式化写入 string 或 stdout"]
 ```
 
-#### 完整实验
+### 二、高频常用 API 与用法逐个拆解
 
-依赖与环境　fmt 10.2.1
+#### 1. `fmt::format`、`fmt::print` 与 `fmt::format_to`
 
-将下面的程序保存为 `demo.cpp`。保留断言，勿定义 `NDEBUG`。
+- **`fmt::format(fmt_str, args...)`**：返回新构建的 `std::string`。适合拼装消息、错误文本与协议载荷。
+- **`fmt::print(fmt_str, args...)`**：直接输出到 `stdout`（也支持首个参数传 `FILE*` 如 `stderr`），免去中间 `std::string` 分配。
+- **`fmt::format_to(out_iter, fmt_str, args...)`**：把结果直接追加到输出迭代器（如 `std::back_inserter(buf)`），在高频循环里可复用同一缓冲区避免反复分配。
 
-```cpp
-#include <cassert>
-#include <fmt/format.h>
-#include <string>
+#### 2. 位置索引 `{0}` `{1}`（严禁混用）
 
-int main() {
-    // 先测合法的常量格式，再用运行时字符串触发可捕获的格式错误。
-    auto id = fmt::format("{:04}", 7);
-    // 预期结果　合法值 0007，非法格式抛出异常
-    assert(id == "0007");
+- **自动索引**：`fmt::format("{} + {} = {}", 2, 3, 5)` 按顺序消费参数。
+- **手动索引**：`fmt::format("{1} before {0}, repeat {1}", "A", "B")` 可重排或复用同一参数，输出 `"B before A, repeat B"`。
+- **硬规则**：**严禁**在同一条格式串里混用自动 `{}` 和手动 `{0}`，无论运行期还是编译期都会直接报错。
 
-    std::string bad = "{";
-    bool failed = false;
+#### 3. 常用格式说明符
 
-    try {
-        auto ignored = fmt::format(fmt::runtime(bad), 7);
-        (void)ignored;
-    } catch (const fmt::format_error &) {
-        failed = true;
-    }
+完整语法形如 `{[索引]:[填充][对齐][符号][#][0][宽度][.精度][类型]}`：
 
-    assert(failed);
-}
-```
+| 写法 | 示例输入 | 输出结果 | 说明 |
+| --- | --- | --- | --- |
+| `{:.2f}` | `3.14159` | `3.14` | 保留 2 位小数 |
+| `{:04d}` | `7` `-7` `12345` | `0007` `-007` `12345` | 十进制补零最小宽度 4 |
+| `{:#x}` | `255` | `0xff` | 带前缀十六进制（`#X` 大写） |
+| `{:#b}` | `10` | `0b1010` | 带前缀二进制 |
+| `{:>6}` | `"hi"` | `"    hi"` | 右对齐最小宽度 6 |
+| `{:<6}` | `"hi"` | `"hi    "` | 左对齐最小宽度 6 |
+| `{:*^6}` | `"hi"` | `"**hi**"` | 用 `*` 居中填充到 6 |
+| `{:+d}` | `7` | `+7` | 正数也显式带 `+` 号 |
+| `{:0{}}` | `-7, 4` | `-007` | 动态宽度（模板保持常量） |
 
-**预期结果**　合法值 0007，非法格式抛出异常。
+#### 4. 自定义类型 `fmt::formatter<T>`
 
-#### CMake 接入
+只要特化 `fmt::formatter<T>` 并提供 `parse` 与 `format` 两个成员函数，自定义结构体就能直接传给 `fmt::format`、`fmt::print` 与 `spdlog`：
 
-将以下内容保存为同目录的 `CMakeLists.txt`。要求本地已提供可被查找到的依赖包。配置命令可用 `cmake -S . -B build`，再执行 `cmake --build build --config Debug`。
+- **`parse(fmt::format_parse_context& ctx)`**：解析冒号后的格式选项，最简实现直接返回 `ctx.begin()`（若不支持自定义选项且当前不是 `}` 或末尾，应抛 `fmt::format_error` 或检查）。
+- **`format(const T& obj, fmt::format_context& ctx) const`**：注意必须加 **`const`** 限定符（`fmt` 9+ 与 `C++20 std::format` 强制要求），用 `fmt::format_to(ctx.out(), ...)` 写出内容并返回迭代器。
+
+#### 5. 编译期检查与 `FMT_COMPILE`
+
+- **默认检查**：在支持 `C++20 consteval` 的编译器上，普通字面量（如 `fmt::format("{:04", 7)`）直接编译失败。
+- **`FMT_COMPILE("...")`**：位于 `<fmt/compile.h>`，在编译阶段把格式串彻底展开为直接格式化代码，省去运行期解析循环，适合热路径高频输出。
+- **`fmt::runtime(str)`**：当格式串来自外部配置文件时才使用，它会关闭编译期检查并在运行期抛 `fmt::format_error`。
+
+#### 6. CMake 接入
 
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(P127 LANGUAGES CXX)
 find_package(fmt REQUIRED)
-add_executable(lab demo.cpp)
-target_compile_features(lab PRIVATE cxx_std_20)
-target_link_libraries(lab PRIVATE fmt::fmt)
+
+add_executable(fmt_demo main.cpp)
+# 编译库模式（推荐）
+target_link_libraries(fmt_demo PRIVATE fmt::fmt)
+# 纯头文件模式可改为：fmt::fmt-header-only
 ```
 
-#### 第二实验　用独立参考函数核对符号与宽度
+### 三、完整可抄用的实战代码模板
 
-限定十进制和固定宽度上限。先让标准库生成带符号文本，再把零插入负号之后。这个函数只用于核对本课的几组输入，未实现通用格式语言。
-
-> [!example] 独立运行 · C++17
-> 提取为 `practice.cpp`，在对应目录执行 `g++ -std=c++17 -Wall -Wextra -pedantic-errors practice.cpp -o practice.exe`，再运行 `.\practice.exe`。本机已通过默认输入与断言。此文件独立编译，不能和含有另一个 main 的 demo.cpp 链接在一起。
+#### 模板 1：真实 `fmt` 综合用法（含自定义 `formatter` 与 `FMT_COMPILE`）
 
 ```cpp
-#include <cassert>
-#include <cstddef>
-#include <optional>
-#include <string>
+#include <cassert>       // assert
+#include <fmt/compile.h> // FMT_COMPILE
+#include <fmt/core.h>    // fmt::print
+#include <fmt/format.h>  // fmt::format fmt::formatter fmt::runtime fmt::format_error
+#include <iterator>      // std::back_inserter
+#include <string>        // std::string
 
-std::optional<std::string> padded(int value, int width) {
-    if (width < 0 || width > 12)
-        return {};
-    auto s = std::to_string(value);
-    const auto w = static_cast<std::size_t>(width);
-    // 先比较再相减，防止无符号下溢造成巨大分配。
-    if (s.size() < w)
-        s.insert(value < 0 ? 1 : 0, w - s.size(), '0');
-    return s;
-}
+struct Order {
+    int id;
+    double price;
+};
+
+// 自定义类型格式化特化：让 Order 可直接用于 {} 占位符
+template <>
+struct fmt::formatter<Order> {
+    // 最小 parse：本例不接受冒号后的自定义说明符
+    constexpr auto parse(fmt::format_parse_context& ctx) {
+        auto it = ctx.begin();
+        if (it != ctx.end() && *it != '}') {
+            throw fmt::format_error("Order does not support custom format specifiers");
+        }
+        return it;
+    }
+
+    // format 必须是 const 成员函数，向 ctx.out() 写出结果并返回新迭代器
+    auto format(const Order& o, fmt::format_context& ctx) const {
+        return fmt::format_to(ctx.out(), "Order(#{:04d}, {:.2f})", o.id, o.price);
+    }
+};
+
 int main() {
-    assert(padded(-7, 4) == "-007" && padded(7, 4) == "0007");
-    assert(padded(12345, 4) == "12345");
-    assert(padded(7, 0) == "7" && !padded(7, 13));
+    // 1. 位置索引与常用格式说明符
+    assert(fmt::format("{1}-{0}", "end", "start") == "start-end");
+    assert(fmt::format("{:.2f}", 3.14159) == "3.14");
+    assert(fmt::format("{:04d}", 7) == "0007");
+    assert(fmt::format("{:#x}", 255) == "0xff");
+    assert(fmt::format("{:*^6}", "hi") == "**hi**");
+
+    // 2. 动态宽度安全写法：模板保持常量，先校验宽度上限
+    const int width = 4;
+    if (width >= 0 && width <= 12) {
+        assert(fmt::format("{:0{}}", -7, width) == "-007");
+    }
+
+    // 3. FMT_COMPILE 编译期展开，消除运行期格式解析开销
+    std::string buf;
+    fmt::format_to(std::back_inserter(buf), FMT_COMPILE("id={:04d} "), 12);
+    assert(buf == "id=0012 ");
+
+    // 4. 自定义类型直接使用
+    Order ord{9, 19.5};
+    fmt::print("{}\n", ord); // 直接输出到 stdout：Order(#0009, 19.50)
+
+    // 5. 运行期外部模板必须显式包裹 fmt::runtime 并捕获异常
+    bool caught = false;
+    try {
+        const std::string bad_tpl = "{";
+        (void)fmt::format(fmt::runtime(bad_tpl), 7);
+    } catch (const fmt::format_error&) {
+        caught = true;
+    }
+    assert(caught);
+    return 0;
 }
 ```
 
-### 四、对照实验与错误定位
+#### 模板 2：纯标准 C++17 模拟零填充预算与防索引混用校验
 
-#### 机制与边界
+不依赖第三方库，直接用 `g++ -std=c++17 -Wall -Wextra -Wpedantic` 编译运行。若使用 `C++20` 且标准库已提供 `<format>`，同样可直接对照 `std::format`。
 
-```mermaid
-flowchart LR
-    S["输入"]
-    S --> A0["7"]
-    A0 --> B0["0007"]
-    S --> A1["负7"]
-    A1 --> B1["-007"]
-    S --> A2["1234"]
-    A2 --> B2["1234"]
-    S --> A3["12345"]
-    A3 --> B3["12345"]
-    S --> A4["运行时单个左括号"]
-    A4 --> B4["进入格式错误分支"]
+```cpp
+#include <cassert>  // assert
+#include <cstddef>  // std::size_t
+#include <optional> // std::optional
+#include <string>   // std::string std::to_string
+
+// 1. 模拟十进制零填充，严格限制宽度预算并避免无符号下溢
+std::optional<std::string> pad_int(int value, int width) {
+    if (width < 0 || width > 12) {
+        return std::nullopt; // 在分配前直接拒绝非法或超大宽度
+    }
+    std::string text = std::to_string(value);
+    const auto target = static_cast<std::size_t>(width);
+
+    // 必须先比较 text.size() < target 再做减法，否则无符号下溢会算出接近 SIZE_MAX 的长度
+    if (text.size() < target) {
+        const std::size_t pos = (value < 0) ? 1 : 0; // 负号占第 0 位，零插在负号后
+        text.insert(pos, target - text.size(), '0');
+    }
+    return text;
+}
+
+// 2. 简化扫描格式串，演示“严禁混用自动索引 {} 与手动索引 {0}”的规则
+bool has_mixed_indexing(const std::string& tpl) {
+    bool saw_auto = false;
+    bool saw_manual = false;
+    for (std::size_t i = 0; i < tpl.size(); ++i) {
+        if (tpl[i] != '{') {
+            continue;
+        }
+        // 转义的 "{{" 代表字面量 '{'，跳过两字符
+        if (i + 1 < tpl.size() && tpl[i + 1] == '{') {
+            ++i;
+            continue;
+        }
+        if (i + 1 < tpl.size()) {
+            const char next = tpl[i + 1];
+            if (next == '}' || next == ':') {
+                saw_auto = true; // {} 或 {:04d}
+            } else if (next >= '0' && next <= '9') {
+                saw_manual = true; // {0} 或 {1:.2f}
+            }
+        }
+    }
+    return saw_auto && saw_manual;
+}
+
+int main() {
+    assert(pad_int(7, 4) == "0007");
+    assert(pad_int(-7, 4) == "-007");
+    assert(pad_int(12345, 4) == "12345"); // 最小宽度不会截断高位
+    assert(!pad_int(7, 13));              // 超预算被拒绝
+
+    assert(!has_mixed_indexing("{} + {}"));
+    assert(!has_mixed_indexing("{0} + {1}"));
+    assert(has_mixed_indexing("{} + {0}")); // 混用被检出
+    assert(!has_mixed_indexing("{{0}} {}")); // 转义字面量不算手动索引
+    return 0;
+}
 ```
 
-#### 为什么动态宽度不用拼接整个格式模板？
+### 四、生产最常踩的 3 个坑（错对同框）
 
-若只有宽度变化，可以保持固定模板而把宽度作为独立数值参数传入，例如 fmt::format("{:0{}}", value, width)。先校验 width 为允许范围内的非负整数。这样调用方不能通过宽度字符串插入额外字段，模板本身也更容易检查。
+**坑 1：混用自动索引 `{}` 与手动索引 `{0}`**
 
-### 五、面试自测与追问
+```cpp
+// 错：自动索引与手动索引混用，编译期（或运行期）直接报错
+auto bad = fmt::format("{} and {0}", 10, 20);
 
-#### 面试自测
+// 对：要么全部自动，要么全部显式编号
+auto ok1 = fmt::format("{} and {}", 10, 20);
+auto ok2 = fmt::format("{0} and {1} again {0}", 10, 20);
+```
 
-**动态格式串错误发生在哪个阶段？**
+**坑 2：把用户文本当格式串，或在 catch 块里重用坏模板**
+
+```cpp
+// 错：user_msg 若含花括号会抛异常；catch 里再拿 bad_tpl 格式化会二次抛异常
+try {
+    auto s = fmt::format(fmt::runtime(bad_tpl), 7);
+} catch (const fmt::format_error&) {
+    fmt::print(fmt::runtime(bad_tpl), 0); // 二次异常！
+}
+
+// 对：普通文本进 "{}"；异常处理分支只打印不依赖 bad_tpl 的固定诊断
+try {
+    auto s = fmt::format(fmt::runtime(bad_tpl), 7);
+} catch (const fmt::format_error&) {
+    fmt::print(stderr, "invalid format template id={}\n", template_id);
+}
+```
+
+**坑 3：把 `{:04d}` 当截断，或动态宽度不设上限**
+
+```cpp
+// 错：未校验外部 width（若传入 100000000 会瞬间分配上百 MB 内存）
+auto s = fmt::format("{:0{}}", value, untrusted_width);
+
+// 对：模板保持常量，传入前强制检查业务宽度上下限
+if (untrusted_width >= 0 && untrusted_width <= 12) {
+    auto s = fmt::format("{:0{}}", value, untrusted_width);
+}
+```
+
+### 五、记忆锚点与高频自测问答
+
+- **索引不混用**：`{}` 和 `{0}` 只能二选一；`{{` 与 `}}` 转义字面量花括号。
+- **宽度是下限**：`{:04d}` 只补零不截断，负号占 1 位。
+- **自定义必 const**：`fmt::formatter<T>::format` 必须带 `const`。
+- **热路径编译展开**：热点循环用 `FMT_COMPILE` 与 `fmt::format_to` 复用缓冲。
+
+**1. 为什么 `fmt::format("{:04d}", 12345)` 返回 `"12345"` 而不是 `"2345"`？**
 
 > [!answer]- 展开参考回答
-> 受支持的常量格式串可以在编译阶段检查，运行时字符串只能在执行时解析。结合程序说明时，先测合法的常量格式，再用运行时字符串触发可捕获的格式错误。
+> 格式说明符中的宽度 `4` 定义的是**最小字段宽度**而非最大截断长度。值不足 4 位时补前导零（负号占 1 位）；超过 4 位时完整输出以防数值失真。
 
-**追问　怎样测试格式化错误时日志仍能说明问题？**
+**2. 同一个格式串里写 `"{} {0}"` 为什么会失败？**
 
-> [!question]- 展开推理
-> 在异常路径输出一条固定的、无需再次解析原模板的简短诊断，记录模板编号与失败类别。不要在错误处理里重用同一份坏格式串，否则可能再次失败。分别验证主消息未被当成成功、诊断只出现一次、后续正常消息仍能输出。
+> [!answer]- 展开参考回答
+> `fmt` 与 `C++20 std::format` 规范都禁止混用自动顺序索引与手动数字索引，因为这会让参数消费游标产生歧义。必须统一写成 `"{} {}"` 或 `"{0} {1}"`。
 
-### 六、实战练习与通关验收
+**3. `fmt::print` 相比 `std::cout << fmt::format(...)` 有什么优势？**
 
-#### 实战练习
+> [!answer]- 展开参考回答
+> `fmt::print` 直接把格式化字节写入底层 `FILE*` 流缓冲，省去了一次中间 `std::string` 的构造与堆内存分配，同时避免 `iostream` 的全局格式状态污染。
 
-把宽度变成参数，测试零宽度、正常宽度和超出业务上限。
+**4. 自定义 `fmt::formatter<T>` 最常见的编译错误是什么？**
 
-> [!tip]- 验收思路与错误定位
-> 宽度为零时不需要补齐，宽度为四时补三个零。若用户传入巨大宽度，先在格式化之前限制该值。输出大小约束和格式串语法错误属于两个不同检查点。
+> [!answer]- 展开参考回答
+> 常见有两点：一是漏给 `format(...)` 函数加 `const` 限定符（新版本 `fmt` 与 `std::format` 强制要求）；二是未实现 `parse` 或未正确返回 `ctx.begin()` 或结束位置迭代器。
 
-#### 综合任务
+**5. `FMT_COMPILE("...")` 和普通字面量 `fmt::format("...")` 有什么区别？**
 
-实现一个只允许十进制整数和 0 到 12 的动态宽度接口。测试 7、负7、12345 与宽度 0、4、13 的组合。把业务校验失败与格式解析失败分开返回，确保宽度 13 在开始分配填充结果之前就被拒绝。
+> [!answer]- 展开参考回答
+> 普通字面量在 `C++20` 下做编译期语法与类型检查，但默认仍可能在运行期解析格式串；`FMT_COMPILE` 会把格式串在编译期直接展开成最优的拼接与写入指令，消除运行期解析循环，代价是稍微增加编译时间。
 
-- [ ] 能用自己的例子讲清“拆开花括号里每个位置”。
-- [ ] 能结合实验回答“为什么动态宽度不用拼接整个格式模板？”
-- [ ] 已记录自己的实验输入、结果和仍需验证的条件。
+**6. 外部配置传入的动态格式串为什么不能直接传给 `fmt::format(tpl, x)`？**
 
-**主实验验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+> [!answer]- 展开参考回答
+> 编译期检查要求格式串是常量表达式，非常量字符串无法通过 `consteval` 检查。必须显式包一层 `fmt::runtime(tpl)` 表明“接受运行期解析”，并放在 `try catch (const fmt::format_error&)` 中防御损坏模板。
 
-<!-- roadmap135:end -->
-
+| 自测题号 | 0 分（不会） | 1 分（模糊） | 2 分（基本会） | 3 分（透彻能写） |
+| --- | --- | --- | --- | --- |
+| 第 1 题（宽度语义） | ☐ | ☐ | ☐ | ☐ |
+| 第 2 题（索引混用） | ☐ | ☐ | ☐ | ☐ |
+| 第 3 题（print 优势） | ☐ | ☐ | ☐ | ☐ |
+| 第 4 题（formatter） | ☐ | ☐ | ☐ | ☐ |
+| 第 5 题（FMT_COMPILE） | ☐ | ☐ | ☐ | ☐ |
+| 第 6 题（runtime 防护） | ☐ | ☐ | ☐ | ☐ |

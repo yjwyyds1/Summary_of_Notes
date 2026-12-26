@@ -1,191 +1,440 @@
-# P122　TensorFlow张量布局
-
-<!-- roadmap135:begin -->
 ## P122
 
-[返回 CPP-13 · 用 span 把地址和长度一起交给算法](<../02_复合类型、借用视图与内存生命周期/CPP-13_std_span连续内存视图与读写边界.md>)　先完成语言主线，再按本节要求准备外部环境。
+> [!abstract] 第三方库扩展（用到再看）· TensorFlow 张量布局
+> **适用场景**：C++ 推理服务中正确校验输入输出张量的 `dtype`、秩、形状、NHWC 与 NCHW 内存排布步长，并守住零拷贝借用缓冲区的生命周期契约。
+> **返回主课**：[返回 CPP-13 · 用 span 把地址和长度一起交给算法](<../02_复合类型、借用视图与内存生命周期/CPP-13_std_span连续内存视图与读写边界.md>)
+> **相邻条目**：[P121 POCO配置错误](<P121_POCO配置错误.md>) ← 本篇 → [P123 Protobuf二进制往返](<P123_Protobuf二进制往返.md>)
 
-**Tensorflow**
+### 一、核心心智与底层机制
 
-[全部实验](<../06_Roadmap专题实训/逐课实验导航.md>) · [PDF 路径](<../06_Roadmap专题实训/PDF逐项对照/原图路径.md>) · C++20 · 主实验未完成依赖验证 · 第二实验已运行
+内存中连续存放着 `1 2 3 4` 四个浮点数，但训练端按 `2×2` 解释，推理端按 `1×4` 解释，算子结果截然不同。如果模型要求 `NHWC`（TensorFlow CPU 默认），却把 PyTorch 导出的 `NCHW` 缓冲直接塞进去，程序甚至**不会报错**，只会静默吐出毫无意义的预测分数。
 
-> [!abstract] 本课定位
-> 从 TensorFlow 张量的形状、数据类型与轴语义推导输入契约。
->
-> 对照主课的这个问题重新推导一遍。可否把局部数组的 span 作为返回值？
->
-> **按 PDF 编号浏览**　[P121 POCO配置错误](<P121_POCO配置错误.md>) ← 本课 → [P123 Protobuf二进制往返](<P123_Protobuf二进制往返.md>)
+张量的完整语义由三部分组成：**原始字节块 + `dtype`（元素类型）+ `shape`（各轴长度与排布语义）**。
 
-### 一、四个浮点数都对，为什么送进模型后结果不同
+四维图像张量最核心的两种内存排布（`N` 批次 `H` 高 `W` 宽 `C` 通道）：
 
-一张两行两列的单通道小图，像素依次为 1、2、3、4。训练端把它当一张图片，推理端把它当两条各有两个特征的样本。两边都打印了四个数，连元素顺序也相同。问题在于张量不仅携带一段值，它还要说明这些值如何被各个算子解释。
+- **NHWC**（通道最后，TensorFlow CPU OpenCV 默认）：同一像素的 R G B 紧挨着，下标公式为 `((n * H + h) * W + w) * C + c`，步长 `[H*W*C, W*C, C, 1]`。
+- **NCHW**（通道优先，PyTorch cuDNN 常见）：同一通道的整张二维平面紧挨着，下标公式为 `((n * C + c) * H + h) * W + w`，步长 `[C*H*W, H*W, W, 1]`。
 
-> [!summary] 核心结论
-> 张量携带类型和形状元数据，算子沿特定轴解释数据。展平会丢失轴含义。示例只验证 CPU 张量与索引映射，模型装载和预测还需核对签名、预处理和输出。
-
-### 二、核心原理分步推演
-
-#### 2.1　先读形状，再读内存
-
-标量没有轴，形状为一维且长度为一的向量有一个轴。
-
-两者都可以只含一个元素，但参与后续操作时结果形状未必相同。形状为 2×2 的张量有两个轴，每个轴长度为 2，总元素数为 4。元素类型 DT_FLOAT 对应本例中的 float。调用 matrix<float>() 依赖相应的类型和维度前提，不能把模板实参当作自动格式转换。接收外部张量时先检查 dtype、秩和各维度，再取得访问映射。
-
-#### 2.2　把二维坐标换算为一维下标
-
-对本例的稠密二维布局，行下标 r、列下标 c 对应平坦下标 r 乘列数再加 c。于是第一行两项是 0 和 1，第二行从 2 开始。matrix 和 flat 两种视角仍访问同一份张量内容。用二维映射改写第二行第一项后，平坦映射的第三个元素也应改变。这个实验能区分“换一种索引方法”和“新建一份数据”。重新安排轴顺序通常需要显式转置，单纯改变形状不会帮你交换元素顺序。
-
-#### 2.3　给模型输入再补一层语义
-
-真实输入还需确定批次维的位置、通道次序、颜色顺序与归一化。
-
-例如一张单通道 2×2 图可用形状 1×2×2×1 表示，单通道让交换若干长度为一的轴很难被肉眼发现。测试时用两个通道分别填入 1、2、3、4 与 10、20、30、40，检查首个像素的通道对是否为 1 与 10。再保留一条训练端的参考输出，先核对实际送入模型的张量，再检查推理结果。
-
-#### 2.4　逐项对照与预期结果
-
-| 张量坐标 | 平坦位置 | 写入值 |
-|---|---|---|
-| 第0行第0列 | 0 | 1 |
-| 第0行第1列 | 1 | 2 |
-| 第1行第0列 | 2 | 3 |
-| 第1行第1列 | 3 | 4 |
-| 沿行维归约 | 每列独立累加 | 4与6 |
-
-### 三、动手实践
-
-#### 执行图解
-
-用 TensorFlow C++ 加载模型前先记录签名、输入名、形状与 dtype。送入一个已知样本，同参考实现按容差比较，再送错误维度检查诊断。
-
+牢记一条铁律：**`reshape` 只改元数据不搬动元素；修改轴顺序（如 NCHW ↔ NHWC）必须显式 `transpose` 重排内存字节**。
 
 ```mermaid
-flowchart LR
-    N0["指定float类型"]
-    N0 --> N1["分配两行两列"]
-    N1 --> N2["按行填充"]
-    N2 --> N3["展平读取第四项"]
+flowchart TD
+    A["接收输入/输出张量"] --> B{"指针非空且 dtype 匹配?"}
+    B -- 否 --> E["直接拒绝: 不获取类型视图"]
+    B -- 是 --> C{"秩 dims() 与各轴长度匹配?"}
+    C -- 否 --> E
+    C -- 是 --> D["防溢出校验总元素数与字节容量"]
+    D -- 不足 --> E
+    D -- 通过 --> F{"排布与模型约定一致?"}
+    F -- 否 --> G["显式 transpose 重排 NHWC 与 NCHW"]
+    F -- 是 --> H["零拷贝访问并保活底层缓冲直至 Run() 结束"]
 ```
 
-#### 完整实验
+短词对照（NHWC 与 NCHW 排布对比）：
 
-依赖与环境　TensorFlow 的 C++ 头及 tensorflow_cc、tensorflow_framework，需匹配 ABI。
+| 排布 | 最内层连续轴 | 下标公式 | 常见生态 |
+| --- | --- | --- | --- |
+| `NHWC` | 通道 `C` | `((n*H + h)*W + w)*C + c` | TensorFlow CPU OpenCV |
+| `NCHW` | 宽度 `W` | `((n*C + c)*H + h)*W + w` | PyTorch cuDNN ONNX |
 
-将下面的程序保存为 `demo.cpp`。保留断言，勿定义 `NDEBUG`。
+### 二、高频常用 API 与用法逐个拆解
+
+#### 1. `tensorflow::Tensor` 与 `tensorflow::TensorShape`（`tensorflow/core/framework/tensor.h`）
+
+解决什么问题：封装带引用计数的张量存储、`dtype` 与维度元数据。
+
+- **高频元数据接口**：
+  - `t.dtype()`：返回 `DT_FLOAT` `DT_INT32` `DT_UINT8` `DT_INT64` 等枚举。
+  - `t.dims()`：返回张量的秩（如 4D 图像张量返回 `4`）。
+  - `t.dim_size(axis)`：返回第 `axis` 维的长度（注意从 `0` 开始）。
+  - `t.NumElements()`：返回总元素个数。
+  - `t.TotalBytes()`：返回底层字节数。
+- **常见陷阱**：模型签名的动态维度常写作 `-1`（如 `[-1, 224, 224, 3]`），运行时实际输入张量的每一维必须 `> 0`（或显式允许空 batch `0`）。
+
+#### 2. `matrix<T>()` `tensor<T, N>()` `flat<T>()` 视图访问
+
+- **核心语义**：这些模板方法**不做隐式类型转换**，也不复制数据，它们只是对同一块底层内存提供不同维度的索引视角。
+- **硬前提**：调用 `t.tensor<float, 4>()` 之前必须先确认 `t.dtype() == DT_FLOAT && t.dims() == 4`，否则会触发运行时 `CHECK` 崩溃或异常。
+- **性能提示**：大批量填充数据时直接用 `t.flat<float>().data()` 或 `std::memcpy`（前提是源布局与目标布局完全一致），避免逐像素多重索引开销。
+
+#### 3. 零拷贝借用外部缓冲区与生命周期
+
+在 C++ 高吞吐推理中，常希望直接借用上游分配的对齐内存而不额外拷贝。
+
+- **TensorFlow C API 写法**：`TF_NewTensor(type, dims, num_dims, data, len, deallocator, deallocator_arg)`。它把 `data` 直接挂进张量，并在张量引用计数归零时调用你的 `deallocator` 回调。
+- **生死铁律**：
+  - 绝不能把局部栈数组或马上释放的 `std::vector::data()` 交给零拷贝张量。
+  - 如果传入空释放函数或外部仍要复用缓冲，必须保证**在推理 `Run()` 返回且没有异步输出仍引用该缓冲之前**，底层内存不被释放、覆写或扩容。
+
+#### 4. CMake 与 ABI 常见构建坑
+
+- 依赖目标通常是 `tensorflow_cc` 与 `tensorflow_framework`（或 C API 的 `libtensorflow`）。
+- **Linux 高频崩溃坑**：预编译 libtensorflow 可能使用旧版 `_GLIBCXX_USE_CXX11_ABI=0`，而你的工程默认是 `1`，链接时会出现大量 `std::string` 未定义符号；必须保持业务代码与预编译库 ABI 一致，或优先考虑边界更干净的 **TensorFlow C API**（`c_api.h`）隔离 C++ ABI。
+
+### 三、完整可抄用的实战代码模板
+
+#### 模板 1：真实 TensorFlow C++ 输入校验与 C API 零拷贝借用骨架
 
 ```cpp
-#include <cassert>
-#include <tensorflow/core/framework/tensor.h>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <tensorflow/core/framework/tensor.h> // tensorflow::Tensor TensorShape DT_FLOAT
+// 若使用 C API 零拷贝，则额外包含 <tensorflow/c/c_api.h>
 
-int main() {
-    // 最后一个元素的二维索引与展平索引对应，执行前先固定类型及形状。
-    tensorflow::Tensor t(tensorflow::DT_FLOAT, tensorflow::TensorShape({2, 2}));
-
-    auto a = t.matrix<float>();
-    a(0, 0) = 1;
-    a(0, 1) = 2;
-    a(1, 0) = 3;
-    a(1, 1) = 4;
-
-    // 预期结果　展平后第四项为 4
-    assert(t.dims() == 2 && t.flat<float>()(3) == 4);
+// 校验外部传入的 4D NHWC 浮点图像张量（允许动态 batch >= 1）
+void validate_nhwc_input(const tensorflow::Tensor& t,
+                         std::int64_t expected_h,
+                         std::int64_t expected_w,
+                         std::int64_t expected_c) {
+    // 1. 先验 dtype：防止 tensor<float, 4>() 运行时崩溃
+    if (t.dtype() != tensorflow::DT_FLOAT) {
+        throw std::invalid_argument("expected DT_FLOAT tensor");
+    }
+    // 2. 再验秩
+    if (t.dims() != 4) {
+        throw std::invalid_argument("expected rank-4 NHWC tensor");
+    }
+    // 3. 逐轴核对：动态 batch 必须为正，H W C 必须精确匹配
+    if (t.dim_size(0) <= 0 || t.dim_size(1) != expected_h ||
+        t.dim_size(2) != expected_w || t.dim_size(3) != expected_c) {
+        throw std::invalid_argument("NHWC shape mismatch");
+    }
 }
+
+// 构造并校验输出张量：防御下游模型升级导致的输出形状悄悄变化
+const float* read_logits_output(const tensorflow::Tensor& out,
+                                std::int64_t expected_batch,
+                                std::int64_t num_classes) {
+    if (out.dtype() != tensorflow::DT_FLOAT || out.dims() != 2 ||
+        out.dim_size(0) != expected_batch || out.dim_size(1) != num_classes) {
+        throw std::runtime_error("unexpected output tensor metadata");
+    }
+    return out.flat<float>().data();
+}
+
+// C API 零拷贝示意（用自定义 deallocator 把外部 vector 保活到张量销毁）
+/*
+void delete_owned_buffer(void* data, size_t len, void* arg) {
+    (void)data; (void)len;
+    delete static_cast<std::vector<float>*>(arg); // 引用计数归零时安全释放
+}
+auto* heap_buf = new std::vector<float>(n * h * w * c, 0.0f);
+int64_t dims[4] = {n, h, w, c};
+TF_Tensor* t = TF_NewTensor(
+    TF_FLOAT, dims, 4,
+    heap_buf->data(), heap_buf->size() * sizeof(float),
+    &delete_owned_buffer, heap_buf);
+*/
 ```
 
-**预期结果**　展平后第四项为 4。
+精简 CMake 片段（以 C++ 库或 C API 为例）：
 
-#### 第二实验　只用一段存储手算按列归约
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(tf_tensor_demo LANGUAGES CXX)
 
-同一组数先按两行两列解释，再按单行四列解释。两次总和都是十，输出的长度和每个分量却不同。函数先检查维度，再通过下标求值，避免用不匹配的形状访问数据。
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-> [!example] 独立运行 · C++17
-> 提取为 `practice.cpp`，在对应目录执行 `g++ -std=c++17 -Wall -Wextra -pedantic-errors practice.cpp -o practice.exe`，再运行 `.\practice.exe`。本机已通过默认输入与断言。此文件独立编译，不能和含有另一个 main 的 demo.cpp 链接在一起。
+# 实际工程中通过环境变量或 CMAKE_PREFIX_PATH 指向 libtensorflow 解压目录
+set(TF_ROOT "/opt/libtensorflow" CACHE PATH "Path to TensorFlow SDK")
+
+add_executable(tf_demo main.cpp)
+target_include_directories(tf_demo PRIVATE "${TF_ROOT}/include")
+target_link_directories(tf_demo PRIVATE "${TF_ROOT}/lib")
+target_link_libraries(tf_demo PRIVATE tensorflow) # 若使用 C++ 接口改为 tensorflow_cc tensorflow_framework
+```
+
+#### 模板 2：纯标准 C++17 张量校验、NHWC ↔ NCHW 转换与零拷贝保活模拟（可直接编译运行）
+
+用 `N=1 H=2 W=3 C=2` 且全部 `12` 个元素互不相同的非对称样本，直观对比“正确显式转置”与“错误 `reshape`”，同时演示防溢出元素数校验与自定义释放回调保活。
 
 ```cpp
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
-std::vector<int> columns(const std::vector<int> &a, std::size_t rows,
-                         std::size_t cols) {
-    // 本练习只接受非空矩阵，先除再比避免维度乘积溢出。
-    if (!rows || !cols || a.size() % cols || a.size() / cols != rows)
-        throw std::invalid_argument("shape");
-    std::vector<int> out(cols);
-    for (std::size_t i = 0; i < a.size(); ++i)
-        out[i % cols] += a[i];
-    return out;
+enum class DType { f32, i32, u8 };
+
+constexpr std::size_t dtype_bytes(DType dt) noexcept {
+    switch (dt) {
+        case DType::f32: return sizeof(float);
+        case DType::i32: return sizeof(std::int32_t);
+        case DType::u8:  return sizeof(std::uint8_t);
+    }
+    return 0;
 }
-int main() {
-    std::vector<int> a{1, 2, 3, 4};
-    assert((columns(a, 2, 2) == std::vector<int>{4, 6}));
-    assert(columns(a, 1, 4) == a);
-    try {
-        (void)columns(a, 3, 2);
-        return 1;
-    } catch (const std::invalid_argument &) {
-        return 0;
+
+// 乘法防溢出：安全计算 shape 各轴乘积（发现 0 或 size_t 溢出时返回 false）
+bool checked_numel(const std::vector<std::size_t>& shape, std::size_t& total) noexcept {
+    if (shape.empty()) {
+        total = 1; // 0 维标量张量有 1 个元素
+        return true;
+    }
+    std::size_t acc = 1;
+    for (std::size_t d : shape) {
+        if (d == 0) {
+            return false; // 此处拒绝空维度输入
+        }
+        if (acc > std::numeric_limits<std::size_t>::max() / d) {
+            return false; // 提前拦截乘法溢出
+        }
+        acc *= d;
+    }
+    total = acc;
+    return true;
+}
+
+// 轻量借用视图：类似 TF_Tensor 的元数据与零拷贝指针（不接管所有权）
+struct BorrowedTensorView {
+    const void* data = nullptr;
+    std::size_t byte_size = 0;
+    DType dtype = DType::f32;
+    std::vector<std::size_t> shape;
+};
+
+// 统一元数据校验：按 空指针 -> dtype -> 秩 -> 形状溢出与容量 顺序检查
+void validate_4d_tensor(const BorrowedTensorView& t,
+                        DType expected_dtype,
+                        std::size_t expected_d1,
+                        std::size_t expected_d2,
+                        std::size_t expected_d3) {
+    if (t.data == nullptr) {
+        throw std::invalid_argument("null tensor buffer");
+    }
+    if (t.dtype != expected_dtype) {
+        throw std::invalid_argument("dtype mismatch");
+    }
+    if (t.shape.size() != 4) {
+        throw std::invalid_argument("rank mismatch");
+    }
+    if (t.shape[0] == 0 || t.shape[1] != expected_d1 ||
+        t.shape[2] != expected_d2 || t.shape[3] != expected_d3) {
+        throw std::invalid_argument("shape mismatch");
+    }
+    std::size_t elems = 0;
+    if (!checked_numel(t.shape, elems)) {
+        throw std::overflow_error("shape element count overflow");
+    }
+    const std::size_t elem_size = dtype_bytes(t.dtype);
+    if (elems > std::numeric_limits<std::size_t>::max() / elem_size ||
+        t.byte_size < elems * elem_size) {
+        throw std::invalid_argument("backing buffer too small");
     }
 }
+
+// 显式转置 NHWC -> NCHW：真正搬动内存元素，而不是只改 shape
+std::vector<float> nhwc_to_nchw(const float* src,
+                                std::size_t N,
+                                std::size_t H,
+                                std::size_t W,
+                                std::size_t C) {
+    std::vector<float> dst(N * C * H * W);
+    for (std::size_t n = 0; n < N; ++n) {
+        for (std::size_t h = 0; h < H; ++h) {
+            for (std::size_t w = 0; w < W; ++w) {
+                for (std::size_t c = 0; c < C; ++c) {
+                    const std::size_t in_idx = ((n * H + h) * W + w) * C + c;
+                    const std::size_t out_idx = ((n * C + c) * H + h) * W + w;
+                    dst[out_idx] = src[in_idx];
+                }
+            }
+        }
+    }
+    return dst;
+}
+
+// 显式转置 NCHW -> NHWC
+std::vector<float> nchw_to_nhwc(const float* src,
+                                std::size_t N,
+                                std::size_t C,
+                                std::size_t H,
+                                std::size_t W) {
+    std::vector<float> dst(N * H * W * C);
+    for (std::size_t n = 0; n < N; ++n) {
+        for (std::size_t c = 0; c < C; ++c) {
+            for (std::size_t h = 0; h < H; ++h) {
+                for (std::size_t w = 0; w < W; ++w) {
+                    const std::size_t in_idx = ((n * C + c) * H + h) * W + w;
+                    const std::size_t out_idx = ((n * H + h) * W + w) * C + c;
+                    dst[out_idx] = src[in_idx];
+                }
+            }
+        }
+    }
+    return dst;
+}
+
+// 模拟 TF_NewTensor 托管零拷贝所有权：销毁时触发释放回调
+struct OwnedZeroCopyTensor {
+    using Deallocator = void (*)(void*);
+    void* data = nullptr;
+    void* ctx = nullptr;
+    Deallocator dealloc = nullptr;
+
+    OwnedZeroCopyTensor(void* d, void* c, Deallocator fn)
+        : data(d), ctx(c), dealloc(fn) {}
+    OwnedZeroCopyTensor(const OwnedZeroCopyTensor&) = delete;
+    OwnedZeroCopyTensor& operator=(const OwnedZeroCopyTensor&) = delete;
+    ~OwnedZeroCopyTensor() {
+        if (dealloc != nullptr) {
+            dealloc(ctx);
+        }
+    }
+};
+
+struct ReleaseTracker {
+    bool released = false;
+    std::vector<float> storage;
+};
+
+void release_tracker_buf(void* ctx) {
+    auto* t = static_cast<ReleaseTracker*>(ctx);
+    t->storage.clear();
+    t->released = true;
+}
+
+int main() {
+    // 1. 非对称 NHWC 样本：N=1 H=2 W=3 C=2，12 个元素互不相同
+    // 像素值写成 100*h + 10*w + c，便于肉眼一眼看出坐标
+    const std::size_t N = 1, H = 2, W = 3, C = 2;
+    std::vector<float> nhwc;
+    for (std::size_t h = 0; h < H; ++h) {
+        for (std::size_t w = 0; w < W; ++w) {
+            for (std::size_t c = 0; c < C; ++c) {
+                nhwc.push_back(static_cast<float>(100 * h + 10 * w + c));
+            }
+        }
+    }
+
+    // 2. 校验合法 NHWC 视图
+    BorrowedTensorView view{nhwc.data(), nhwc.size() * sizeof(float), DType::f32, {N, H, W, C}};
+    validate_4d_tensor(view, DType::f32, H, W, C);
+
+    // 3. 显式转置往返验证
+    const auto nchw = nhwc_to_nchw(nhwc.data(), N, H, W, C);
+    // 通道 0 应连续存放全部 6 个像素的 c=0 值：{0, 10, 20, 100, 110, 120}
+    assert((std::vector<float>(nchw.begin(), nchw.begin() + 6) ==
+            std::vector<float>{0, 10, 20, 100, 110, 120}));
+    // 若错误地把 NHWC 当 NCHW 直接 reshape，通道 0 第 2 个元素读到的是 c=1 的值(1)，全错
+    assert(nhwc[1] == 1.0f && nchw[1] == 10.0f);
+
+    const auto roundtrip = nchw_to_nhwc(nchw.data(), N, C, H, W);
+    assert(roundtrip == nhwc);
+
+    // 4. 拦截错误 dtype、溢出 shape 与容量不足
+    std::size_t overflow_check = 0;
+    assert(!checked_numel({std::numeric_limits<std::size_t>::max(), 2}, overflow_check));
+
+    bool bad_dtype = false;
+    try {
+        BorrowedTensorView wrong = view;
+        wrong.dtype = DType::i32;
+        validate_4d_tensor(wrong, DType::f32, H, W, C);
+    } catch (const std::invalid_argument&) {
+        bad_dtype = true;
+    }
+    assert(bad_dtype);
+
+    // 5. 零拷贝保活与 deallocator 释放时机
+    ReleaseTracker tracker;
+    tracker.storage = nhwc;
+    {
+        OwnedZeroCopyTensor zc(tracker.storage.data(), &tracker, &release_tracker_buf);
+        assert(!tracker.released); // 张量存活期间缓冲有效
+    }
+    assert(tracker.released); // 张量销毁后才归还/释放
+
+    std::cout << "Tensor validation, NHWC<->NCHW transpose, and zero-copy lifetime passed.\n";
+    return 0;
+}
 ```
 
-### 四、对照实验与错误定位
+### 四、生产最常踩的 3 个坑（错对同框）
 
-#### 机制与边界
+#### 坑 1：误把 `reshape` 当作 `NHWC ↔ NCHW` 转置
 
-```mermaid
-flowchart LR
-    S["张量坐标"]
-    S --> A0["第0行第0列"]
-    A0 --> B0["1"]
-    S --> A1["第0行第1列"]
-    A1 --> B1["2"]
-    S --> A2["第1行第0列"]
-    A2 --> B2["3"]
-    S --> A3["第1行第1列"]
-    A3 --> B3["4"]
-    S --> A4["沿行维归约"]
-    A4 --> B4["4与6"]
+```cpp
+// ❌ 错误写法：只改形状元数据不搬动元素，模型不报错但推理精度暴跌
+TensorView wrong = nchw_view;
+wrong.shape = {N, H, W, C};
+
+// ✅ 正确写法：使用显式转置函数（或 SIMD/cuDNN transpose 算子）重排内存
+auto nhwc_buf = nchw_to_nhwc(nchw_buf.data(), N, C, H, W);
 ```
 
-#### 为何元素总数相同却不能直接 reshape 修复转置？
+#### 坑 2：跳过 `dtype` 与 `shape` 检查，或乘法计算总元素数溢出
 
-把原来的矩阵写成两行 1、2 和 3、4，真正转置后第一行应为 1、3。
+```cpp
+// ❌ 错误写法：dtype 不匹配直接崩进程；外部恶意 dims 可能让 rows * cols 溢出
+auto m = t.matrix<float>();
+std::size_t bytes = dims[0] * dims[1] * sizeof(float);
 
-若只重新解释原来的一维顺序，最前面的两个值仍是 1、2。用互不相同的非对称数值可以及时识别这类错误，单位矩阵反而会掩盖它。
+// ✅ 正确写法：先验 dtype dims() 各轴长度，并用除法防溢出后再取视图
+if (t.dtype() != DT_FLOAT || t.dims() != 2) throw std::invalid_argument("bad tensor");
+std::size_t elems = 0;
+if (!checked_numel({d0, d1}, elems)) throw std::overflow_error("shape overflow");
+```
 
-### 五、面试自测与追问
+#### 坑 3：零拷贝张量借用了马上析构的局部缓冲
 
-#### 面试自测
+```cpp
+// ❌ 错误写法：函数返回后 local 释放，返回的张量持有悬垂指针
+TF_Tensor* make_bad() {
+    std::vector<float> local(12, 1.0f);
+    return TF_NewTensor(TF_FLOAT, dims, 4, local.data(), 48, noop_free, nullptr);
+}
 
-**元素数相同的输入为什么不能随便换形状？**
+// ✅ 正确写法：堆托管并绑定自定义 deallocator，随张量引用计数归零才释放
+auto* heap = new std::vector<float>(12, 1.0f);
+return TF_NewTensor(TF_FLOAT, dims, 4, heap->data(), 48, delete_vec_float, heap);
+```
+
+### 五、记忆锚点与高频自测问答
+
+记忆锚点：**张量 = 字节块 + dtype + shape；NHWC 像素紧挨，NCHW 平面紧挨；`reshape` 不搬字节，`transpose` 才搬字节；先验元数据防溢出再取视图；零拷贝谁借谁保活。**
+
+**1. 同样大小的图片，NHWC 和 NCHW 的内存排布差在哪里？**
 
 > [!answer]- 展开参考回答
-> 张量携带类型和形状元数据，算子沿特定轴解释数据。结合程序说明时，最后一个元素的二维索引与展平索引对应，执行前先固定类型及形状。
+> NHWC 把同一个像素的各个通道（如 R G B）紧挨着存放在最内层，下标为 `((n*H + h)*W + w)*C + c`，与 OpenCV 图像格式天然对齐；NCHW 把同一个通道的整张平面紧挨着存放，下标为 `((n*C + c)*H + h)*W + w`，更利于 GPU 卷积对单通道做批量计算。
 
-**追问　断言最后一个元素为 4 足以证明填充正确吗？**
+**2. 为什么不能用 `reshape` 修复 NHWC 与 NCHW 搞反的问题？**
 
-> [!question]- 展开推理
-> 交换中间两个元素仍能通过原断言。把每个坐标对应的预期值独立写出来，并同时检查两个方向的归约结果。验证浮点模型还应说明误差阈值、数据类型和比较策略，不能把整数精确比较原样搬过去。
+> [!answer]- 展开参考回答
+> `reshape` 只是重新解释维度元数据，底层字节顺序纹丝不动。要把通道连续变成平面连续，必须把每个元素搬到新下标位置，即执行显式 `transpose`。
 
-### 六、实战练习与通关验收
+**3. 为什么自测张量布局时要用非对称且互不相同的测试数据？**
 
-#### 实战练习
+> [!answer]- 展开参考回答
+> 如果用全零、全一、单位矩阵或单通道 `1×H×W×1` 数据，即使轴顺序写反或通道错位，输出结果也可能碰巧完全一样。必须用多通道、高宽不等（如 `H=2 W=3 C=2`）且元素值编码坐标的样本（如 `100*h + 10*w + c`），一次断言就能暴露排布错误。
 
-分别建立 1×4 和 2×2 输入，记录按列求和的预期向量，解释两者差异。
+**4. 调用 `t.tensor<float, 4>()` 之前必须检查哪些条件？**
 
-> [!tip]- 验收思路与错误定位
-> 按列求和时二维矩阵的结果为 4 和 6；同一序列解释为单行四列时结果仍是 1、2、3、4。只比较元素总数或全局和无法发现语义轴错误。
+> [!answer]- 展开参考回答
+> 依次检查底层数据非空、`t.dtype() == DT_FLOAT`、`t.dims() == 4`、每个维度长度合法（动态 batch 需 `> 0`，静态 H W C 精确匹配）以及防溢出校验字节容量足够。
 
-#### 综合任务
+**5. 零拷贝 `TF_NewTensor` 在什么场景下最容易造成悬垂指针？**
 
-为形状 2×3 的输入构造六个互不相同的值。分别手算 flat 索引、按行和、按列和与转置后的第一行。再故意把调用端要求设成 3×2，让输入校验在获取访问映射之前报告形状不匹配。
+> [!answer]- 展开参考回答
+> 最常见的是把局部 `std::vector` 的 `data()` 或即将复用的网络 相机帧缓冲传进去，却传了空 `deallocator`。只要函数返回或下一帧覆盖缓冲，仍在排队或执行中的推理就会读到脏数据或崩溃。
 
-- [ ] 能用自己的例子讲清“先读形状，再读内存”。
-- [ ] 能结合实验回答“为何元素总数相同却不能直接 reshape 修复转置？”
-- [ ] 已记录自己的实验输入、结果和仍需验证的条件。
+**6. 为什么很多生产项目宁愿通过 C API（`c_api.h`）而不是 C++ 接口（`tensorflow_cc`）接入模型？**
 
-**主实验验证范围**　当前环境未完成主实验的编译运行。第二实验只验证文中列出的独立行为。配套命令、其他编译器与第三方环境的验收范围见实验导航。
+> [!answer]- 展开参考回答
+> C++ 接口暴露大量模板与 `std::string`，对编译器版本和 `_GLIBCXX_USE_CXX11_ABI` 极其敏感，升级库版本常需整体重编；C API 遵循稳定的 C ABI，更容易做模块边界隔离和零拷贝自定义释放回调。
 
-<!-- roadmap135:end -->
+#### 0–3 分轻量自测表
 
+| 评分 | 判定标准 |
+| --- | --- |
+| 0 分 | 分不清 NHWC 与 NCHW，以为 `reshape` 等价转置 |
+| 1 分 | 知道轴顺序不同，但容易漏 `dtype` 校验或乘法溢出 |
+| 2 分 | 能手写四维元数据校验与 NHWC ↔ NCHW 显式转换 |
+| 3 分 | 能讲清零拷贝 `deallocator` 生命周期与 C++ ABI 隔离策略 |

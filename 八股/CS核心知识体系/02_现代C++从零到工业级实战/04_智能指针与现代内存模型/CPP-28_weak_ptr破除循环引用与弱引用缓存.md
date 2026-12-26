@@ -26,507 +26,268 @@ tags:
   - interview-high-freq
 ---
 
-# CPP-28　弱引用如何打断环，何时又会失去目标
+# CPP-28：`std::weak_ptr` 破除循环引用与弱引用缓存
 
-第 28 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-29](<CPP-29_临时对象延长与RVO_NRVO必消拷贝.md>)
+> [!abstract] 本课定位
+> - **核心目标**：掌握 `std::weak_ptr` 不增强计数的本质、如何画所有权图定位并破除循环引用（含 Lambda 强捕获隐蔽环）、为什么**严禁先 `expired()` 再 `lock()`**、有序容器存 `weak_ptr` 为何必须配 `std::owner_less<>`，以及如何写出线程安全的弱引用资源缓存。
+> - **先修**：[[CPP-26_unique_ptr自定义删除器与Pimpl惯用法]] · [[CPP-27_shared_ptr控制块解剖与线程安全边界]]。
+> - **本课暂不展开**：跨线程异步取消与对象销毁竞争（见 `CON-01` `CON-06`）。
+> - **上一课**：[[CPP-27_shared_ptr控制块解剖与线程安全边界]] ｜ **下一课**：[[CPP-29_临时对象延长与RVO_NRVO必消拷贝]]
 
-**学完要能做到**　用所有权图定位泄漏，掌握一次提升覆盖一次完整操作。
+---
 
-**先修**　[CPP-26 用 unique_ptr 表达唯一释放责任](<CPP-26_unique_ptr自定义删除器与Pimpl惯用法.md>) · [CPP-27 把共享对象与控制块分开追踪](<CPP-27_shared_ptr控制块解剖与线程安全边界.md>)
+## 一、循环引用：强计数卡死在 1 的内存泄漏
 
-## 先解决一个问题
-
-行情订阅的会话保存处理器，处理器还要通知会话。若双方都保存对方的强指针，外部入口全部关闭后双方仍然保活。用计数器看看发生了什么：会话由外部和处理器持有，处理器由会话持有。外部退场后各剩一个拥有者，谁也无法先降到零。
-
-### 先决定谁有权延长谁的寿命
-
-若会话负责管理处理器，处理器只是需要偶尔找回会话，可以把回指改为 weak_ptr。外部会话释放后，处理器的回指不阻止会话析构，会话的成员随之释放处理器。若处理器另有外部任务保活，它仍可继续存在，但再次尝试恢复会话时必须处理空结果。画边时给每一条强引用写一句业务理由，不能为了压低引用数把所有边都换成弱引用。
-
-### 为什么先 expired 再访问不可靠
-
-expired 可以回答此刻是否已经没有强拥有者。判断之后到下一次操作之间，另一个线程仍可能释放最后的强拥有者。lock 把检查与尝试取得强拥有关系作为一个原子操作。若成功则把结果存进局部变量，让它覆盖本次读取或调用的完整区间；若失败则走明确的缺失路径。它只保障生命期，不串行化用户字段的修改。
-
-## 跟踪一次执行
+当对象 A 和对象 B 各自用 `std::shared_ptr` 指向对方时，外部所有句柄退出作用域后，A 和 B 互相手拉手，强计数双双停在 `1`，**永远无法归零析构**。
 
 ```mermaid
-flowchart LR
-    N0["会话拥有处理器"] --> N1["处理器弱观察会话"] --> N2["提升后访问"] --> N3["过期时退出"]
+flowchart TD
+    subgraph BAD["错误：双向 shared_ptr（外部释放后仍泄漏）"]
+        PA["Parent (strong=1)"] -->|"shared_ptr child"| CB["Child (strong=1)"]
+        CB -->|"shared_ptr parent"| PA
+    end
+    subgraph GOOD["正确：所有权方向强引用，回指弱引用"]
+        P2["Parent (strong=1)"] -->|"shared_ptr child"| C2["Child (strong=1)"]
+        C2 -.->|"weak_ptr parent（不增计数）"| P2
+    end
 ```
 
-| 事件 | 会话的外部拥有情况 | 处理器应有的行为 |
-| --- | --- | --- |
-| 建立订阅 | 外部根持有会话 | 回指可提升 |
-| 处理器被外部保存 | 处理器有额外拥有者 | 会话强计数不因此增加 |
-| 会话根释放 | 会话对象销毁 | 处理器仍可独立存在 |
-| 尝试通知 | lock 返回空 | 忽略过期事件并返回假 |
-
-### 对照代码读懂每一步
-
-画图时把强边画实线，只沿实线寻找环。弱边只在 lock 成功后临时形成强持有。把结果存在局部变量再访问，可以覆盖从检查到使用的整段时间。若在判断条件里只检查 expired，然后再单独调用 lock，中间目标仍可能消失。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 1. 头文件与 C++ 标准库 / 智能指针与容器接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::weak_ptr<T>` / `.lock()` / `.expired()` / `.reset()` | `<memory>`（C++11） | 不延长对象寿命的弱观察指针：`lock()` 原子检测目标是否存活并返回临时 `std::shared_ptr<T>`（过期返回空）；`expired()` 仅返回瞬时布尔状态；`reset()` 清空弱观察。 | **绝不先 `expired()` 再凭旧状态访问**；务必写 `if (auto sp = wp.lock())` 将判空与延寿绑定为一步，且同一操作内只 `lock()` 一次。 |
-| `std::shared_ptr<T>` / `.use_count()` / `.reset()` | `<memory>`（C++11） | 强所有权智能指针；`use_count()` 观察当前强引用计数；`reset()` 放弃自身强持有。 | 父子互持 `shared_ptr` 会导致强计数卡在 1 永不归零；将反向边改为 `weak_ptr` 即可破环。 |
-| `std::owner_less<>` | `<memory>`（C++11 / 透明版 C++14） | 学习记录中提及：用于在有序容器（`std::map`/`std::set`）中按**控制块身份**排序 `weak_ptr` 或 `shared_ptr`。 | `weak_ptr` 默认没有 `operator<`，直接放进有序容器会编译失败，须配合 `std::owner_less<>`。 |
-| `std::unordered_map<K, V>` / `table_[key]` | `<unordered_map>`（C++11） | 哈希表缓存容器；`table_[path]` 在键缺失时会**自动插入默认值**（此处为空 `weak_ptr`）并返回引用。 | 目标销毁后，**过期槽位不会自动从 `unordered_map` 移除**，生产缓存需定期清理过期键或配合自定义删除器回收。 |
-| `std::mutex` / `std::lock_guard` | `<mutex>`（C++11；CTAD C++17） | 保护缓存查表、创建与写回的临界区互斥锁与 RAII 锁守卫。 | 仅靠 `weak_ptr::lock()` 无法防止多线程未命中时重复创建两个实例；`std::lock_guard lk(mtx_);` 需 C++17+。 |
-| `std::string` / `std::boolalpha` / `std::cout` / `assert` | `<string>` / `<iostream>` / `<cassert>` | 字符串键与名称、`true`/`false` 布尔打印、日志输出与运行期断言。 | `std::move(n)` 转移字符串减少拷贝。 |
-
-### 2. 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
-| --- | --- | --- |
-| `g++ -std=c++20` | 启用 C++20 标准；本课主实验与 `exp1`/`exp2`/`exp3` 在 `-std=c++17` 下也可编译。 | 若改用 `std::unordered_map::contains`（C++20）等新接口则须 `-std=c++20`。 |
-| `-O2` / `-Wall -Wextra -pedantic-errors` / `-o <file>` | 二级优化、全面警告、严格标准报错、指定输出可执行文件名。 | `exp3_cache.cpp` 包含 `<mutex>`，旧版 Linux 工具链若遇线程符号链接报错需追加 `-pthread`。 |
-| `mkdir -p` / `cd` / `./` / `.\demo.exe` | 递归创建目录、进入实验目录、从当前目录执行程序。 | 注意 `~` 在 Bash 中展开为当前用户主目录。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <cassert>
-#include <memory>
-struct Session;
-struct Handler {
-    std::weak_ptr<Session> owner;
-    bool notify() const;
-};
-struct Session {
-    int hits = 0;
-    std::shared_ptr<Handler> handler;
-};
-bool Handler::notify() const {
-    auto hold = owner.lock();
-    if (!hold)
-        return false;
-    ++hold->hits;
-    return true;
-}
-int main() {
-    // 处理器可晚于会话销毁。第二次通知必须走提升失败分支。
-    auto s = std::make_shared<Session>();
-    auto h = std::make_shared<Handler>();
-    s->handler = h;
-    h->owner = s;
-    bool sent = h->notify();
-    assert(sent && s->hits == 1);
-    s.reset();
-    assert(!h->notify());
-}
-```
-
-本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
-
-### 弱缓存到底缓存了什么
-
-用编号到 weak_ptr 的映射可以复用仍被其他人持有的对象。读者先提升，成功则复用，失败就重新建立并更新映射。如果每次调用后都立即丢掉返回的强指针，后一次请求很可能仍要重新创建。映射中的键也不会因目标消失自动删除。需要定期清理过期记录。并发创建时还得为查表与发布设计同步，单个 lock 无法防止两个线程同时创建不同实例。
-
-### 为什么捕获强指针也可能造环
-
-对象若长期保存一个闭包，闭包又按值保存对象自身的强指针，就算成员表面没有一条明显的指针回边，也可能形成闭环。短期任务确实需要保活时可以使用强捕获，但要说明完成后谁释放闭包，取消时是否也有释放路径。
-
-### 弱缓存的状态变化
-
-| 状态 | lock 观察结果 | 后续动作 |
-| --- | --- | --- |
-| 缺少键 | 还没取得弱句柄 | 决定是否创建新值 |
-| 键在且强拥有者仍存在 | 取得临时共享所有权 | 在持有期间使用 |
-| 键在但对象已销毁 | 空句柄 | 清除过期项或重新创建 |
-| 多个线程同时未命中 | 可能都尝试创建 | 若只允许一个实例，还要同步查找与发布 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“缓存命中后再取一次 lock 有什么问题？” 再挑下面的实验验证。每个编号对应一份独立程序。先按题目前的任务作出预测。在 Obsidian 中展开题名查看图解、源码和追问。
-
-<!-- roadmap135:begin -->
-### P030
-
-先释放最后一个强拥有者，再发通知。第二次提升失败时应该跳过哪些访问？
-
-> [!example]- 弱引用提升 · weak_ptr
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 弱引用不延长对象寿命。直接用 lock 的结果判断并在操作期间保存强引用。先销毁最后一个强引用再 lock，应得到空指针。
->
-> 两次调用之间最后的强所有者可能离开。lock 把检查与尝试增加强计数作为原子操作，成功后临时强引用保护对象寿命，但不保护对象内部数据。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart TD
->     N0["弱观察"]
->     N0 --> N1["lock取得强引用"]
->     N1 --> N2["原主释放"]
->     N2 --> N3["临时强引用释放"]
->     N3 --> N4["过期"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <memory>
->
-> int main() {
->     // hold 是临时强拥有者，释放原指针后仍能合法读取 7。
->     auto p = std::make_shared<int>(7);
->     std::weak_ptr<int> w = p;
->
->     auto hold = w.lock();
->     p.reset();
->     // 预期结果　释放临时强引用后无法再锁定
->     assert(hold && *hold == 7);
->
->     hold.reset();
->     assert(!w.lock());
-> }
-> ```
->
-> **预期结果**　释放临时强引用后无法再锁定。
->
-> **面试自测**
->
-> **为什么 expired 后再获取存在窗口？**
->
-> > [!answer]- 展开参考回答
-> > 两次调用之间最后的强所有者可能离开。结合程序说明时，hold 是临时强拥有者，释放原指针后仍能合法读取 7。
->
-> **实战练习**
->
-> 先 reset 再 lock，验证无所有者时走空分支。
->
-> > [!tip]- 验收思路与错误定位
-> > 把 p.reset 提到第一次 lock 之前，此时即使弱引用对象本身仍存活，lock 也必须失败。检查返回的强指针为空后立即退出，不能读取字段。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-<!-- roadmap135:begin -->
-### P035
-
-去掉所有外部拥有者后画出剩余的强边，只把不承担寿命责任的回边改成弱引用。
-
-> [!example]- 环形引用回收 · Memory Leakage
-> C++20 · 已编译运行
->
-> **机制与边界**
->
-> 两个节点相互强持有时，外部指针清空仍无法回收。画出每条所有权边，把回指改为 weak_ptr，验收两条析构日志均出现。
->
-> 强引用环内部每个对象都还有至少一个拥有者，单纯计数无法识别整环从外部不可达。按业务生命周期指定根，用弱边表达反向导航。
->
-> **执行图解**
->
-> ```mermaid
-> flowchart LR
->     N0["父强持子"]
->     N0 --> N1["子弱观察父"]
->     N1 --> N2["外部释放"]
->     N2 --> N3["两端销毁"]
-> ```
->
-> **完整实验**
->
-> 将下面的程序保存为 `demo.cpp`。用 `g++ -std=c++20 -Wall -Wextra -pedantic-errors demo.cpp -o demo.exe` 编译，PowerShell 中执行 `.\demo.exe`。保留断言，勿定义 `NDEBUG`。
->
-> ```cpp
-> #include <cassert>
-> #include <memory>
->
-> // 强引用环内部每个对象都还有至少一个拥有者，单纯计数无法识别整环从外部不可达。
-> struct Node {
->     std::shared_ptr<Node> child;
->     std::weak_ptr<Node> parent;
-> };
->
-> int main() {
->     // 外部探针只观察子节点，不能让被测对象因测试自身而延寿。
->     std::weak_ptr<Node> probe;
->     {
->         auto root = std::make_shared<Node>();
->         // 子弱观察父
->         root->child = std::make_shared<Node>();
->         root->child->parent = root;
->         probe = root->child;
->     }
->
->     // 预期结果　退出作用域后探针已过期
->     assert(probe.expired());
-> }
-> ```
->
-> **预期结果**　退出作用域后探针已过期。
->
-> **面试自测**
->
-> **所有裸指针都消失后为何仍可能泄漏？**
->
-> > [!answer]- 展开参考回答
-> > 强引用环内部每个对象都还有至少一个拥有者，单纯计数无法识别整环从外部不可达。结合程序说明时，外部探针只观察子节点，不能让被测对象因测试自身而延寿。
->
-> **实战练习**
->
-> 保留一个外部子节点，父销毁后检查子仍在但上行锁定失败。
->
-> > [!tip]- 验收思路与错误定位
-> > 在根作用域之外保留 child 的强指针。根析构后子节点仍存在，但 parent.lock 失败。最后释放子节点，外部弱探针也应过期。
->
-> **验证范围**　本机 MinGW GCC 13.1.0，C++20，完整 C++ 程序退出码为 0。改写练习由读者独立完成。
-<!-- roadmap135:end -->
-
-### 到其他章节验证
-
-以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
-
-- [P119 Boost异步取消](<../08_第三方库实训/P119_Boost异步取消.md#P119>)　让异步取消与正常完成竞争。画出谁拥有回调需要的状态，以及最后一次访问何时结束。 完成主线后按项目需要选做。
-- [P126 pybind11对象寿命](<../08_第三方库实训/P126_pybind11对象寿命.md#P126>)　让另一种语言的包装对象比原局部对象活得更久，检查绑定层如何声明持有与借用。 完成主线后按项目需要选做。
-
-## 合上代码做一次复盘
-
-**面试问题**　缓存命中后再取一次 lock 有什么问题？
-
-> [!tip]- 回答与理由
-> 第一次取得的临时强指针若已离开完整表达式，第二次尝试可能面对完全不同的状态。把结果绑定到一个局部名称，判断一次后一直使用该对象。避免把临时强指针的 get 结果返回给寿命更长的调用者。
-
-**独立练习**　设计一个只保留弱引用的缓存。用构造次数区分两次连续请求是否共享目标。再清空所有外部强指针，第三次请求应当重新建立对象。。
-
-> [!success]- 验收与解法
-> 第一次创建计数为一，保留第一份强指针时第二次请求计数不变。两份都释放后探针过期，第三次计数为二。不能要求两轮分配地址一定不同，分配器可能复用地址。
-
-**下一步**　[CPP-29 返回一个大对象为什么可能没有复制](<CPP-29_临时对象延长与RVO_NRVO必消拷贝.md>)。下一课要解决的问题是如何区分直接构造结果、可选的具名返回值优化与临时寿命延长。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-36 把一条筛选规则装进闭包](<../05_泛型模板、STL容器算法与C++20现代特性/CPP-36_Lambda闭包匿名类与std_function成本.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-### 3.1 环境准备（单条命令拆解）
-
-#### 步骤 1：创建本课专属实验目录
-```bash
-mkdir -p ~/cs-lab/cpp-28
-```
-- `mkdir`：创建目录命令；`-p`：父目录不存在时一并创建，已存在不报错；`~/cs-lab/cpp-28`：目标路径（`~` 为用户主目录）。
-- **预期输出**：无输出且退出码为 `0`。
-
-#### 步骤 2：进入实验目录
-```bash
-cd ~/cs-lab/cpp-28
-```
-- `cd`：切换当前终端工作路径到 `~/cs-lab/cpp-28`。
-- **预期输出**：终端当前路径变为 `~/cs-lab/cpp-28`。
-
-### 3.2 实验 1：验证 `weak_ptr` 破除循环引用与级联析构
-
-将以下代码保存为 `exp1_cycle.cpp`，观察父子互指时 `use_count()` 的变化及离开作用域后的级联析构顺序。
+**破环原则**：沿着实线（`shared_ptr`）找环，根据业务归属把**不负责延长对方寿命的回边**改成 `std::weak_ptr`（`<memory>`，C++11）。
 
 ```cpp
-#include <iostream>
-#include <memory>
-#include <string>
+#include <iostream> // std::cout
+#include <memory>   // std::shared_ptr、std::weak_ptr、std::make_shared
+#include <string>   // std::string
+#include <utility>  // std::move
 
-struct Child; // 前向声明，打破相互引用
+struct Child; // 前向声明
 
 struct Parent {
     std::string name;
-    std::shared_ptr<Child> child; // 父 -> 子：强引用
-    explicit Parent(std::string n) : name(std::move(n)) {
-        std::cout << "[Ctor] Parent: " << name << "\n";
-    }
-    ~Parent() { std::cout << "[Dtor] Parent: " << name << "\n"; }
+    std::shared_ptr<Child> child; // 父拥有子：强引用
+    explicit Parent(std::string n) : name(std::move(n)) {}
+    ~Parent() { std::cout << "[Dtor] Parent: " << name << '\n'; }
 };
 
 struct Child {
     std::string name;
-    std::weak_ptr<Parent> parent; // 子 -> 父：弱引用，只看不占名额
-    explicit Child(std::string n) : name(std::move(n)) {
-        std::cout << "[Ctor] Child : " << name << "\n";
-    }
-    ~Child() { std::cout << "[Dtor] Child : " << name << "\n"; }
+    std::weak_ptr<Parent> parent; // 子回指父：弱引用，不增加 Parent 强计数
+    explicit Child(std::string n) : name(std::move(n)) {}
+    ~Child() { std::cout << "[Dtor] Child : " << name << '\n'; }
 };
 
 int main() {
     {
-        auto p = std::make_shared<Parent>("Root");
-        auto c = std::make_shared<Child>("Leaf");
-        p->child = c;  // Child 强计数变成 2
-        c->parent = p; // Parent 强计数依然是 1
-        std::cout << "Parent strong count = " << p.use_count() << "\n";
-        std::cout << "Child  strong count = " << c.use_count() << "\n";
-        std::cout << "--- Leaving scope ---\n";
-    } // c(Child: 2->1) -> p(Parent: 1->0 -> ~Parent -> ~Child)
-    std::cout << "--- Scope exited ---\n";
+        auto p = std::make_shared<Parent>("Root"); // Parent strong=1
+        auto c = std::make_shared<Child>("Leaf");  // Child  strong=1
+        p->child = c;  // Child  strong: 1 -> 2
+        c->parent = p; // Parent strong: 仍为 1！
+        std::cout << "Parent=" << p.use_count() << " Child=" << c.use_count() << '\n';
+    } // p 析构 Parent: 1->0 -> ~Parent() 释放 child -> Child: 1->0 -> ~Child()
     return 0;
 }
 ```
 
-#### 步骤 1：编译实验 1 源码
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp1_cycle.cpp -o exp1_cycle
-```
-- `g++`：GNU C++ 编译器；`-std=c++20`：启用 C++20 标准；`-O2`：二级优化；`-Wall -Wextra`：开启常见与额外警告；`exp1_cycle.cpp`：输入源码；`-o exp1_cycle`：指定输出可执行文件名。
-- **预期输出**：无报错和警告（退出码 `0`），目录中出现 `exp1_cycle`。
+> [!warning] 隐蔽的循环引用：Lambda 强捕获 `shared_from_this()`
+> 即使成员表里没有显式双向指针，如果对象 `obj` 长期持有一个回调函数 `std::function`，而该回调按值捕获了 `obj` 自己的 `shared_ptr`（`[self = shared_from_this()]`），一样会形成隐蔽闭环！长寿回调应弱捕获 `[weak = weak_from_this()]`（C++17），执行时先 `lock()` 判空。
 
-#### 步骤 2：运行实验 1 程序
-```bash
-./exp1_cycle
-```
-- `./`：指定在当前目录寻找可执行文件（Unix/Git Bash 默认不从当前目录搜命令）；`exp1_cycle`：待运行程序名。
-- **预期输出与字段解读**：
-```text
-[Ctor] Parent: Root
-[Ctor] Child : Leaf
-Parent strong count = 1
-Child  strong count = 2
---- Leaving scope ---
-[Dtor] Parent: Root
-[Dtor] Child : Leaf
---- Scope exited ---
-```
-- `Parent strong count = 1` 证明 `c->parent = p` 未增加强计数；两个 `[Dtor]` 在 `--- Scope exited ---` 前按先父后子顺序全部触发。
-- **改一行验证泄漏**：把第 18 行 `std::weak_ptr<Parent>` 改成 `std::shared_ptr<Parent>` 后重编运行，会看到 `Parent strong count = 2` 且两行 `[Dtor]` 全部消失。
+---
 
-### 3.3 实验 2：验证 `lock()` 的安全保活与过期检测
+## 二、安全访问铁律：一步 `lock()`，绝不先 `expired()`
 
-新建 `exp2_lock.cpp`，验证对象存活与销毁两种状态下 `wp.lock()` 的返回值及临时强计数变化。
+`std::weak_ptr` **没有重载 `*` 和 `->`**。访问目标只有一条安全路径：
 
 ```cpp
-#include <iostream>
-#include <memory>
+// ❌ 错误写法（TOCTOU 竞态窗口）：
+// if (!wp.expired()) {           // T1：此刻还活着
+//     auto sp = wp.lock();       // T2：另一线程恰好释放了最后的强引用，sp 变空！
+//     sp->do_something();        // T3：空指针解引用崩溃！
+// }
 
-void inspect(const std::weak_ptr<int>& wp, const char* stage) {
-    if (auto sp = wp.lock()) { // 原子检查并提升为局部 shared_ptr
-        std::cout << "[" << stage << "] alive! value=" << *sp
-                  << ", strong_count_during_lock=" << sp.use_count() << "\n";
-    } else {
-        std::cout << "[" << stage << "] expired! lock() returned nullptr\n";
-    }
-}
-
-int main() {
-    auto owner = std::make_shared<int>(42);
-    std::weak_ptr<int> observer = owner;
-    std::cout << "Before lock, owner.use_count() = " << owner.use_count() << "\n";
-    inspect(observer, "Step 1"); // lock() 期间强计数临时变成 2
-    owner.reset();               // 释放唯一强引用，int(42) 立即销毁
-    std::cout << "After owner.reset(), observer.expired() = "
-              << std::boolalpha << observer.expired() << "\n";
-    inspect(observer, "Step 2"); // lock() 安全返回空指针
-    return 0;
+// ✅ 唯一正确写法：原子检查并提升为局部 shared_ptr，保活整个使用区间
+if (auto sp = wp.lock()) {
+    // 只要 sp 还在作用域内，目标对象 100% 不会被销毁
+    // （注意：它只保活对象寿命，不保护对象成员的并发写！）
+    std::cout << *sp << '\n';
 }
 ```
 
-#### 步骤 1：编译实验 2 源码
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp2_lock.cpp -o exp2_lock
-```
-- 各编译参数同实验 1，输入替换为 `exp2_lock.cpp`，输出指定为 `exp2_lock`。
-- **预期输出**：无报错无警告，生成 `exp2_lock`。
+**常用成员速查（`<memory>`，C++11）**：
 
-#### 步骤 2：运行实验 2 程序
-```bash
-./exp2_lock
-```
-- `./exp2_lock`：执行当前目录下的 `exp2_lock`。
-- **预期输出与字段解读**：
-```text
-Before lock, owner.use_count() = 1
-[Step 1] alive! value=42, strong_count_during_lock=2
-After owner.reset(), observer.expired() = true
-[Step 2] expired! lock() returned nullptr
-```
-- `strong_count_during_lock=2` 证明 `lock()` 在 `if` 作用域内临时把强计数从 `1` 抬升为 `2`；`owner.reset()` 后 `expired()` 为 `true`，`lock()` 安全返回空指针。
+- `wp.lock()`：原子检测目标是否存活；存活则返回强引用 `shared_ptr<T>`（强计数 +1），否则返回空。
+- `wp.expired()`：返回瞬时 `bool`（仅适合单线程调试或清理过期缓存项，绝不能用来门控后续解引用）。
+- `wp.reset()`：清空当前弱观察，不影响原对象寿命。
 
-### 3.4 实验 3：手写线程安全的 `weak_ptr` 弱引用缓存
+---
 
-新建 `exp3_cache.cpp`，演示贴图缓存“首次加载 -> 命中复用 -> 无人引用后自动释放 -> 再次请求自动重载”的闭环。
+## 三、有序容器存放 `weak_ptr`：必须用 `std::owner_less<>`
+
+`std::weak_ptr` 没有重载 `==` 或 `<`，因为目标对象可能随时析构，拿对象地址比较没有稳定语义。
+
+如果要把 `weak_ptr` 放进 `std::map` 或 `std::set`，必须指定按**控制块身份**排序的比较器 `std::owner_less<>`（`<memory>`，C++11；透明尖括号 `<>` 需 C++14）：
 
 ```cpp
-#include <iostream>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <unordered_map>
+#include <map>    // std::map
+#include <memory> // std::weak_ptr、std::owner_less
+
+// 按控制块身份稳定排序，即使所指对象已析构也不会破坏红黑树顺序
+std::map<std::weak_ptr<int>, int, std::owner_less<>> observer_scores;
+```
+
+---
+
+## 四、工业实战：线程安全的弱引用资源缓存
+
+场景：图片/配置缓存表只存 `std::weak_ptr<Texture>`。热资源被业务方持有时直接复用；所有业务方都释放后资源自动析构，缓存不会无限膨胀。
+
+```cpp
+#include <iostream>      // std::cout
+#include <memory>        // std::shared_ptr、std::weak_ptr、std::make_shared
+#include <mutex>         // std::mutex、std::lock_guard（CTAD 需 C++17）
+#include <string>        // std::string
+#include <unordered_map> // std::unordered_map
+#include <utility>       // std::move
 
 struct Texture {
     std::string path;
-    explicit Texture(std::string p) : path(std::move(p)) { std::cout << "  [Load] " << path << "\n"; }
-    ~Texture() { std::cout << "  [Free] " << path << "\n"; }
+    explicit Texture(std::string p) : path(std::move(p)) {
+        std::cout << "  [Load] " << path << '\n';
+    }
+    ~Texture() { std::cout << "  [Free] " << path << '\n'; }
 };
 
 class TextureCache {
-    std::mutex mtx_;
+    std::mutex mtx_; // 保护“查表 -> 未命中创建 -> 写回”完整临界区，防并发重复加载
     std::unordered_map<std::string, std::weak_ptr<Texture>> table_;
+
 public:
     std::shared_ptr<Texture> get(const std::string& path) {
         std::lock_guard lk(mtx_);
-        auto sp = table_[path].lock();
-        if (!sp) {
-            sp = std::make_shared<Texture>(path);
-            table_[path] = sp; // 仅存弱引用，不延长生命周期
-        } else {
-            std::cout << "  [Hit ] " << path << "\n";
+
+        // 注意：table_[path] 在键缺失时会自动插入默认空 weak_ptr；
+        // 用 find() 避免查不存在或高频试探时堆积空壳键（这里为简洁演示直接复用）
+        if (auto it = table_.find(path); it != table_.end()) {
+            if (auto sp = it->second.lock()) {
+                std::cout << "  [Hit ] " << path << '\n';
+                return sp; // 命中：返回临时强引用，保活至调用方使用完毕
+            }
         }
+        // 未命中或已过期：重新创建，仅在表中保留弱引用
+        auto sp = std::make_shared<Texture>(path);
+        table_[path] = sp;
         return sp;
+    }
+
+    // 生产环境应定期清理已过期的键值对，防止键名本身堆积造成泄漏
+    void sweep_expired() {
+        std::lock_guard lk(mtx_);
+        for (auto it = table_.begin(); it != table_.end();) {
+            if (it->second.expired()) {
+                it = table_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 };
 
 int main() {
     TextureCache cache;
     {
-        auto t1 = cache.get("hero.png"); // 首次加载
-        auto t2 = cache.get("hero.png"); // 命中复用
-    } // t1、t2 销毁 -> Texture 自动释放
-    auto t3 = cache.get("hero.png");     // 自动重新加载
+        auto t1 = cache.get("hero.png"); // [Load]
+        auto t2 = cache.get("hero.png"); // [Hit ] 复用同一份
+    } // t1 t2 退出 -> [Free] 自动释放，缓存并未吊住对象！
+    cache.sweep_expired();
+    auto t3 = cache.get("hero.png");     // 再次 [Load]
     return 0;
 }
 ```
 
-#### 步骤 1：编译实验 3 源码
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp3_cache.cpp -o exp3_cache
-```
-- 编译参数同前（旧版 Linux 如遇线程库链接报错可追加 `-pthread`），输出为 `exp3_cache`。
-- **预期输出**：无报错无警告，生成 `exp3_cache`。
-
-#### 步骤 2：运行实验 3 程序
-```bash
-./exp3_cache
-```
-- `./exp3_cache`：运行当前目录下的 `exp3_cache`。
-- **预期输出与字段解读**：
-```text
-  [Load] hero.png
-  [Hit ] hero.png
-  [Free] hero.png
-  [Load] hero.png
-  [Free] hero.png
-```
-- 内层 `{}` 结束瞬间立刻打印 `[Free] hero.png`，说明缓存完全没有拖住对象内存；第 4 行 `t3` 再次请求时 `lock()` 失效并自动重新 `[Load]`。
+**易错点**：
+- `weak_ptr::lock()` 是单点原子的，但它**防不住两个线程同时查表未命中而重复创建两份对象**，因此仍需 `std::mutex` 护住“查 → 建 → 写”三步。
+- 缓存对象释放后，`table_` 里的**空壳 key 不会自动消失**，生产缓存需要 `sweep_expired()` 定期清扫（C++20 也可用 `std::erase_if`）。
 
 ---
 
-## 学习记录
+## 五、扩展案例与易错对照
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
+### P030
 
-- [ ] 能向他人画图讲清循环引用为何卡在 `strong_cnt == 1`，以及 `weak_ptr` 如何让父子关系实现级联归零释放。
-- [ ] 已逐个编译运行 `exp1_cycle.cpp`、`exp2_lock.cpp`、`exp3_cache.cpp`，并亲自把 `exp1` 改回 `shared_ptr` 观察析构日志消失。
-- [ ] 形成条件反射：访问 `weak_ptr` 一律写 `if (auto sp = wp.lock())`，有序容器里存 `weak_ptr` 一律配 `std::owner_less<>`。
+> [!note]- 可选补充（P030）：一次 `lock()` 覆盖一次完整操作
+> - `auto hold = w.lock(); p.reset();` 期间，`hold` 作为强持有者保证对象依然可读。
+> - `hold.reset();` 后再 `w.lock()` 必定返回空。不要在同一逻辑里先 `lock()` 丢弃结果再第二次 `lock()`。
 
-## 规则依据
+### P035
 
-[C++20 工作草案 N4861 · util.smartptr.weak.obs](https://github.com/cplusplus/draft/blob/n4861/source/utilities.tex#L11162)　核对要点为lock 对过期检测和取得共享所有权的原子语义。2026-12-15 对照草案源文件。书单供延伸阅读。
+> [!note]- 可选补充（P035）：带外部子节点的级联回收边界
+> - `struct Node { std::shared_ptr<Node> child; std::weak_ptr<Node> parent; };`。
+> - 若外部同时持有子节点强指针，根节点析构后子节点仍可存活，但 `child->parent.lock()` 返回空；最后一个子节点句柄释放后才完全销毁。
+
+---
+
+## 六、记忆锚点速记卡
+
+- **破环原则**：沿强边找环，非拥有回指（及长寿回调捕获）改用 `weak_ptr` / `weak_from_this()`。
+- **访问铁律**：永远写 `if (auto sp = wp.lock())`，绝不先 `expired()` 再 `lock()`。
+- **两个计数**：强计数管对象析构，弱计数管控制块释放；`make_shared` 合并分配下整块内存等弱计数归零才回收。
+- **容器与缓存**：有序容器存 `weak_ptr` 配 `std::owner_less<>`；弱缓存加锁防并发重复创建，并定期清理过期空壳键。
+
+更多智能指针接口见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]（官方参考：[std::weak_ptr](https://en.cppreference.com/w/cpp/memory/weak_ptr)）。
+
+---
+
+## 本章高频基础八股问答
+
+先合上正文口述要点，再展开核对，把薄弱题记进 0–3 分表里。
+
+### 1. [基础必答] 什么是 `shared_ptr` 的循环引用？`weak_ptr` 如何打破它？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 两个或多个对象通过 `shared_ptr` 形成强引用闭环，外部句柄释放后彼此强计数仍 ≥ 1，永远无法归零析构。将非拥有方向的回指改成 `weak_ptr`（`<memory>`，C++11），它只观察不增加强计数，外部句柄释放时即可级联归零释放。
+
+### 2. [基础必答] 为什么访问 `weak_ptr` 必须直接调用 `lock()`，不能先判 `expired()`？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `expired()` 和后续 `lock()` 之间存在时间窗口（TOCTOU 竞态）：多线程下另一线程可能在这两行之间释放最后一个强引用，导致后续拿到空指针解引用崩溃。`lock()` 把“判活”和“强计数 +1”合并为一个原子操作，返回的局部 `shared_ptr` 保活整个使用区间。
+
+### 3. [易混辨析] 强引用计数与弱引用计数分别控制什么释放？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 强引用计数归零时销毁被管理对象（调用析构函数/删除器）；弱引用计数归零时才释放控制块内存本身。因此 `weak_ptr` 才能在对象销毁后依然安全得知其已过期。若对象由 `make_shared` 合并分配，整块底层内存要等到弱引用也归零才返还给分配器。
+
+### 4. [高频实用] 除破除循环引用外，`weak_ptr` 还有哪些典型工程用途？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 观察者模式的订阅者列表（避免发布者吊死已销毁订阅者）、不延长寿命的弱引用资源缓存、以及长寿异步回调中通过 `weak_from_this()`（C++17）避免捕获环。
+
+### 5. [高频踩坑] `weak_ptr` 做资源缓存时，只靠 `lock()` 就线程安全了吗？还有什么隐患？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 不够。`lock()` 无法防止多个线程同时查表未命中后重复创建两个实例，所以“查表 → 创建 → 写回”仍须加 `std::mutex`。此外对象销毁后哈希表里的过期 key 不会自动删除，必须定期清扫（如 `sweep_expired` 或 C++20 `std::erase_if`）。
+
+### 6. [机制追问] 为什么 `weak_ptr` 不能直接放进 `std::set` `std::map`？怎么解决？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `weak_ptr` 没有重载 `operator<` 或 `operator==`，因为目标对象可能已销毁或地址被复用，按裸地址比较无稳定语义。放入有序容器时必须指定比较器 `std::owner_less<>`（`<memory>`，C++14 透明版），按控制块身份稳定排序。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 <!-- cs-navigation-start -->
 ---

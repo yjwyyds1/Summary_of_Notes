@@ -28,239 +28,101 @@ tags:
   - dangling
 ---
 
-# CPP-38　跟着一个元素走过惰性流水线
+# CPP-38：C++20 Ranges 惰性视图、投影与 `dangling` 防护
 
-第 38 站 / 40　[课程地图](<../README.md>) · [下一站 CPP-39](<CPP-39_chrono双时钟体系与std_filesystem.md>)
-
-**学完要能做到**　预测何时筛选、何时变换，辨别迭代器能否逃出调用。
-
-**先修**　[CPP-11 地址还在，对象还在吗](<../02_复合类型、借用视图与内存生命周期/CPP-11_四大存储期与vector扩容引用失效.md>) · [CPP-13 用 span 把地址和长度一起交给算法](<../02_复合类型、借用视图与内存生命周期/CPP-13_std_span连续内存视图与读写边界.md>) · [CPP-33 让模板在接口处拒绝错误类型](<CPP-33_C++20_Concepts与requires编译期约束.md>) · [CPP-35 选择容器之后，哪些位置还能用](<CPP-35_STL三大容器内存布局与迭代器失效全表.md>) · [CPP-36 把一条筛选规则装进闭包](<CPP-36_Lambda闭包匿名类与std_function成本.md>)
-
-## 先解决一个问题
-
-先从价格 0、3、5 里去掉零，再把剩余价格翻倍。如果只想拿第一个合法值，有必要先建两个中间数组吗？想象读者每次只向上游要一条数据。只要能找到下一条，整张表就不必提前算好。
-
-### 容器、范围与视图
-
-范围提供开始位置和结束标志，结束标志可以与迭代器类型不同。容器通常还负责元素的存储。视图是适于组合的轻量范围抽象，有的借用、有的拥有。例中从左值 vector 构造的流水线通过引用访问它。管道符把左边的范围交给右边的适配器。filter 保存判定规则，transform 保存从输入元素到输出值的映射。
-
-### 第一次取值究竟做了什么
-
-创建这条流水线时还没有生成翻倍数组。为了找到第一个满足条件的位置，filter 从起点开始测试，跳过 0，在 3 停下。对变换迭代器解引用才用当前值算出 6。再次解引用可能再次计算。递增时继续找下一个匹配，走到尾标志就停。对前向范围，过滤视图可以缓存第一次匹配的位置，不能把谓词调用次数当作稳定的业务计数。
-
-## 跟踪一次执行
-
-```mermaid
-flowchart LR
-    N0["源容器"] --> N1["跳过零"] --> N2["读取时翻倍"] --> N3["保存独立结果"]
-```
-
-| 请求 | 底层位置 | 外部结果 |
-| --- | --- | --- |
-| 组装流水线 | 尚未索取元素 | 得到视图 |
-| begin | 跳过0停在3 | 得到迭代器 |
-| 解引用 | 仍在3 | 6 |
-| 递增再读取 | 停在5 | 10 |
-| 再次递增 | 末尾 | 停止 |
-
-### 对照代码读懂每一步
-
-decltype 查询表达式类型，例中的临时向量并没有真的构造出来。用 static_assert 把对算法返回类型的预期交给编译器。再把临时向量换成已有的 prices，算法这时可以交回迭代器，因为调用者控制源容器寿命。继续使用时仍须检查是否命中以及期间是否有失效操作。
-
-## 本章用到的头文件、库接口与命令参数速查
-
-### 1. 头文件与 C++20 Ranges / 视图与投影接口速查表
-
-| 符号 / 接口 | 所属头文件（版本） | 作用、关键参数与返回值 | 同族高频用法与避坑 |
-| --- | --- | --- | --- |
-| `std::views::filter(pred)` / `std::views::transform(fn)` / `std::views::take(n)` | `<ranges>`（**C++20**） | 惰性范围适配器，通过管道符 `|` 串联组合；组装时**零计算**，仅在迭代取值时按需执行谓词与映射，`take(n)` 限制输出个数（但末次递增仍可能多测若干被过滤项）。 | **`filter_view` 的 `begin()` 会缓存首元素位置，不能加 `const`**（`const auto view = ...` 会编译报错！）；多次遍历可能重复执行 `transform`。 |
-| `std::ranges::dangling` / `borrowed_range` | `<ranges>`（**C++20**） | 当算法接收**非借用临时右值范围**（如临时 `std::vector`）时，返回占位类型 `std::ranges::dangling`（禁止解引用），编译期消灭悬空迭代器；`std::string_view`/`std::span` 满足 `borrowed_range`，仍返回真迭代器。 | `*dang` 直接触发编译错误 `no match for 'operator*'`；`std::span` 虽可借用，但底层数组仍必须存活。 |
-| `std::ranges::subrange(it, sent)` | `<ranges>`（**C++20**） | 将迭代器与**异构哨兵 Sentinel**（如 `NullSentinel`）打包为合法范围，无需提前调用 `strlen` 遍历。 | 哨兵只需与迭代器定义 `operator==` 即可判定结束（C++20 自动推导 `!=`）。 |
-| `std::ranges::find(r, val, proj)` / `std::ranges::sort(r, comp, proj)` / `std::ranges::greater{}` | `<algorithm>` / `<ranges>`（**C++20**） | 范围版算法：省去 `begin()`/`end()` 模板样板，支持第 3 参数**投影 Projection**（如 `&User::score`、`&User::name` 成员指针或 Lambda）提取比较键。 | `std::ranges::greater{}` 在 `<functional>`/`<ranges>` 可得；默认升序 `std::ranges::less{}`。 |
-| `std::same_as<A, B>` | `<concepts>`（**C++20**） | 与 `static_assert` 配合在编译期断言 `decltype(...)` 返回类型确为 `std::ranges::dangling`。 | `decltype` 内表达式不会实际求值。 |
-| `std::vector<T>` / `std::string` / `std::string_view` / `std::cout` / `assert` | `<vector>` / `<string>` / `<string_view>` / `<iostream>` / `<cassert>` | 源数据容器（收集视图结果时须保证源存活且不重分配）、字符串与非拥有字符视图、输出与断言。 | 需要跨作用域保存过滤结果时，应将视图元素拷贝到独立的 `std::vector`（C++23 可用 `std::ranges::to`）。 |
-
-### 2. 编译与终端命令参数拆解表
-
-| 命令 / 参数 / 符号 | 含义与作用 | 避坑 / 版本与平台备注 |
-| --- | --- | --- |
-| `g++ -std=c++20` | **本课必需**：Ranges、Views、管道符 `|`、Projection、`subrange`、`dangling` 与 `<concepts>` 全部为 **C++20** 特性。 | **C++17 无 `<ranges>`**，须改写为传统迭代器循环 + `std::find_if`/`std::sort` 自定义 Lambda。 |
-| `-O2` / `-Wall -Wextra` / `-o <file>` | 二级优化、全面警告、指定输出可执行文件名。 | `filter` 与 `transform` 的 Lambda 若按引用 `[&]` 捕获计数器，请勿把视图带出计数器作用域。 |
-| `mkdir -p` / `&&` / `cd` / `./` | 递归建目录、条件切换目录、从当前目录执行程序。 | 注意管道符 `|` 在 C++ 代码中是范围适配运算符，**不要**与 Shell 命令行管道混淆。 |
-
-> 更多同族接口与参数详解见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]] · [[09_Linux高频命令参数与POSIX系统调用API速查手册]]
-
-## 主实验
-
-<!-- lesson:main -->
-```cpp
-#include <algorithm>
-#include <cassert>
-#include <concepts>
-#include <ranges>
-#include <vector>
-int main() {
-    // 输入在视图之前建立，收集期间不要重新分配源存储。
-    std::vector<int> prices{0, 3, 5};
-    auto view = prices | std::views::filter([](int n) { return n > 0; }) |
-                std::views::transform([](int n) { return 2LL * n; });
-    std::vector<long long> saved;
-    for (auto p : view)
-        saved.push_back(p); // 在源还有效时收集。
-    assert((saved == std::vector<long long>{6, 10}));
-    // 只查询返回类型，不执行查找。
-    using R = decltype(std::ranges::find(std::vector<int>{1}, 1));
-    static_assert(std::same_as<R, std::ranges::dangling>);
-}
-```
-
-本例用断言核对结果。开启断言运行时，正常结束没有标准输出，进程状态为 0。把一个预期值改错再运行，定位最先失败的条件，随后恢复。
-
-### 临时对象与返回类型
-
-对临时 vector 调用 ranges::find，在函数执行时容器仍在，但返回后完整表达式结束就会销毁。算法对这样的右值范围以 dangling 占位，避免把原本会失效的迭代器直接交给调用者。临时 span 可以是可借用范围，因为迭代器能独立于那个视图对象存在，但底层数组也必须存活。部分迭代器还要访问视图中的函数对象，所以只保住原数组未必够。
-
-### 为什么第二遍遍历结果变了
-
-检查输入能否多遍读取。输入流读取会消耗数据，重新遍历未必回到开头。再检查中途有无扩容、删除或改变筛选条件的修改。需要稳定快照时，遍历并把值放进独立 vector。示例的手写收集在 C++20 即可用。
-
-### 算法怎样知道比较什么
-
-| 角色 | 提供的信息 | 价格排序示例 |
-| --- | --- | --- |
-| 范围 | 从哪里开始到哪里结束 | 所有 Tick 对象 |
-| 投影 | 从每条记录取哪个键 | 成员指针指向 price |
-| 比较器 | 如何比较两个键 | 按整数升序 |
-| 稳定性 | 等价元素是否维持原顺序 | 如需保留同价到达顺序应选稳定排序 |
-
-## 用同一条规则解释更多情况
-
-先尝试回答“惰性组合一定更快吗？” 再挑下面的实验验证。
-
-### 到其他章节验证
-
-以下是可选的复习任务。尚未学到涉及的概念时，先沿主线往下走。
-
-- [P129 range-v3惰性组合](<../08_第三方库实训/P129_range-v3惰性组合.md#P129>)　将同一段筛选变换换成 range-v3，核对惰性、源寿命和最终结果。 完成主线后按项目需要选做。
-- [P135 LibTorch维度归约](<../08_第三方库实训/P135_LibTorch维度归约.md#P135>)　把过滤后的运算改为张量归约。手算每一维被消去后的形状与输出，再运行库实现。 完成主线后按项目需要选做。
-
-## 合上代码做一次复盘
-
-**面试问题**　惰性组合一定更快吗？
-
-> [!tip]- 回答与理由
-> 提前停止可能节省后半段的计算，但重复遍历也可能反复执行昂贵变换。分别测只读第一项、完整读一遍和完整读十遍，比较相同结果，再考虑保留中间值的内存成本。
-
-**独立练习**　只取前两个正价并返回独立结果，随后清空原数组。
-
-> [!success]- 验收与解法
-> 在过滤和变换后加 views::take(2)，完成复制再清空源。输入 {0,3,5,7} 得 {6,10}，全零得空。清空以后只检查独立结果，别继续使用旧迭代器。
-
-**下一步**　[CPP-39 给回放记录时间并定位输入文件](<CPP-39_chrono双时钟体系与std_filesystem.md>)。下一课要解决的问题是如何区分墙上时间、持续量和截止点，诊断相对路径与文件错误。
-
-## 第二遍精读与对照实验
-
-建议读完[CPP-40 给程序的每一次访问和计算写出依据](<CPP-40_未定义行为UB三级边界与O2优化真相.md>)再回来。以下保留分文件实验，命令按 Bash 书写，另建空目录操作。环境相关的布局、计时、分配次数和诊断以实际观察为准。
-
-我们把本课三大核心机制拆成 **3 个各自独立、20~30 行的微实验**，逐个编译运行并观察计数与类型检查现象。
-
-### 3.1 准备实验目录
-
-**这一步干什么**：创建本课实验目录并切换进去。
-
-```bash
-mkdir -p ~/cs-lab/cpp-38 && cd ~/cs-lab/cpp-38
-```
-
-**参数与符号解释**：
-- `mkdir -p`：按需递归创建目录，目录已存在时不报错。
-- `&&`：确保创建目录成功后再执行 `cd` 切换目录。
-
-**预期输出**：静默完成，当前工作目录切换至 `~/cs-lab/cpp-38`。
+> [!abstract] 本课定位
+> - **核心目标**：掌握 C++20 `<ranges>` 的四大核心特性：直接传容器与管道符 `|` 惰性求值流水线（`filter` `transform` `take`）、`filter_view` 缓存 `begin()` 导致的非 `const` 限制、Sentinel 异构哨兵与 Projection 投影参数（替代冗长 Lambda 比较器），以及 `borrowed_range` 与 `std::ranges::dangling` 的编译期防悬空机制。
+> - **先修**：[[CPP-11_四大存储期与vector扩容引用失效]] · [[CPP-13_std_span连续内存视图与读写边界]] · [[CPP-33_C++20_Concepts与requires编译期约束]] · [[CPP-35_STL三大容器内存布局与迭代器失效全表]] · [[CPP-36_Lambda闭包匿名类与std_function成本]]
+> - **版本说明**：本课全部特性均为 **C++20** 新增（C++17 无 `<ranges>`，只能手写循环或用第三方 `range-v3`）。注意 C++ 代码里的 `|` 是范围适配运算符，不要与 Shell 管道混淆。
+> - **上一课**：[[CPP-37_现代错误处理异常安全optional与variant]] ｜ **下一课**：[[CPP-39_chrono双时钟体系与std_filesystem]]
 
 ---
 
-### 3.2 实验 1：实测惰性管道求值与 `take(2)` 短路计数
+## 一、传统 STL 算法的四个痛点 vs Ranges 的解法
 
-**这一步干什么**：编写 `exp1_lazy_pipe.cpp`，在 `filter` 和 `transform` 的 Lambda 里埋入调用次数计数器，亲眼验证“组装时 0 次调用、只产出两个值，观察末次递增”。
+1. 每次都要成对敲 `vec.begin(), vec.end()` → `ranges` 直接传整个容器 `vec`。
+2. 过滤后再变换、取前两项，要么手写嵌套循环，要么创建多个临时 `vector` → 用管道 `|` 串联**惰性视图**，按需逐个求值。
+3. `sort` `find` 按结构体字段比较要反复手写 Lambda → 引入 **Projection 投影**参数（如 `&User::score`）。
+4. 对临时 `vector` 调 `std::find(make_vec().begin(), ...)` 编译通过却运行期悬空 UB → 返回 **`std::ranges::dangling`** 把错误扼杀在编译期。
+
+---
+
+## 二、容器 vs 视图（View）与惰性管道
+
+- **容器（Container）**：拥有元素的内存与生命周期。
+- **视图（View）**：轻量级、不拥有元素所有权的借用适配器（类似 `std::string_view` 之于 `std::string`），拷贝与移动通常 O(1)。**源容器销毁或 `vector` 扩容后，视图立即悬垂失效**。
+
+```mermaid
+flowchart TD
+    A["组装管道: nums | filter | transform | take(2)"] --> B["此时计算次数为 0（完全惰性）"]
+    B --> C["循环请求第 1 个元素"]
+    C --> D["filter 逐个测试，跳过不满足项，停在首个命中元素"]
+    D --> E["解引用时 transform 才计算输出值"]
+    E --> F["循环结束时 take 计数耗尽，不再拉取变换"]
+```
+
+### 完整示例：观察惰性求值计数与 `filter_view` 非 `const` 限制
+
+需要 `#include <ranges>`（C++20）。
 
 ```cpp
-// exp1_lazy_pipe.cpp
-#include <iostream>
-#include <ranges>
-#include <vector>
+#include <iostream> // std::cout
+#include <ranges>   // std::views::filter std::views::transform std::views::take（C++20）
+#include <vector>   // std::vector
 
 int main() {
     std::vector<int> nums{1, 2, 3, 4, 5, 6, 7, 8};
     int filter_calls = 0;
     int transform_calls = 0;
 
-    // 注意：不能写 const auto view，因为 filter_view::begin() 需要缓存首元素位置
+    // 关键陷阱：绝不能写成 const auto view = ... !
+    // 因为 filter_view 首次调用 begin() 时会缓存首个满足条件的位置，需要修改内部状态
     auto view = nums
         | std::views::filter([&](int x) { ++filter_calls; return x % 2 == 0; })
         | std::views::transform([&](int x) { ++transform_calls; return x * 10; })
         | std::views::take(2);
 
-    std::cout << "Before loop: filter=" << filter_calls
-              << ", transform=" << transform_calls << "\n";
+    // 此时尚未遍历，两个计数器均为 0！
+    std::cout << "before: filter=" << filter_calls << " transform=" << transform_calls << '\n';
 
-    std::cout << "Output: ";
     for (int v : view) {
-        std::cout << v << " ";
+        std::cout << v << ' '; // 输出：20 40
     }
-    std::cout << "\nAfter take(2): filter=" << filter_calls
-              << ", transform=" << transform_calls << "\n";
-    return 0;
+    // transform 只算了 2 次（2 和 4）；
+    // 但范围循环处理完 40 后会再递增一次迭代器，filter 可能继续跳过 5 找到 6 后 take 才耗尽
+    std::cout << "\nafter: filter=" << filter_calls << " transform=" << transform_calls << '\n';
 }
 ```
 
-**步骤 1：编译 `exp1_lazy_pipe.cpp`**
-
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp1_lazy_pipe.cpp -o exp1_lazy_pipe
-```
-
-- `-std=c++20`：必须开启 C++20 才提供 `<ranges>` 头文件与管道运算符 `|`。
-- `-O2 -Wall -Wextra`：开启二级优化与全面编译警告；`-o exp1_lazy_pipe` 指定输出可执行文件名。
-- **预期输出**：无错误无警告，生成 `exp1_lazy_pipe`。
-
-**步骤 2：运行 `exp1_lazy_pipe`**
-
-```bash
-./exp1_lazy_pipe
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-Before loop: filter=0, transform=0
-Output: 20 40 
-After take(2): filter=6, transform=2
-```
-
-- `Before loop: filter=0, transform=0` 证明组装管道阶段真的**一次计算都没有发生**。
-- 本次得到 20 和 40。范围循环在处理 40 后仍会递增迭代器，过滤器可能继续跳过 5，找到 6，随后计数已耗尽，不再读取对应的变换值。take 限制输出个数，不能据此承诺只触碰四个输入。
+**易错点**：
+- `filter_view` 的 `begin()` 会缓存首次匹配位置以满足均摊 O(1) 要求，因此**不能对它加 `const`**，也不能在底层容器修改元素后继续盲目复用旧视图，更不能把它无同步地跨线程共享遍历。
+- **惰性一定更快吗？** 不一定！提前停止（`take`）确实省计算；但如果反复遍历同一视图十遍，昂贵的 `transform` 函数也会被重复执行十遍，此时应先把结果收集到独立 `std::vector` 中。
 
 ---
 
-### 3.3 实验 2：Sentinel 哨兵零 `strlen` 查找 + Projection 投影排序
+## 三、Sentinel 异构哨兵与 Projection 投影
 
-**这一步干什么**：编写 `exp2_sentinel_proj.cpp`，自定义一个遇到 `'\0'` 停止的 `NullSentinel` 哨兵遍历 C 字符串，并用 `&User::score` 和 `&User::name` 演示 Projection 投影。
+### 1. 异构哨兵（Sentinel）
+
+传统 STL 强制要求 `begin()` 与 `end()` 是**同一种类型**；C++20 Ranges 允许结束标志（Sentinel）是独立类型，只要支持 `it == sentinel` 判等即可。例如遍历 C 字符串时，不用提前调用 `strlen` 扫一遍，直接遇到 `'\0'` 停止：
+
+### 2. Projection 投影
+
+传给 `ranges` 算法的可调用对象（如成员指针 `&User::score`），算法在比较或查找前会先对元素应用投影，再把投影结果交给比较器。注意参数顺序：**范围、比较器（或目标值）、投影**。
 
 ```cpp
-// exp2_sentinel_proj.cpp
-#include <algorithm>
-#include <iostream>
-#include <ranges>
-#include <string>
-#include <vector>
+#include <algorithm> // std::ranges::find std::ranges::sort（C++20）
+#include <iostream>  // std::cout
+#include <ranges>    // std::ranges::subrange std::ranges::greater（C++20）
+#include <string>    // std::string
+#include <vector>    // std::vector
 
 struct User {
     std::string name;
     int score;
 };
 
-// 自定义哨兵类型：与 const char* 异构，仅在遇到 '\0' 时判等
+// 自定义异构哨兵：不需要提前 strlen，遇到 '\0' 自动判等停止
 struct NullSentinel {
     friend bool operator==(const char* p, NullSentinel) noexcept {
         return *p == '\0';
@@ -268,126 +130,148 @@ struct NullSentinel {
 };
 
 int main() {
-    const char* raw_cstr = "C++20_Ranges";
-    auto cstr_range = std::ranges::subrange(raw_cstr, NullSentinel{});
-    auto underscore_it = std::ranges::find(cstr_range, '_');
-    if (underscore_it != NullSentinel{}) {
-        std::cout << "Sentinel find suffix: " << underscore_it << "\n";
+    // 1. 哨兵查找：用 subrange 把首指针与异构哨兵打包成一个合法范围
+    const char* raw = "C++20_Ranges";
+    auto range = std::ranges::subrange(raw, NullSentinel{});
+    auto under = std::ranges::find(range, '_');
+    if (under != NullSentinel{}) {
+        std::cout << "suffix=" << under << '\n'; // 输出：_Ranges
     }
 
+    // 2. 投影排序：第 1 参范围，第 2 参比较器（降序），第 3 参投影（提取 score 字段）
     std::vector<User> users{{"Alice", 85}, {"Bob", 98}, {"Charlie", 91}};
-    // 第 2 参为降序比较器，第 3 参 &User::score 为投影，直接提取分数字段比较
     std::ranges::sort(users, std::ranges::greater{}, &User::score);
-    std::cout << "Top user: " << users[0].name << " (" << users[0].score << ")\n";
+    std::cout << "top=" << users[0].name << " (" << users[0].score << ")\n"; // Bob (98)
 
-    auto it = std::ranges::find(users, "Charlie", &User::name);
-    if (it != users.end()) {
-        std::cout << "Found Charlie, score = " << it->score << "\n";
+    // 3. 投影查找：按 name 字段直接找 "Charlie"，零手写 Lambda
+    if (auto it = std::ranges::find(users, "Charlie", &User::name); it != users.end()) {
+        std::cout << "Charlie score=" << it->score << '\n'; // 91
     }
-    return 0;
 }
 ```
 
-**步骤 1：编译 `exp2_sentinel_proj.cpp`**
-
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp2_sentinel_proj.cpp -o exp2_sentinel_proj
-```
-
-- **预期输出**：无警告通过，生成 `exp2_sentinel_proj`。
-
-**步骤 2：运行 `exp2_sentinel_proj`**
-
-```bash
-./exp2_sentinel_proj
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-Sentinel find suffix: _Ranges
-Top user: Bob (98)
-Found Charlie, score = 91
-```
-
-- `ranges::find` 在没有调用 `strlen` 计算字符串长度的情况下，利用 `NullSentinel` 精准定位到了 `_Ranges`。
-- `ranges::sort` 和 `ranges::find` 靠成员指针投影 `&User::score`、`&User::name` 完成排序与检索，一行手写比较 Lambda 都没出现。
-
 ---
 
-### 3.4 实验 3：`borrowed_range` 与 `std::ranges::dangling` 编译期防悬空
+## 四、`borrowed_range` 与 `std::ranges::dangling` 编译期防悬空
 
-**这一步干什么**：编写 `exp3_dangling.cpp`，用 `static_assert` 验证对临时 `vector` 查找会返回 `std::ranges::dangling`，而对临时 `string_view` 查找则返回安全可用的真迭代器。
+为什么传统 `auto it = std::find(make_vec().begin(), make_vec().end(), 42);` 能悄悄通过编译并在下一行崩溃？因为 `std::find` 根本不知道迭代器来自一个马上要销毁的临时 `vector`。
+
+C++20 `std::ranges::find` 引入了编译期概念 `borrowed_range`：
+- **非借用临时右值范围**（如函数返回的临时 `std::vector`）：容器离开完整表达式即销毁，算法返回特殊空占位类型 **`std::ranges::dangling`**。你一旦尝试解引用 `*it`，**直接编译报错**。
+- **可借用范围 `borrowed_range`**（如 `std::string_view` `std::span`）：迭代器指向的底层数据不随视图对象本身销毁，所以即使传临时右值，依然返回真迭代器（前提是底层源数据还活着）。
 
 ```cpp
-// exp3_dangling.cpp
-#include <algorithm>
-#include <concepts>
-#include <iostream>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <vector>
+#include <algorithm>   // std::ranges::find（C++20）
+#include <concepts>    // std::same_as（C++20）
+#include <iostream>    // std::cout
+#include <ranges>      // std::ranges::dangling（C++20）
+#include <string>      // std::string
+#include <string_view> // std::string_view（C++17，满足 borrowed_range）
+#include <vector>      // std::vector
 
 std::vector<int> make_temp_vec() { return {10, 20, 42, 99}; }
 
 int main() {
-    // 1. make_temp_vec() 返回临时右值 vector（非 borrowed_range）
+    // 1. 临时 vector 不是 borrowed_range -> 返回类型被替换成 std::ranges::dangling
     auto dang = std::ranges::find(make_temp_vec(), 42);
-    static_assert(std::same_as<decltype(dang), std::ranges::dangling>,
-                  "Temp vector find must return dangling!");
-    // *dang; // 若取消注释此行，编译器立刻报错拒绝编译！
-    std::cout << "Temp vector safely returned std::ranges::dangling!\n";
+    static_assert(std::same_as<decltype(dang), std::ranges::dangling>);
+    // *dang; // 编译错误！成功把 Use-After-Free 扼杀在编译期
 
-    // 2. std::string_view 是 borrowed_range（不拥有内存），右值也返回真迭代器
+    // 2. 临时 string_view 是 borrowed_range -> 返回真迭代器（前提是底层 text 依然存活）
     std::string text = "hello_cpp20";
     std::string_view sv{text};
     auto ok_it = std::ranges::find(std::string_view{text}, 'c');
     if (ok_it != sv.end()) {
-        std::cout << "Borrowed string_view found char: " << *ok_it << "\n";
+        std::cout << "found=" << *ok_it << '\n'; // c
     }
-    return 0;
 }
 ```
 
-**步骤 1：编译 `exp3_dangling.cpp`**
+---
 
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra exp3_dangling.cpp -o exp3_dangling
+## 五、笔试找 Bug：错对同框
+
+```cpp
+// Wrong 1: 对 filter_view 加 const
+// const auto v = nums | std::views::filter([](int x) { return x > 0; });
+// for (int x : v) {} // 编译报错！const filter_view 没有 begin()
+
+// Wrong 2: 以为视图已经把数据拷贝了一份，然后清空源容器
+std::vector<int> src{1, 2, 3};
+auto v = src | std::views::transform([](int x) { return x * 2; });
+src.clear();
+// 此时再遍历 v 是空的，若期间扩容/销毁则悬空 UB！需要独立快照请显式存入新 vector
+
+// Wrong 3: 把 ranges::sort 的投影参数写在第二位
+// std::ranges::sort(users, &User::score); // 错！第 2 位是比较器，第 3 位才是投影
+// Fix: std::ranges::sort(users, {}, &User::score); // {} 使用默认 less 比较器
 ```
-
-- **预期输出**：`static_assert` 在编译期校验通过，生成 `exp3_dangling`。
-
-**步骤 2：运行 `exp3_dangling`**
-
-```bash
-./exp3_dangling
-```
-
-- **预期输出与关键字段解读**：
-
-```text
-Temp vector safely returned std::ranges::dangling!
-Borrowed string_view found char: c
-```
-
-> [!tip] 顺手小挑战（亲眼见识编译期绝杀）
-> 1. **触发 `dangling` 编译拦截**：取消注释 `exp3_dangling.cpp` 中的 `// *dang;` 并重新编译，编译器会立刻报出 `no match for 'operator*'`，在上线前彻底扼杀 Use-After-Free。
-> 2. **触发 `filter_view` 非 `const` 限制**：在 `exp1_lazy_pipe.cpp` 中把 `auto view = nums` 改成 `const auto view = nums`，重新编译会立刻报错提示 `const filter_view` 找不到 `begin()`。
 
 ---
 
-## 学习记录
+## 六、记忆锚点速记卡
 
-下列打卡沿用原有进度。已勾选表示过去做过对应实验。
+- **四大卖点**：传容器免 `begin/end`、管道 `|` 惰性零中间数组、Projection 免手写比较 Lambda、`dangling` 编译期拦截悬空。
+- **两类对象**：容器拥有内存，视图轻量借用（源失效即悬垂）。
+- **两大陷阱**：`filter_view` 缓存 `begin()` 禁加 `const`；`ranges::sort(r, comp, proj)` 投影在第 3 位。
+- **防悬空公式**：非 `borrowed_range` 右值 → `std::ranges::dangling`（不是异常，也不是空指针，是不可解引用的标签类型）。
 
-- [ ] 能用管道符 `|` 写出 `filter | transform | take` 并分别记录输入检查次数和输出元素数
-- [ ] 能用 Projection（成员指针 / Lambda）替代手写比较器完成 `ranges::sort` 与 `ranges::find`，并能解释 Sentinel 哨兵原理
-- [ ] 彻底理解 `borrowed_range` 与 `ranges::dangling` 的编译期防悬空原理，以及 `filter_view` 为何不能加 `const`
+更多 `<ranges>` 与 `<algorithm>` 对比见 [[08_C++标准库头文件、容器成员函数与高频API一站式手册]]。
 
-## 规则依据
+---
 
-[C++20 工作草案 N4861 · range.dangling](https://github.com/cplusplus/draft/blob/n4861/source/ranges.tex#L1778)　核对要点为范围算法对不可借用临时范围返回 dangling。2026-12-15 对照草案源文件。书单供延伸阅读。
+## 本章高频基础八股问答
+
+先合上正文口述核心结论，再展开核对，把薄弱题记进 0–3 分表。
+
+### 1. [基础必答] C++20 `std::ranges` 相比传统 STL 算法解决了哪些痛点？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 直接传容器省去 `begin/end` 样板；管道 `|` 支持惰性组合避免创建多个中间 `vector`；借助 Concepts 约束报错更清晰；提供 Projection 投影参数简化自定义字段排序与查找；用 `dangling` 把临时容器悬空拦截在编译期。
+
+### 2. [基础必答] 视图（View）与容器（Container）的本质区别是什么？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 容器拥有元素存储并管理生命周期；视图是轻量级、不拥有元素所有权的借用适配器，拷贝移动通常 O(1)。底层容器销毁或 `vector` 扩容后视图即失效；需要独立结果时必须遍历收集进新容器。
+
+### 3. [机制追问] 什么是 `std::ranges::dangling`？它和 `borrowed_range` 是什么关系？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> `dangling` 是一个用于编译期防悬空的空占位标签类型（不是运行时异常或空指针）。给返回迭代器的 `ranges` 算法传入临时右值容器（非 `borrowed_range`，如临时 `vector`）时返回 `dangling`，解引用直接编译报错；而 `string_view` `span` 满足 `borrowed_range`，右值也能返回真迭代器（前提是底层存储仍存活）。
+
+### 4. [易混辨析] 为什么 `std::views::filter` 不能加 `const` 修饰并随意当只读视图遍历？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 为保证 `begin()` 均摊 O(1)，`filter_view` 在首次调用 `begin()` 时会向前跳过不满足条件的元素并**缓存结果**，这需要修改内部状态，因此不提供 `const` 版 `begin()`。副作用是不能加 `const`、不宜跨线程无同步共享遍历，源容器变动后旧缓存也可能失效。
+
+### 5. [基础必答] 什么是 Projection（投影）？参数位置在哪里？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 投影是传给 `ranges` 算法的可调用对象（如 `&User::score`），算法在比较或查找前先对每个元素调用投影提取键。参数通常在**第 3 位**：`ranges::sort(容器, 比较器, 投影)`（使用默认升序可传 `{}` 占位）。
+
+### 6. [因果追问] 惰性流水线一定比先生成中间 `vector` 更快吗？`take(2)` 保证只检查前 4 个输入吗？
+- [ ] 能脱稿讲清核心结论与原因
+
+> [!tip]- 点击展开回答与记忆点
+> 不一定。提前停止时惰性更省；但如果需要重复遍历多遍且 `transform` 代价高，惰性会反复重算，不如物化保存。`take(2)` 只保证最多输出 2 个元素，范围循环在取完第 2 个后仍可能再递增一次迭代器触发上游 `filter` 探测下一项，不能据此断言只触碰 4 个输入。
+
+### 自测记录
+
+| 题号 | 得分 0–3 | 忘记或易混的点 | 复习日期 |
+| --- | --- | --- | --- |
+| Q1 |  |  |  |
+| Q2 |  |  |  |
+| Q3 |  |  |  |
+| Q4 |  |  |  |
+| Q5 |  |  |  |
+| Q6 |  |  |  |
+
+0 = 不会，1 = 看答案才想起，2 = 主结论对但漏细节，3 = 能脱稿讲透。
 
 <!-- cs-navigation-start -->
 ---
