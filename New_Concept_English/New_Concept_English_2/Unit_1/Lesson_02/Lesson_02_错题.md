@@ -40,3 +40,10 @@ created: 2026-12-15
 | 2026-12-17 | L02 盲写 | You always get uo late? | Do you always get up so late? | 疑问句漏 Do + 拼写 | |
 | 2026-12-17 | L02 盲写 | Now was one o'clock | It's one o'clock! | 句式（It's） | |
 | 2026-12-17 | L02 盲写 | Deer me | Dear me. | 同音词拼写 | |
+| 2026-12-24 | L02 拼写 | untial | until | 直到 | |
+| 2026-12-24 | L02 拼写 | rang | ring | 响（原形 ring；过去式 rang） | |
+| 2026-12-24 | L02 拼写 | sometime | sometimes | 有时（一个词，有 s） | |
+| 2026-12-24 | L02 拼写 | （空） | stay | 停留 | |
+| 2026-12-24 | L02 拼写 | brak | dark | 黑暗的 | |
+| 2026-12-24 | L02 拼写 | suprised | surprised | 感到惊讶的（少 r） | |
+| 2026-12-24 | L02 拼写 | windows | window | 窗户（单数） | |

@@ -42,3 +42,11 @@ created: 2026-12-15
 | 2026-12-16 | L01 盲写                                                     | "I'm here nothing" I said agary                                 | "I can't hear a word!" I said angrily.                                          | hear/here + 固定表达 + 拼写            |     |
 | 2026-12-16 | L01 盲写                                                     | "That is not your thing" the men say                            | "It's none of your business," the young man said rudely.                        | 固定表达 + 漏 young + rudely          |     |
 | 2026-12-16 | L01 盲写                                                     | This is priavate conversation                                   | This is a private conversation!                                                 | 拼写 + 漏 a                         |     |
+| 2026-12-24 | L01 拼写 | site | seat | 座位；ea 发 /iː/，site=地点/网站 | |
+| 2026-12-24 | L01 拼写 | agray | angry | 生气的；拼写 | |
+| 2026-12-24 | L01 拼写 | agraily | angrily | 生气地；angry 变 y 为 i 加 ly | |
+| 2026-12-24 | L01 拼写 | roudly | rudely | 无礼地，粗鲁地 | |
+| 2026-12-24 | L01 拼写 | admire | enjoy | 欣赏（本课词汇） | |
+| 2026-12-24 | L01 拼写 | listen | hear | 听见（listen=听，hear=听见） | |
+| 2026-12-24 | L01 拼写 | out for your business | none of your business | 不关你的事 | |
+| 2026-12-24 | L01 拼写 | finnal | finally | 最后，终于 | |
